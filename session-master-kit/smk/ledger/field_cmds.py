@@ -15,6 +15,7 @@ from smk.ledger import entries
 from smk.ledger import format
 from smk.ledger import timing
 from smk.ledger import token_sums
+from smk.ledger import item_facts
 from smk.ledger import replay
 from smk.ledger import revisions
 from smk.ledger import views
@@ -332,7 +333,7 @@ def item_reopen(kind, n, reason=None, note=None, text=None, default=None, pictur
 	if author_chat:
 		ev["_revision"] = thread["revision"]
 		if text is None:
-			text = next(m["text"] for m in reversed(thread["messages"]) if m["side"] == "master")
+			text = next(m["text"] for m in reversed(item_facts.turns(thread)) if m["side"] == "master")
 	if text is not None:
 		if not text.strip() or len(text) > 4000 or "\0" in text:
 			raise KitError("A message needs 1 to 4000 characters.")
@@ -360,7 +361,8 @@ def task_question(number, task, key):
 		if not row:
 			raise KitError(f"--question: no such question Q{number} (see q-list --all); nothing added")
 		return number, row.get("topic", "")
-	found = [(int(n), state["Q" + n]) for n in set(re.findall(r"\bQ([1-9][0-9]{0,8})\b", task)) if "Q" + n in state]
+	from smk.ledger import notices
+	found = [(n, state["Q%d" % n]) for n in set(notices.named_questions(task)) if "Q%d" % n in state]
 	found = [(n, row) for n, row in found if row.get("project_id", "home") == key]
 	return (found[0][0], found[0][1].get("topic", "")) if len(found) == 1 else None
 

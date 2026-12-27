@@ -7,6 +7,25 @@ import sys
 import threading
 from unittest.mock import patch
 
+from functools import lru_cache
+from importlib.machinery import SourceFileLoader
+
+
+_original = SourceFileLoader.source_to_code
+
+
+@lru_cache(maxsize=256)
+def _compiled(source, path, optimize):
+	"""Keep only code objects. Both filename and exact source bytes must match."""
+	return _original(None, source, path, _optimize=optimize)
+
+
+def _compile(loader, source, path, *fullname, _optimize=-1):
+	cls = type(loader)
+	if cls.__name__ == "_Loader" and cls.__module__ == "smk_kit_loader" and type(source) is bytes and not fullname:
+		return _compiled(source, path, _optimize)
+	return _original(loader, source, path, *fullname, _optimize=_optimize)
+
 
 def run(cmd, *, cwd, env, entry=None, input=None, text=False, encoding=None, stderr=None, **options):
 	"""Run a script or a shared fixture entry point and restore the environment, imports and streams."""
@@ -20,7 +39,8 @@ def run(cmd, *, cwd, env, entry=None, input=None, text=False, encoding=None, std
 	here, rc = os.getcwd(), 0
 	try:
 		os.chdir(cwd)
-		with patch.dict(os.environ, env, clear=True), patch.dict(sys.modules), \
+		with patch.object(SourceFileLoader, "source_to_code", _compile), \
+		     patch.dict(os.environ, env, clear=True), patch.dict(sys.modules), \
 		     patch.multiple(sys, argv=argv, path=list(sys.path), stdin=stdin, stdout=stdout, stderr=error, dont_write_bytecode=True):
 			sys.modules.pop("smk_kit_loader", None)
 			try:

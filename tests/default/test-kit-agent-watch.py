@@ -259,6 +259,24 @@ class TestWatchdogLiveSigns(Fx):
 		"""The process ids named by the leftover posts."""
 		return [int(why.split("but pid ")[1].split()[0]) for _agent, why, _key in self.leftovers(rows, entries)]
 
+	def test_finished_start_chain(self):
+		"""Only the launcher chain gets five minutes to exit, even with a child still running."""
+		done, live, rows = self.leftover_fixture()
+		work = done["work_dir"]
+		status = os.path.join(self.T, "finished.md")
+		with open(status, "w", encoding="utf-8") as f:
+			f.write("STATUS: DONE\n")
+		done.update(status=status, launcher_pid=21002, launcher_lstart="run")
+		rows = [dict(pid=21000 + i, ppid=20999 + i, start=start, cmd=cmd, age=600)
+		        for i, (start, cmd) in enumerate([("shell", "-zsh -c bash %s/start.sh" % work),
+		            ("wrapper", "bash %s/start.sh" % work), ("run", "python3 agent_run.py %s" % work),
+		            ("provider", "python3 claude-agent.py %s" % work), ("child", "python3 %s/loop.py" % work)])]
+		self.assertEqual(self.found_pids(rows, [done]), [21004])
+		os.utime(status, (time.time() - 301,) * 2)	# the five minutes are over
+		self.assertEqual(self.found_pids(rows, [done]), [r["pid"] for r in rows])
+		os.utime(status, (1, 1))
+		self.assertEqual(self.found_pids(rows, [done]), [r["pid"] for r in rows])
+
 	def test_processes_below_a_live_agent_are_no_leftovers(self):
 		"""Launcher, worker and every descendant of a live agent are left alone in a finished agent's folder; an orphan is posted."""
 		done, live, rows = self.leftover_fixture()

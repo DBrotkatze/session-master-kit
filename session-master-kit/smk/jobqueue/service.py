@@ -289,8 +289,7 @@ class Worker(threading.Thread):
 		def change(state):
 			for j in state["jobs"]:
 				if j["machine"] == self.machine and j["state"] in store.ACTIVE and "start" not in j:	# an agent row stays: its agent may run
-					why = "the machine does not answer; what is left is removed when it does"
-					_lose(j, why if j["cancel"] else "lost: %s stopped answering" % self.machine, self.cfg)
+					_silent(j, self.cfg)
 		store.update(change)
 
 	def follow(self, job):
@@ -301,12 +300,16 @@ class Worker(threading.Thread):
 		row = self.link.call("poll", 60, runs={run: job["offset"]}, fence=[run] if job["state"] == "copying" else [])["runs"][run]
 		if row["state"] == "starting":
 			return
+		if (row["state"] == job["state"] == "running" and row["offset"] == job["offset"] and job.get("unsure") is False and not job.get("why")
+		    and job["started_ts"] and not row["data"]):
+			return	# nothing new: the queue file is not read and compared for this job
 		data = base64.b64decode(row["data"])
 		if data:
 			with open(store.log_file(job["id"]), "ab") as f:
 				f.write(data)
 		if "start" in job and row["state"] in ("done", "gone"):
-			if agent_job.settle(job["id"], run, row["state"] == "gone", (row["result"] or {}).get("code"), row["offset"], self.cfg):
+			if agent_job.settle(job["id"], run, row["state"] == "gone", (row["result"] or {}).get("code"), row["offset"], self.cfg,
+			                    (row["result"] or {}).get("ended"), (row["result"] or {}).get("reason") == "cancel"):
 				self.remove(run)
 			return
 		code, reason = None, None
@@ -325,7 +328,10 @@ class Worker(threading.Thread):
 			if not j or j["run"] != run or j["state"] not in store.ACTIVE:
 				return None
 			j["offset"] = row["offset"]
+			j.pop("away", None)
 			unsure, j["unsure"] = j.get("unsure"), False
+			if str(j["why"]).startswith(self.machine + " does not answer"):
+				j["why"] = None
 			if row["state"] == "done" and (reason or "").startswith("evicted") and not j["cancel"]:
 				_evicted(j, reason)
 			elif row["state"] == "running":
@@ -334,6 +340,8 @@ class Worker(threading.Thread):
 			elif row["state"] == "done":
 				if j["cancel"] or reason == "cancel":
 					store.finish(j, "cancelled", code)
+				elif reason == "timeout" and store.reservation(j):
+					store.finish(j, "cancelled", code, "the reservation expired: not released within %g minutes" % j["minutes"])
 				elif code == 0 and reason is None:
 					j["use"] = row["result"].get("use")
 					store.finish(j, "done", 0)
@@ -488,6 +496,23 @@ def _lose(job, why, cfg):
 		store.requeue(job, why)
 
 
+def _silent(job, cfg, gone=""):
+	"""Job JOB, whose machine cannot be asked (silent, or GONE from the list): it stays while it is bound there, else it is given up."""
+	name = job["machine"]
+	if job.get("unsure"):
+		job["away"] = True
+		_lose(job, "lost: %s is no longer in the machine list" % name if gone else
+		      "the machine does not answer; what is left is removed when it does" if job["cancel"] else "lost: %s stopped answering" % name, cfg)
+	elif store.bound(job, cfg):
+		job["away"] = True
+		job["why"] = "%s does not answer%s: the job may still run there, so it starts nowhere else before its time limit" % (name, gone)
+	elif store.reservation(job) and not job["cancel"] and time.time() >= (job["started_ts"] or 0) + job["minutes"] * 60 + cfg["lost_after"]:
+		store.finish(job, "cancelled", why="the reservation expired: %s does not answer" % name)
+	else:
+		_lose(job, "lost: %s is no longer in the machine list" % name if gone else
+		      "the machine does not answer; what is left is removed when it does" if job["cancel"] else "lost: %s stopped answering" % name, cfg)
+
+
 def _quiet_run():
 	try:
 		from smk.base import flat
@@ -551,7 +576,7 @@ def dispatch(workers, cfg, agents=None):
 	def change(state):
 		for j in state["jobs"]:	# a machine taken out of the list no longer reports
 			if runners and j["state"] in store.ACTIVE and j["machine"] not in workers and "start" not in j:
-				_lose(j, "lost: %s is no longer in the machine list" % j["machine"], cfg)
+				_silent(j, cfg, " (no longer in the machine list)")
 		rows = plan.machines(runners, state, {n: w.look for n, w in workers.items()}, cfg)
 		history = store.history()
 		orders = plan.plan(state, rows, cfg, history=history)
@@ -565,7 +590,10 @@ def dispatch(workers, cfg, agents=None):
 		for number, machine in orders["start"]:
 			j = store.job(state, number)
 			plan.note_wait(j, None, now)
+			j["moved"] = orders["moved"].get(number)
 			need = plan.weighted(j, history)
+			if j.get("alone"):
+				need = plan.on(need, next(r for r in rows if r["name"] == machine))
 			if need is not j:	# what it holds is what its runs used
 				j.setdefault("declared", [j["cpus"], j["mem_gb"]])
 				j.update(cpus=need["cpus"], mem_gb=need["mem_gb"])
@@ -639,7 +667,7 @@ def serve():
 		changed = _changed()
 		busy = any(j["state"] not in store.FINAL for j in jobs)
 		now = time.monotonic()
-		if now - last >= (cfg["interval"] if busy else cfg["idle_interval"]) or changed != stamp and now - last >= min(1.0, cfg["interval"]):
+		if now - last >= (min(cfg["interval"], plan.ROUND) if busy else cfg["idle_interval"]) or changed != stamp and now - last >= min(1.0, cfg["interval"]):
 			try:
 				dispatch(workers, cfg, _agents(starter, agents))
 				store.write("machines.json", {"at": time.time(), "machines": {n: w.look for n, w in workers.items() if n != starts.PLACE}})

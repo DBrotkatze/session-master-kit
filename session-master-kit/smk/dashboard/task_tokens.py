@@ -41,17 +41,24 @@ def _recent_history(state):
 	return {n: [dict(entry) for entry in entries] for n, entries in history.items()}
 
 
+def _history_entry(r):
+	"""One progress report as the task dialog shows it."""
+	return {
+		"time": timefmt.format_local(r["updated_at"], "%Y-%m-%d %H:%M"),
+		"actor": r.get("updated_by") or "", "state": r.get("state") or "",
+		"progress_pct": r.get("progress_pct"), "est_seconds": r.get("est_seconds"),
+		"remaining_seconds": r.get("remaining_seconds"), "note": r.get("note") or "",
+	}
+
+
 def _progress_history(through, tid=None):
 	"""Return the latest twenty progress reports per requested task."""
-	history = {}
+	if tid is None:
+		return shared.ledger.progress.latest(through, _history_entry)
+	history = deque(maxlen=20)
 	for r in shared.ledger.progress.history(tid=tid, through=through):
-		history.setdefault(r["task_id"], deque(maxlen=20)).appendleft({
-			"time": timefmt.format_local(r["updated_at"], "%Y-%m-%d %H:%M"),
-			"actor": r.get("updated_by") or "", "state": r.get("state") or "",
-			"progress_pct": r.get("progress_pct"), "est_seconds": r.get("est_seconds"),
-			"remaining_seconds": r.get("remaining_seconds"), "note": r.get("note") or "",
-		})
-	return {n: list(entries) for n, entries in history.items()}
+		history.appendleft(_history_entry(r))
+	return {tid: list(history)} if history else {}
 
 
 def _infer_provider_from_model(model_name):

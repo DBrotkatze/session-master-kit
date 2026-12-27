@@ -50,6 +50,7 @@ ROOT = os.path.dirname(TESTS)
 # a test never writes into the caller's index folders, nor works as the caller's project (runner and direct runs)
 for _name in ("SESSION_MASTER_RAG_DIR", "CLAUDE_RAG_DIR", "SESSION_MASTER_PROJECT_ID"):
 	os.environ.pop(_name, None)
+os.environ.setdefault("SMK_NO_TOOL_HINTS", "1")	# no test sees the tools of this machine
 os.environ.setdefault("SESSION_MASTER_SERVER", "off")	# writes run in-process; the server checks turn it on for their own copy
 KIT_FOLDER = "session-master-kit"
 KIT = os.path.join(ROOT, KIT_FOLDER)

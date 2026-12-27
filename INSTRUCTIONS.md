@@ -555,7 +555,9 @@ The ledger records author conversations as `ask`, `reply`, `followup` and `close
 | `q-asked N [--reason TEXT]` | Record that Q N was asked again |
 | `q-answer N "ANSWER" [--date D] [--type default-ok\|option\|free-text\|superseded]` | Record the author's answer; the question stays open and waits for the master (`q-handled N` after acting on it); `answer_type` defaults to default-ok / option / free-text by the text |
 | `q-done N [REASON]` | Close as master and record `closure: "master"`. On a master question, `q-show N` of the closed question ends with the line `Closed: REASON`. Refused while the author wrote last and the message is neither handled nor replied to. |
-| `q-write N [--ask [--default a\|TEXT]] [--picture PATH ...] [--project NAME] "TEXT"` | One command for the next master message: a reply when the author wrote last in an author-started conversation, a reopen when the question is answered or closed, an edit of the open message (the old text stays in `q-history N`) while it waits for the author. It prints the action it took, after a warning when it reopens an answered or closed question |
+| `q-write N [--replace] [--ask [--default a\|TEXT]] [--picture PATH ...] [--project NAME] "TEXT"` | One command for the next master message: a reply when the author wrote last in an author-started conversation, a reopen when the question is answered or closed, an edit of the open message (the old text stays in `q-history N`) while it waits for the author, only with `--replace`; without it the command is refused. It prints the action it took, after a warning when it reopens an answered or closed question |
+| `q-reply\|q-write N --note [--task N[,N]] "TEXT"` | A plain message into a question of any state, also answered or closed: unread for the author; the state and an open choice stay. |
+| `q-promises [--project NAME]` | Read only: questions whose last master message announces a later one and whose linked tasks are all completed, or which have none. |
 | `q-action N (--clear \| --action 'LABEL' SCRIPT [ARGS...] ...)` | Attach, replace or remove the script buttons of a question (master only). `q-add` and `q-write` take the same `--action` groups at the end of the command line; see [Script buttons](#script-buttons) |
 | `q-show N [--full]`, `q-history N` | Conversation (the last three messages; `--full` all), read status and last three events, or the ledger history oldest first with provenance when available |
 | `q-edit N [--title T] [--default D] [--project NAME] [--text "QUESTION"] [--picture PATH ...] [--add-picture PATH ...]` | Edit one or more fields of a question awaiting the author; `--picture` replaces the attached pictures, `--add-picture` adds to them (same checks as `q-add --picture`; the history keeps the old pictures); both count as new in this round. `q-history N` records the edit and the dashboard shows the new values. The question keeps its number and the master receives no notification. |
@@ -626,6 +628,8 @@ master.py q-action 12 --clear
 | `ledger-stats` | Open and closed counts, median time to close, most re-asked questions, closed today, tokens per task, unlinked agents (items imported from markdown have no real timestamps and are left out of the median) |
 | `ledger-copies [--check \| --restore OUT [--only KEY]]` | Compare the [ledger copies in the project folders](#ledger-copies-in-the-project-folders) with the ledger, add what is missing and write the lists of every project (master only). `--check` writes nothing and proves the copies (exit 0 or 1). `--restore` writes a new ledger file |
 | `state-rebuild --to FOLDER` | Write the files of the state folder back from the [facts in the ledger](#facts-in-the-ledger) into FOLDER, which is new or empty and not the live state folder |
+
+**Messages at completion.** `t-done` and `t-prerelease` write one message into every question linked to the task, also answered and closed ones: task, title, result, and that completed does not mean released or installed. The state of the question stays; the message is unread. A task replaced or dropped names what replaces it. Links: the task of `q-add` (`--task`, `--blocks`), `t-add --question`, `t-link --q`, waits on a question, tasks recorded with an answer or `q-handled`, and `--task` of `q-reply` / `q-write`; a task with none of these links a `Qn` of its project named in its text (`Q1` to `Q4` only after the word "question"). One message per task, question and result; a release adds none after an earlier one. A task which was completed before `--task` of `q-reply` / `q-write` linked it sends its result at once; the other links (`q-add --task`, `t-link`) send only the results of later completions. `--quiet-questions "why"` on `t-done`, `t-prerelease` and `t-release` leaves it out and records the reason. `q-reply` / `q-write` warn when a message announces a later one and no open task is linked (patterns: `PROMISES` in `smk/ledger/notices.py`).
 
 Tasks and projects:
 
@@ -1515,7 +1519,8 @@ Then `master.py queue test NAME` for each machine. `claim` starts the service wi
 **Add a job.**
 
 ```
-master.py queue add [--title T] [--task N] [--agent JOB] [--kind K] [--needs TAG,..] [--only M,..] [--not M,..] [--cpus N] [--mem GB]
+master.py queue add [--title T] [--task N] [--agent JOB] [--kind K] [--needs TAG,..] [--prefer M,..] [--only M,.. --why-only TEXT] [--not M,..]
+                    [--cpus N|all] [--mem GB]
                     [--minutes N] [--priority N] [--after ID,..] [--tree DIR] [--out PATH,..] [--retries N] [--wait] -- COMMAND...
 ```
 
@@ -1525,15 +1530,19 @@ Without `--tree` a local job runs in the current folder. `--wait` passes on the 
 in the background to be told at the end. Also `queue status [--json]`, `show`, `log`, `wait`, `cancel`, `retry`, `first`,
 `pause [MACHINE]`, `resume [MACHINE]`, `machines`.
 A program that queued a job only to hold room for work it runs itself ends it with `queue finish ID CODE`: the job is shown
-as done (CODE 0) or failed with that exit code, not as cancelled. A job that was cancelled before stays cancelled.
+as done (CODE 0) or failed with that exit code, not as cancelled. A job that was cancelled before stays cancelled. A job whose command begins with `env QUEUE_HOLD=1` is such a reservation (two equal ones are two jobs, never merged): released with a non-zero code it ends as done and keeps the code, and at its time limit it ends as cancelled (the reservation expired), not as failed.
 
 **Rules.**
 
 - Highest `--priority` first, then first come. A small job may pass a big one that waits for room; after `starve_minutes` (10)
-  one machine takes no further job until the big one has started. `--mem` and `--cpus` reserve room.
+  one machine takes no further job, background jobs included, until the big one has started. `--mem` and `--cpus` reserve room.
 - A job that no machine may ever run is refused when it is added. `--after` waits for success; a failed one cancels the follower.
 - A job has a time limit (`--minutes`, 60). At the end, at a cancel and at the limit, its whole process group is ended.
-- A machine that stops answering for `lost_after` seconds (120) loses its jobs: they wait again (at most `lost_max`, 3, times).
+- A job with a confirmed start whose machine stops answering for `lost_after` seconds (120), or is taken out of the machine
+  list, stays with that machine until it answers, or until the job's time limit plus `lost_after` has passed; then it waits
+  again, and a reservation ends as expired. A cancel meanwhile waits for the same; `queue cancel ID --give-up` does not wait.
+  Exceptions: a `--repeatable` job waits again at once (at most `lost_max`, 3, times), a `--repeatable` reservation only when
+  the process waiting for it (`--wait`) has ended. A run left behind is ended when the machine answers again.
   A job counts as done only with the exit code 0 that the machine itself recorded. Jobs survive a restart of the service.
 - A start without an answer may have worked: the job stays with that machine (`copying`) until the machine says what became of
   it, and never starts on a second one by itself. A cancel holds also when the machine or the connection fails right after it.
@@ -1557,13 +1566,24 @@ also counts programs that wait for a disk. Set `"pressure": false` on a machine 
 
 **Which machine, which order.** Every successful run records its time, its copy time and what it used: processor seconds, peak
 memory, bytes read and written (a container job writes the lines of its cgroup to `.smk-usage` in its folder; else the process
-times count). The last 5 runs of a command of a project replace `--cpus` and `--mem` and predict the run on each machine; a
+times count). The last 5 runs of a command of a project replace `--cpus`, raise `--mem` when the measured peak is higher (`--mem` is the least a job is planned with) and predict the run on each machine; a
 machine never used for it is predicted from the machines' measures (processor speed and synced writes, taken weekly while the
 queue has nothing there). A job goes where it ends first and, among machines within 10 %, where it fits the free share best (`best_fit`, off by default: set it to 1 once the run records hold measured memory and disk weights).
-A measured memory peak limits what shares a machine; a job alone on a machine is judged by its `--mem`.
-It waits for a busy machine that ends it at least 30 % sooner, until `starve_minutes`. Jobs of one priority are ordered by the
-cheapest plan (time beyond `wait_bound_minutes`, then slowdown), searched for at most `search_ms`; priority and `--after`
-are always kept. Without recorded runs the order and the machine list's order stay as they are. A `last_resort` machine also
+A measured memory peak limits what shares a machine; a job alone on a machine is judged by its `--mem`. Where the free memory cannot be read, a job with `--mem` above 0 does not start.
+**Grooming.** On every change and at least every 30 seconds all waiting jobs are planned over all machines together: the longest
+first to the machine where it ends first, with up to 6 jobs every order, then single moves, for at most `search_ms`. The plan
+with the least time beyond `wait_bound_minutes` wins, then the least time in which a machine runs nothing while a job it may run
+waits (steps of 90 seconds), then the lowest slowdown. A job waits for a busy machine only when every run time is recorded,
+until `starve_minutes`; after that one machine is also drained for it. Priority and `--after` are always kept, and past
+`wait_bound_minutes` (60) the oldest job goes first, also when another order would leave less idle time:
+`starve_minutes` is no hard limit on the wait, `wait_bound_minutes` is where forcing begins. A run time comes from the last runs of the same command, else of the same title,
+else from `--minutes`.
+
+**Machine wishes.** `--prefer` names machines the plan may leave. `--only` binds with `--why-only` (image, tag, macOS, timing);
+without a reason it counts as `--prefer`, and another machine with the tags and the room may take the job. The job's record
+(`moved`) and the panel say "moved from X to Y, why". `--needs` and `--not` always bind. Say a reason for a job that depends on
+a folder or program of one machine. A running job is never moved; a job that waits again prefers the machine that has its files,
+unless the gain elsewhere exceeds the copy. `--cpus all` takes every processor of the machine the job gets. A `last_resort` machine also
 takes a measured job that is short or writes much, when it would end in under half the time and its load is low.
 
 **Background jobs.** `--background` marks a job nobody waits for. On a machine with cgroup v2 it takes no place and no
@@ -1582,11 +1602,11 @@ job when the same command passed on the same files (not with `--out`), on a mach
 **Kept place** (off). With `keep_minutes`, the room of a finished job stays for the same agent's next test (at most 2 in a row,
 30 minutes); shorter jobs of others may use it meanwhile.
 
-**Machine metrics.** While the queue service runs, each machine is read about every 15 seconds over the connection the queue holds; nothing is installed there. Linux reads `/proc` and `/sys`, macOS the Mach processor times, `vm_stat`, `netstat` and `ioreg`. A value that a system does not give is shown as not measured (macOS: disk wait, pressure and disk busy time). The samples lie in `machine/metrics.sqlite` beside the queue's folder (`SMK_METRICS_DB` names another file): single ones for 2 days, averages of 5 minutes for 60 days.
+**Machine metrics.** While the queue service runs, each machine is read about every 15 seconds over the connection the queue holds; nothing is installed there. Linux reads `/proc` and `/sys`, macOS the Mach processor times, `vm_stat`, `netstat` and `ioreg`. A value that a system does not give is shown as not measured (macOS: disk wait, pressure and disk busy time). macOS gives no counters per job, so hanging jobs are not watched there; `queue status` says so. The samples lie in `machine/metrics.sqlite` beside the queue's folder (a queue folder reached through a link keeps it beside the real folder; `SMK_METRICS_DB` names another file): single ones for 2 days, averages of 5 minutes for 60 days.
 
-A finding is posted into the master's inbox once, and again only after it ended and came back: processors under 20 % busy for 5 minutes while jobs wait that could run there; disk pressure above 40 % for 5 minutes with processors under 30 % busy; a disk that takes more than 50 ms per operation and is more than 50 % busy for 5 minutes while processors are under 30 % busy; a running job with next to no processor and disk use for 5 minutes; less than 1 GB of memory free or 90 % of swap used (not on macOS, whose swap grows as needed); no answer for 2 minutes; over 85 °C or slowed down.
+A finding is posted into the master's inbox once, and again only after it ended and came back: processors under 20 % busy for 5 minutes while jobs wait that could run there; disk pressure above 40 % for 5 minutes with processors under 30 % busy; a disk that takes more than 50 ms per operation and is more than 50 % busy for 5 minutes while processors are under 30 % busy; a running job with next to no processor and disk use for 5 minutes (counted over its process group, their descendants and its containers); less than 1 GB of memory free or 90 % of swap used (not on macOS, whose swap grows as needed); no answer for 2 minutes; over 85 °C or slowed down.
 
-The panel "Machines and queue" shows per machine the shares of processors, disk wait and memory, operations and KB per second of each disk (read and write apart), the jobs that ran, and the processor hours used today. With `"page": true` the dashboard server answers `GET /metrics` in the Prometheus text format, for Prometheus and Grafana on this computer.
+The panel "Machines and queue" shows per machine the shares of processors, disk wait and memory, operations and KB per second of each disk (read and write apart), the jobs that ran, the processor hours used today, and the idle processor hours while jobs waited in the last 24 hours. With `"page": true` the dashboard server answers `GET /metrics` in the Prometheus text format, for Prometheus and Grafana on this computer.
 
 Settings in `machine.metrics`: `enabled` (true), `every` (15 seconds), `tell` (true), `page` (false), `raw_days`, `keep_days`, `idle_busy`, `idle_minutes`, `disk_wait`, `disk_busy`, `disk_minutes`, `slow_disk_ms`, `slow_disk_busy`, `hang_minutes`, `hang_cpus`, `hang_bytes_s`, `min_mem_gb`, `max_swap`, `memory_minutes`, `max_temp`, `unreachable_minutes`.
 
@@ -1606,7 +1626,7 @@ conditions hold and there is room. Off by default. Switch it on in the project's
 | `queue status --agents` | Every waiting job and reminder, in order, with the reason why it waits |
 | `queue move ID up\|down\|top\|before ID`, `queue first ID` | Another place in the order |
 | `queue hold ID\|agents`, `queue release ID\|all` | Hold one or all; let them start again |
-| `queue cancel ID`, `queue retry ID` | Remove a waiting job, end a running one; start it again. No retry of an agent job whose agent runs or finished well |
+| `queue cancel ID`, `queue retry ID` | Remove a waiting job, end a running one (an agent job: the launcher which the queue started is ended while it runs in the foreground; after it has ended or detached, only a process with a matching run id, start time and process id, else end the agent by hand); start it again. No retry of an agent job whose agent runs or finished well |
 
 `--when` is a comma separated list, and all of it must hold: `T5` (task done), `Q8` (answered), `Q8=a` (answered with choice a and
 nothing else), `agent JOB` (ended well: exit code 0, `STATUS: DONE`, no question), `job N` (a job of the queue), `date ISO`,
@@ -2086,6 +2106,8 @@ When you run a standalone kit outside the project, hook commands include the abs
 
 The Context window panel of the dashboard warns when the master session's hooks are missing (with the command that adds them), when Codex does not trust them (`/hooks`) or when none of them runs (restart the session). Other hosts with an incomplete hook file get one small line. To leave hooks out on purpose, list their `hook.sh` names in `"hook_warnings": {"ignore": ["post-hook", "codex:agent-brief"]}`; `"hook_warnings": false` turns the warnings off. Beside the command of missing hooks, **Apply** shows what will be added and, on a second press, does what `installer.py setup . --provider HOST` does for those hooks (ignored ones are left out; the old file is kept as a backup). Codex still needs `/hooks` to trust them.
 
+The same panel shows a hint for each optional developer tool that is not found: `rg` (ripgrep, text search), `ugrep` (archives, fuzzy search), `ast-grep` (code by its structure) and `hyperfine` (run times of commands). The kit never needs or runs them. The tools are searched in the dashboard's `PATH` and that of a login shell (Windows: the registry `PATH`), at most every 10 minutes. macOS with Homebrew and Windows with winget: **Apply** shows the command and, on a second press, runs it (one install at a time, stopped after 10 minutes; the panel shows the end of the output and the exit code). Linux: the package manager's command is only shown, since it needs `sudo`. Without a package manager or a package: the project page. `"tool_hints": {"ignore": ["ugrep"]}` silences single tools, `"tool_hints": false` all; no hints with the environment variable `SMK_NO_TOOL_HINTS=1` or `CI`.
+
 Read `master.py inbox` after takeover. The `master-hooks` post identifies the receiving master and fence and lists each settings path, result, command count and events. Inspect the files before trusting them in the host. Changes may require a reload. The old text of each changed file lies in the [side folder](#side-files) of its folder. Invalid or linked settings are reported individually and left alone. A failed merge does not undo the claim.
 
 Hooks connect the kit to the host. Copy the entries from the provider files in `session-master-kit/templates/` (`hooks.claude.example.json`, `hooks.claude.windows.example.json`, `hooks.codex.example.json`, `hooks.antigravity.example.json`, `hooks.cursor.example.json`, `hooks.windsurf.example.json`, `hooks.devin-desktop.example.json`, `hooks.copilot.example.json`), or use `smk setup`. More examples are in `examples/hooks/` (for example `claude.settings.hooks.example.json` and its `.windows.` variant, which match the Claude Code template). Validate a settings file after editing (a broken file silently disables every hook). Hooks may take effect only in sessions started after the change.
@@ -2478,7 +2500,7 @@ python3 -I session-master-kit/master.py agent-run build-1 briefs/build.md --kind
     --then check-1 briefs/check.md review --then doc-1 briefs/doc.md translate
 ```
 
-- A job starts only when the one before exited 0 with a last status `STATUS: DONE` (a `sweep` job without a status file counts), it posted nothing to the master and its report says that it asks nothing: every report file of the job (`report.md`, `final.md`; at least one) holds the line `QUESTIONS: none` and no other line whose first word is `QUESTION`, `QUESTIONS` or `OPEN QUESTIONS`. A list mark, `#`, `*`, `_`, backquotes, a final period and the case do not matter; nothing else may stand on the line. So write into every chain brief: "with no question write exactly `QUESTIONS: none`". Each job is a normal run with its own registration, token record, model and context limit; it takes the task, provider, root and time limit of the first one, not its `--model` or `--effort`.
+- A job starts only when the one before exited 0 with a last status `STATUS: DONE` (a `sweep` job without a status file counts), it posted nothing to the master and its report says that it asks nothing: every report file of the job (`report.md`, `final.md`; at least one) holds the line `QUESTIONS: none` and no other line whose first word is `QUESTION`, `QUESTIONS` or `OPEN QUESTIONS`. A list mark, `#`, `*`, `_`, backquotes, a final period and the case do not matter; nothing else may stand on the line. A line `QUESTIONS: decided`, with any text behind it, which the master writes after deciding what was asked, counts as `none` and outweighs the other question lines. So write into every chain brief: "with no question write exactly `QUESTIONS: none`". Each job is a normal run with its own registration, token record, model and context limit; it takes the task, provider, root and time limit of the first one, not its `--model` or `--effort`.
 - Before each start: the master lock is still the one the chain began with, no post with the word `stop` (any case) since then, the provider is allowed and has allowance left, the disk limit is not reached.
 - A stop signal to the launcher ends the chain at any moment: no further job starts and the exit code is 128 + the signal.
 - The master wakes once, at the end, with one line per job. A chain that ends early is not held.

@@ -175,7 +175,7 @@ class Reopen(unittest.TestCase):
 		F.build()
 		F.cli("q-add", "--title", "Warned", "--default", "a", "Go? (a) yes (b) no", check=True)
 		number = re.search(r"Q(\d+)", F.cli("q-list", check=True)[1].split("Warned")[0].splitlines()[-1]).group(1)
-		out = F.cli("q-write", number, "Another text (a) yes", check=True)[1]
+		out = F.cli("q-write", number, "--replace", "Another text (a) yes", check=True)[1]
 		self.assertNotIn("WARNING", out)	# it waits for the author: an edit
 		F.cli("q-answer", number, "a", check=True)
 		F.cli("q-reply", number, "Done", check=True)

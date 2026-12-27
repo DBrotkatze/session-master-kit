@@ -92,7 +92,10 @@ def stop(proc, force):
 
 def lower():
 	"""A background job: the lowest processor priority, and the first the kernel ends when memory is gone."""
-	os.nice(19)
+	try:
+		os.nice(19)
+	except OSError:	# refused where the service itself already runs at the lowest priority
+		pass
 	try:
 		with open("/proc/self/oom_score_adj", "w") as f:
 			f.write("1000")

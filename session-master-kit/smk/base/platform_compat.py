@@ -1943,9 +1943,42 @@ def ssl_context():
 	return ctx
 
 
+# ---- search paths of a fresh session ----
+
+def login_path():
+	"""PATH of a login shell, or "" (a dashboard started by a service has a short PATH)."""
+	shell = os.environ.get("SHELL") or "/bin/sh"
+	if os.path.basename(shell) not in ("sh", "bash", "zsh", "dash", "ksh"):
+		shell = "/bin/sh"
+	try:
+		out = subprocess.run([shell, "-l", "-c", 'printf "\\n__SMK_PATH__%s\\n" "$PATH"'], stdin=subprocess.DEVNULL,
+		                     capture_output=True, timeout=10, start_new_session=True).stdout.decode("utf-8", "replace")
+	except (OSError, subprocess.SubprocessError):
+		return ""
+	return next((line[len("__SMK_PATH__"):] for line in out.splitlines() if line.startswith("__SMK_PATH__")), "")
+
+
+def winget_path():
+	"""The winget link folder and the PATH of a new Windows session (registry)."""
+	parts = [os.path.join(os.environ.get("LOCALAPPDATA", ""), "Microsoft", "WinGet", "Links")]
+	try:
+		import winreg
+		for root, key in ((winreg.HKEY_CURRENT_USER, "Environment"),
+		                  (winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment")):
+			with winreg.OpenKey(root, key) as handle:
+				parts.append(os.path.expandvars(winreg.QueryValueEx(handle, "Path")[0]))
+	except (ImportError, OSError):
+		pass
+	return os.pathsep.join(parts)
+
+
 # ---- keep awake ----
 
-_WIN_AWAKE = ("import ctypes,time;ctypes.windll.kernel32.SetThreadExecutionState(0x80000000|0x1|0x2);time.sleep(%d)  # " + KEEPAWAKE_MARKER)
+_WIN_AWAKE = ("import ctypes,time\n"
+              "set_state = ctypes.windll.kernel32.SetThreadExecutionState\n"
+              "if not set_state(0x80000003): raise ctypes.WinError()\n"
+              "try:\n    time.sleep(%d)  # " + KEEPAWAKE_MARKER + "\n"
+              "finally:\n    set_state(0x80000000)\n")
 _MAC_AWAKE = ("import ctypes,ctypes.util,time\n"
               "io=ctypes.CDLL(ctypes.util.find_library('IOKit'));cf=ctypes.CDLL(ctypes.util.find_library('CoreFoundation'))\n"
               "cf.CFStringCreateWithCString.restype=ctypes.c_void_p\n"
@@ -1970,16 +2003,12 @@ def keepawake_argv(seconds):
 	return None
 
 
-_POWERSHELL_AWAKE = ("Add-Type -Name P -Namespace W -MemberDefinition '[DllImport(\"kernel32.dll\")] public static extern uint "
-                     "SetThreadExecutionState(uint e);'; [W.P]::SetThreadExecutionState(2147483651) | Out-Null; Start-Sleep -Seconds %d")
-
-
 def system_awake_argv(seconds):
-	"""Command of the system's own program that blocks sleep for SECONDS (caffeinate, systemd-inhibit, PowerShell), None without one."""
+	"""Command of the system's own program that blocks sleep for SECONDS (caffeinate, systemd-inhibit, Python on Windows), None without one."""
 	if PLATFORM == "darwin":
 		program, rest = "caffeinate", ["-dimsu", "-t", str(seconds)]
 	elif is_windows():
-		program, rest = "powershell", ["-NoProfile", "-NonInteractive", "-Command", _POWERSHELL_AWAKE % seconds]
+		return keepawake_argv(seconds)
 	else:
 		program, rest = "systemd-inhibit", ["--what=idle:sleep", "--who=keep-awake", "--why=long run", "sleep", str(seconds)]
 	path = shutil.which(program)

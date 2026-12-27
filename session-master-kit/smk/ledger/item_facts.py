@@ -7,6 +7,35 @@ from smk.ledger import format
 from smk.ledger import store
 
 
+def turns(thread):
+	"""The messages of THREAD that are turns of the conversation: without the automatic task messages."""
+	return [m for m in thread["messages"] if not m.get("notice")]
+
+
+def written(thread, message, revision):
+	"""Keep in THREAD the master message written last: REVISION is that of its writing, or of its latest edit."""
+	if message["side"] == "master" and revision >= thread.get("written", (0, None))[0]:
+		thread["written"] = (revision, message)
+
+
+def edited(thread):
+	"""The last turn of THREAD got a new text; an edit of the master counts as written now."""
+	message = turns(thread)[-1]
+	if message["side"] == "master":
+		written(thread, message, thread["revision"])
+		thread["master_revision"] = thread["revision"]
+
+
+def add_notice(thread, ev):
+	"""A task message in THREAD: a master message that changes no turn, only the read state."""
+	thread["revision"] = ev.get("thread_revision", thread["revision"] + 1)
+	thread["messages"].append({"side": "master", "time": ev.get("ts", ""), "text": ev.get("text", ""), "notice": True,
+	                           "auto": bool(ev.get("task"))})	# the result of a task, not a note of the master
+	written(thread, thread["messages"][-1], ev.get("revision", thread["revision"]))
+	# an edit of an older turn can be newer than this message
+	thread["master_revision"] = max(thread.get("master_revision", 0), ev.get("revision", thread["revision"]))
+
+
 def progress_states(include_terminal=False, blocked_notes=None):
 	"""Read non-idle progress states, optionally including terminal states and collecting blocker notes."""
 	from smk.ledger import progress

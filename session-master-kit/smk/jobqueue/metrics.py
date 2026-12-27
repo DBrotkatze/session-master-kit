@@ -369,6 +369,7 @@ def curves(store, span, now, day_start, points=120):
 
 		# averages of 5 minutes are wider apart than the steps of 24 hours at most by a little; a short range keeps its gaps
 		today = [r for _, r in store.rows(machine, day_start, now, "five")]
+		day = [r for _, r in store.rows(machine, now - 86400, now, "five")]
 		names = {name: d.get("kind", "disk") for b in bins for r in b for name, d in (r.get("disks") or {}).items()}
 		disks = []
 		for name, kind in sorted(names.items()):
@@ -382,6 +383,7 @@ def curves(store, span, now, day_start, points=120):
 		            "used_h": round(sum(r.get("used_s", 0) for r in today) / 3600, 1),
 		            "have_h": round(sum(r.get("have_s", 0) for r in today) / 3600, 1),
 		            "idle_waiting_h": round(sum(r.get("idle_waiting_s", 0) for r in today) / 3600, 1),
+		            "idle_waiting_24h": round(sum(r.get("idle_waiting_s", 0) for r in day) / 3600, 2),
 		            "findings": [f["text"] for f in store.found(machine, now - 3600) if not f["ended"]]})
 	return {"range": span, "points": points, "machines": out}
 

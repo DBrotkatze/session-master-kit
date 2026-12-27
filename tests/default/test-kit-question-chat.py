@@ -457,13 +457,16 @@ class Conversations(unittest.TestCase):
 		self.assertIn("Q%d: reopen" % n, out)
 		q = self.call(path)
 		self.assertEqual((q["turn"], q["default"]), ("author", "(a) Blue"))
-		out = F.cli("q-write", n, "Pick: (a) Blue (b) Green", check=True)[1]
+		code, out = F.cli("q-write", n, "Pick: (a) Blue (b) Green")
+		self.assertTrue(code != 0 and "--replace" in out and "--note" in out, out)
+		self.assertEqual(self.call(path)["messages"][-1]["text"], "Pick: (a) Blue (b) Red")
+		out = F.cli("q-write", n, "--replace", "Pick: (a) Blue (b) Green", check=True)[1]
 		self.assertIn("Q%d: edit" % n, out)
 		self.assertEqual(self.call(path)["messages"][-1]["text"], "Pick: (a) Blue (b) Green")
 		self.assertIn("Pick: (a) Blue (b) Red", F.cli("q-history", n, check=True)[1])
 		m = self.ledger.q_add("Opened? (a) yes (b) no", title="Opened", project="First", default="a")
 		self.assertIn("q-write %d" % m, F.cli("q-reopen", m, "Again?")[1])
-		self.assertIn("Q%d: edit" % m, F.cli("q-write", m, "Opened now? (a) yes (b) no", check=True)[1])
+		self.assertIn("Q%d: edit" % m, F.cli("q-write", m, "--replace", "Opened now? (a) yes (b) no", check=True)[1])
 		self.call("/%d/answer" % m, {"answer": "A"})
 		F.cli("q-reply", m, "Noted", check=True)
 		F.cli("q-done", m, "finished", check=True)

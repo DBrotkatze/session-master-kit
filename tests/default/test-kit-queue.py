@@ -59,7 +59,8 @@ why = lambda **kw: sorted(plan.refused(job(1, **kw), rows))
 ok(why(kind="test") == [], "a job of the right kind may run on both")
 ok(why(needs=["docker"], kind="test") == ["b"], "a missing tag refuses the machine")
 ok(why(needs=["linux"], kind="test") == [], "the system is a tag")
-ok(why(only=["b"], kind="test") == ["a"], "--only")
+ok(why(only=["b"], only_why="image", kind="test") == ["a"], "--only with a reason")
+ok(why(only=["b"], kind="test") == [], "--only without a reason refuses no machine")
 ok(why(**{"not": ["a"]}) == ["a"], "--not")
 ok(why(kind="bench") == ["a", "b"], "only_kinds and never_kinds")
 ok(why(kind="test", cpus=3) == ["b"], "more processors than the machine has")
@@ -622,6 +623,68 @@ with fx.Env(Q) as env:
 		ok(one(job_["id"])["state"] == "waiting", "a start the machine refuses waits again at once", str(one(job_["id"])))
 		store.action("cancel", job_["id"])
 
+		# the one rule for a job not seen as ended: silent machine, machine out of the list, cancel and retry
+		def confirmed(argv=("true",), age=0, waiter=None, **more):
+			number = int(env.cli("add", "--", *argv)[1].split()[2])
+			store.update(lambda s: store.job(s, number).update({**dict(state="running", machine="far", started_ts=time.time() - age,
+			             run="smk-q-%s-%d-cccccc" % (s["id"], number), waiter=waiter), **more}))
+			return number
+
+		def silent(number, seconds=121):
+			worker.last_ok = time.time() - seconds
+			worker.lose()
+			return one(number)
+
+		def end(number):
+			store.update(lambda s: store.finish(store.job(s, number), "cancelled"))
+
+		number = confirmed(age=130, minutes=1)
+		now = silent(number)
+		ok(now["state"] == "running" and now.get("away"), "within the time limit plus lost_after a silent machine keeps its job", str(now))
+		end(number)
+		number = confirmed(age=200, minutes=1)
+		ok(silent(number)["state"] == "waiting", "after that it waits again", str(one(number)))
+		end(number)
+		number = confirmed(minutes=10)
+		silent(number)
+		said = store.action("cancel", number)
+		now = silent(number)
+		ok(now["state"] == "running" and now["cancel"] and "--give-up" in said, "a cancel of a silent machine's job waits for the machine", str((said, now)))
+		ok("--give-up" in refused("retry", number), "and it is not retried meanwhile", refused("retry", number))
+		ok(env.cli("cancel", str(number), "--give-up")[0] == 0 and one(number)["state"] == "cancelled" and not refused("retry", number),
+		   "give-up ends it, then retry works", str(one(number)))
+		end(number)
+		number = confirmed(minutes=10, machine="removed")
+		service.dispatch({"far": worker}, cfg)
+		now = one(number)
+		ok(now["state"] == "running" and now["machine"] == "removed" and "no longer in the machine list" in str(now["why"]),
+		   "a machine taken out of the list keeps its running job until the time limit", str(now))
+		store.action("cancel", number)
+		service.dispatch({"far": worker}, cfg)
+		ok(one(number)["state"] == "running", "also after a cancel", str(one(number)))
+		store.update(lambda s: store.job(s, number).update(started_ts=time.time() - 9999))
+		service.dispatch({"far": worker}, cfg)
+		ok(one(number)["state"] == "cancelled", "after the time limit the cancel ends it", str(one(number)))
+		hold, me = ("env", "QUEUE_HOLD=1", "true"), {"pid": os.getpid(), "start": store.PC.lock_process_start(os.getpid())}
+		for argv, waiter, state, name in ((hold, me, "running", "a repeatable reservation stays while its owner lives"),
+		                                  (hold, None, "running", "or while no owner is known"),
+		                                  (hold, {"pid": 99999999, "start": "x"}, "waiting", "it moves when its owner has ended"),
+		                                  (("true",), me, "waiting", "any other repeatable job moves")):
+			number = confirmed(argv, waiter=waiter, repeatable=True, minutes=10)
+			ok(silent(number)["state"] == state, name, str(one(number)))
+			end(number)
+		worker.last_ok = time.time()
+		job_ = dispatched("sh", "-c", "sleep 3")
+		worker.start_job(job_)
+		settle(job_["id"], "running")
+		silent(job_["id"])
+		worker.last_ok = time.time()
+		worker.link.open()
+		worker.round()
+		ok(not one(job_["id"]).get("away") and "does not answer" not in str(one(job_["id"])["why"]), "the machine's answer clears it", str(one(job_["id"])))
+		store.action("cancel", job_["id"])
+		settle(job_["id"], "cancelled")
+
 		# a job that only holds room for work run outside: it ends with the code of that work
 		def held():
 			job_ = dispatched("sh", "-c", "echo HELD; sleep 60")
@@ -632,6 +695,20 @@ with fx.Env(Q) as env:
 			out = env.cli("finish", str(number), str(code))[:2]
 			now = settle(number, "done", "failed", "cancelled")
 			ok(out[0] == 0 and now["state"] == state and now["exit_code"] == code, "finish %d ends the job as %s" % (code, state), str((out, now)))
+		def reserved():
+			job_ = dispatched("env", "QUEUE_HOLD=1", "sh", "-c", "echo HELD; sleep 60")
+			worker.start_job(job_)
+			return settle(job_["id"], "running")["id"]
+		number = reserved()
+		env.cli("finish", str(number), "3")
+		now = settle(number, "done", "failed", "cancelled")
+		ok(now["state"] == "done" and now["exit_code"] == 3 and "released" in str(now["why"]), "a released reservation is not a failed job", str(now))
+		job_ = dispatched("env", "QUEUE_HOLD=1", "sh", "-c", "echo HELD; sleep 60")
+		store.update(lambda s: store.job(s, job_["id"]).update(minutes=0.02))
+		job_ = dict(one(job_["id"]))
+		worker.start_job(job_)
+		now = settle(job_["id"], "done", "failed", "cancelled")
+		ok(now["state"] == "cancelled" and "expired" in str(now["why"]), "a reservation nobody released expires, it did not fail", str(now))
 		number = held()
 		store.action("cancel", number)
 		out = env.cli("finish", str(number), "0")[:2]

@@ -12,6 +12,7 @@ import time
 import unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import kit as tkit  # noqa: E402  (shared test helper)
+import fixture_cli
 sys.path.pop(0)
 
 ROOT = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 and not sys.argv[1].startswith("-") else os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -277,7 +278,8 @@ class Project(unittest.TestCase):
 
 	def run_k(self, script, *args, stdin=None, env=None):
 		"""Run a kit script of the temp project; return (exit code, stdout, stderr)."""
-		r = subprocess.run([sys.executable, "-I", os.path.join(self.proj, "session-master-kit", script)] + list(args), cwd=self.proj,
+		run = fixture_cli.run if script == "master.py" and args[:1] == ("context-tune",) else subprocess.run
+		r = run([sys.executable, "-I", os.path.join(self.proj, "session-master-kit", script)] + list(args), cwd=self.proj,
 		                   env=env or self.env, input=stdin, capture_output=True, text=True, timeout=120)
 		return r.returncode, r.stdout, r.stderr
 

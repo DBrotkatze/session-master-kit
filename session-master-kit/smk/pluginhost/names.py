@@ -250,6 +250,7 @@ OWNER = {
 	"cmd_q_edit": "smk.cli.item_commands",
 	"cmd_q_handled": "smk.cli.item_commands",
 	"cmd_q_list": "smk.cli.item_commands",
+	"cmd_q_promises": "smk.cli.item_commands",
 	"cmd_q_note": "smk.cli.item_commands",
 	"cmd_q_picture": "smk.cli.item_commands",
 	"cmd_q_read": "smk.cli.item_commands",

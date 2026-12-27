@@ -4,7 +4,7 @@
 keep-awake.py HOURS     keep it awake for HOURS (0.5 = 30 minutes); replaces the run this tool started before
 keep-awake.py stop      end the run this tool started
 keep-awake.py status    is it running, and until when (also without an argument)
-Uses caffeinate (macOS), systemd-inhibit (Linux) or PowerShell (Windows); without one: a SKIP line. The program runs detached and
+Uses caffeinate (macOS), systemd-inhibit (Linux) or Python with ctypes (Windows); without one: a SKIP line. The program runs detached and
 ends by itself. Only the process that this tool started is ever ended."""
 import argparse
 import json
@@ -87,7 +87,7 @@ def start(PC, record, seconds):
 	"""Start a detached run for SECONDS."""
 	argv = command(seconds)
 	if not argv:
-		print("SKIP: no caffeinate, systemd-inhibit or powershell on this system")
+		print("SKIP: no caffeinate or systemd-inhibit on this system")
 		return 0
 	stop(PC, record)
 	child = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **PC.detach_kwargs())

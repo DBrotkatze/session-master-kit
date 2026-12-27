@@ -5,6 +5,7 @@ Usage: python3 -I tests/default/test-kit-queue-metrics.py [KIT_ROOT]"""
 import os
 import sys
 import time
+from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import kit as tkit  # noqa: E402  (shared test helper)
@@ -131,7 +132,7 @@ def curves():
 	got = metrics.curves(store, "1h", NOW, NOW - 3600)
 	c = next(m for m in got["machines"] if m["name"] == "c")
 	return (got["points"], len(c["busy"]), c["busy"][-1], c["disk"][-1], c["memory"][-1], c["jobs"][0]["title"]) == (120, 120, 0.25, 0.1, 0.5, "job 1 x") \
-		and (c["used_h"], c["have_h"], c["idle_waiting_h"]) == (2.0, 8.0, 6.0)
+		and (c["used_h"], c["have_h"], c["idle_waiting_h"], c["idle_waiting_24h"]) == (2.0, 8.0, 6.0, 6.0)
 
 
 check("curves of an hour and the processor hours of the day", curves)
@@ -176,6 +177,11 @@ check("operations, bytes and time of a disk, and what kind it is", lambda: taken
 check("pressure in seconds, memory in bytes", lambda: (taken["node_pressure_io_waiting_seconds_total"], taken["node_memory_MemAvailable_bytes"]) == (2.5, 1024000))
 check("a job's use: its process group and the cgroups of its containers", lambda: taken["jobs"] == {"smk-q-1": {
 	"cpu_seconds_total": 5.0, "io_read_bytes_total": 15, "io_write_bytes_total": 37, "io_reads_total": 2, "io_writes_total": 3}})
+# a test that starts its programs in a new process group (setsid): they stay the job's
+put("proc/56/stat", "56 (java) S 55 56 56 0 -1 0 0 0 0 0 %d 0 0 0 20 0" % os.sysconf("SC_CLK_TCK"))
+put("proc/57/stat", "57 (java) S 56 57 57 0 -1 0 0 0 0 0 %d 0 0 0 20 0" % os.sysconf("SC_CLK_TCK"))
+put("proc/58/stat", "58 (other) S 1 58 58 0 -1 0 0 0 0 0 999 0 0 0 20 0")
+check("children in a new group count for the job, others do not", lambda: reader.take()["jobs"]["smk-q-1"]["cpu_seconds_total"] == 7.0)
 
 # disks
 def disk(reads, writes, read_s=0.0, write_s=0.0, busy_s=None, kind="SSD"):
@@ -257,6 +263,31 @@ def disk_full():
 check("a machine below its free disk limit could run no waiting job: no idle alert", disk_full)
 
 with fx.Env(Q) as env:
+	def linked():
+		real = os.path.join(env.place, "real", "queue")
+		os.makedirs(real, mode=0o700)
+		link = os.path.join(env.place, "linked", "queue")
+		os.makedirs(os.path.dirname(link))
+		os.symlink(real, link)
+		with mock.patch.dict(os.environ, {"SMK_QUEUE_DIR": link}):
+			return os.path.realpath(os.path.dirname(Q.store.metrics_path())) == os.path.realpath(os.path.dirname(real))
+
+	check("a queue folder reached by a link keeps its metrics beside the real folder", linked)
+
+	def slashed():
+		with mock.patch.dict(os.environ, {"SMK_QUEUE_DIR": os.path.join(env.place, "linked", "queue") + "/"}):
+			os.environ.pop("SMK_METRICS_DB", None)
+			return Q.store.metrics_path() == os.path.join(os.path.realpath(env.place), "real", "metrics.sqlite")
+
+	check("also when the folder is named with a slash at the end", slashed)
+
+	def dotted():
+		with mock.patch.dict(os.environ, {"SMK_QUEUE_DIR": os.path.join(env.place, "linked", "queue") + "/."}):
+			os.environ.pop("SMK_METRICS_DB", None)
+			return Q.store.metrics_path() == os.path.join(os.path.realpath(env.place), "real", "metrics.sqlite")
+
+	check('or with "/." at the end', dotted)
+
 	def look():
 		runner = {"name": "one", "local": True}
 		worker = Q.service.Worker(runner, dict(Q.store.DEFAULTS))

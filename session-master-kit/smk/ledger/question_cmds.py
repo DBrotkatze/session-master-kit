@@ -91,16 +91,17 @@ def q_scripts(n, specs, validate):
 	script_actions.attach(n, _script_buttons((specs, validate), key) if specs else [])
 
 
-def q_write(n, text, ask=False, default=None, pictures=(), project=None, scripts=None):
+def q_write(n, text, ask=False, default=None, pictures=(), project=None, scripts=None, replace=False):
 	"""Write TEXT into question N with the one action its turn allows: reply when the author wrote last, reopen when it is answered
-	or closed, edit (replace the open message; the old text stays in q-history) while it waits for the author."""
+	or closed, edit (replace the open message; the old text stays in q-history) while it waits for the author. REPLACE: without
+	it that edit is refused, so that no message is replaced unnoticed."""
 	if scripts:	# checked first: a refused button leaves the question as it was
 		from smk.ledger import script_actions
 		key = chat._project_arg(project) if project is not None else None
 		if host.up("PROJECTS"):
 			key = entries.label_key(key) if key else store.project_ids(store.ledger_events(False)).get(("q", str(n)), "home")
 		buttons = _script_buttons(scripts, key or "home")
-		q_write(n, text, ask=ask, default=default, pictures=pictures, project=project)
+		q_write(n, text, ask=ask, default=default, pictures=pictures, project=project, replace=replace)
 		script_actions.attach(n, buttons)
 		return
 	if not places.ledger_mode():
@@ -120,6 +121,9 @@ def q_write(n, text, ask=False, default=None, pictures=(), project=None, scripts
 		print(f"Q{n}: reopen (it is {turn})")
 		return field_cmds.item_reopen("q", n, text=text, default=default, pictures=pictures)
 	if turn == "author":
+		if not replace:
+			raise KitError(f"Q{n} waits for the author: q-write would replace your open message (the old text stays only in q-history {n}). "
+			               "Give --replace to replace it, or --note to add a message beside it.")
 		print(f"Q{n}: edit (it waits for the author; the old text stays in q-history {n})")
 		return q_edit(n, text=text, default=default, add_pictures=pictures)
 	raise KitError(f"Q{n} cannot take a message now (turn {turn}). Read it with master.py q-show {n}.")

@@ -174,8 +174,8 @@ class Sampler:
 	# ---- the queue's running jobs ----
 
 	def job_use(self):
-		"""{run: {"cpu_seconds_total", "io_bytes_total"}} of the runs without a result: the processes of the run's group, and the cgroups
-		of the containers that carry its name."""
+		"""{run: {"cpu_seconds_total", "io_bytes_total"}} of the runs without a result: the processes of the run's group and their
+		descendants (also those in a group of their own), and the cgroups of the containers that carry its name."""
 		if not self.jobs or not os.path.exists(os.path.join(self.proc, "stat")):
 			return {}
 		groups, found = {}, {}
@@ -190,11 +190,19 @@ class Sampler:
 		if not found:
 			return {}
 		tick = os.sysconf("SC_CLK_TCK") if hasattr(os, "sysconf") else 100
+		stats = {}
 		for pid in self.listdir(self.proc):
-			if not pid.isdigit():
-				continue
-			words = self.read(self.proc, pid, "stat").rpartition(")")[2].split()	# state ppid pgrp ... utime(11) stime cutime cstime
-			run = groups.get(int(words[2])) if len(words) > 14 else None
+			if pid.isdigit():
+				words = self.read(self.proc, pid, "stat").rpartition(")")[2].split()	# state ppid pgrp ... utime(11) stime cutime cstime
+				if len(words) > 14:
+					stats[pid] = words
+		for pid, words in stats.items():
+			above, seen = words, set()
+			run = groups.get(int(words[2]))
+			while not run and above[1] in stats and above[1] not in seen:
+				seen.add(above[1])
+				above = stats[above[1]]
+				run = groups.get(int(above[2]))
 			if run:
 				found[run]["cpu_seconds_total"] += sum(int(v) for v in words[11:15]) / tick
 				for line in self.read(self.proc, pid, "io").splitlines():

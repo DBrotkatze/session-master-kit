@@ -165,7 +165,7 @@ class FollowupCases(unittest.TestCase):
 		def changed(size):
 			if not changes:	# between reading the conversation and saving the answer
 				changes.append(1)
-				F.cli("q-write", n, "Changed meanwhile", check=True)
+				F.cli("q-write", n, "--replace", "Changed meanwhile", check=True)
 			return urandom(size)
 		with patch.object(cmds.os, "urandom", changed), self.assertRaisesRegex(Exception, "changed"):
 			self.ledger.q_answer(n, "a")

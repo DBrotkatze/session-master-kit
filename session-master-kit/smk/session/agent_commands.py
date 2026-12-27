@@ -8,7 +8,7 @@ from smk.session import master_lock, processes, running, server_client
 ALLOWED = frozenset("""
 	help version who am-i status status-all projects post brief brief-check rules file-locks lock-files unlock-files fence
 	proc-add proc-wait procs heavy machine wait-load results report tokens stats models recurring code-agents keep-list
-	t-show t-list t-history t-trace t-provider-check q-show q-list q-history ledger-stats ledger-copies after-demo-list push-check
+	t-show t-list t-history t-trace t-provider-check q-show q-list q-history q-promises ledger-stats ledger-copies after-demo-list push-check
 	copy copy-prewarm copy-refresh copies merge-copies merge-patches finding batch index-use agent-message agent-device agent-mail
 	dashboard perf release-check plugin-api plugins platform-check helper hook-status compact-ready self-compact self-compaction context-tune
 	hook agent-hook stop-hook prompt-hook post-hook event-hook session-hook

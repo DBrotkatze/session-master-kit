@@ -15,6 +15,7 @@ _SAVED_HERE = set()	# server request ids this process has checked: its own later
 from smk.ledger import entries
 from smk.ledger import format
 from smk.ledger import item_facts
+from smk.ledger import notices
 from smk.ledger import replay
 from smk.ledger import seen
 from smk.ledger import archive
@@ -188,6 +189,8 @@ def _do_append(w, operation=None):
 			row["put"]["R:" + reservation["run_id"]] = reservation
 	revisions.publish(w.lp, row, base=state)
 	seen.answers_recorded(changes, w.me)
+	for ev in w.added:
+		print(f"Q{ev['id']}: message added (T{ev['task']})")
 	# Acknowledge the assigned number before any secondary work can fail or block.
 	notify = question_published.get()
 	if notify and (first["kind"] == "q" or first["event"] == "bookmark"):
@@ -247,7 +250,8 @@ def _collect(w):
 	w.edits = [ev for ev in evs if ev["kind"] == "q" and ev["event"] == "edit"]
 	w.handled = {ev["id"]: ev for ev in evs if ev["kind"] == "q" and ev["event"] == "handled"}
 	check_items = any(ev["kind"] == "q" or ev["event"] == "dep_done" for ev in evs)
-	if host.up("PROJECTS") or check_items or w.bookmarks or w.new_kind or w.require_question or w.closing or w.wait_changes or any(
+	completing = any(ev["kind"] == "t" and ev["event"] in ("done", "prerelease") and not ev.get("imported") for ev in evs)
+	if host.up("PROJECTS") or completing or check_items or w.bookmarks or w.new_kind or w.require_question or w.closing or w.wait_changes or any(
 	        ev.get("event") == "add" and not ev.get("imported") and not ev.get("batch") for ev in evs):
 		w.old = w.read.events() if w.read else store.ledger_events(False)
 	else:
@@ -375,6 +379,8 @@ def _compose(w):
 		             for t in question.get("blocks") or ())
 	extra.extend({"kind": "t", "id": n, "event": "wait_release"} for n, wait in w.releases.items() if wait["announce"])
 	extra.extend(replay.topic_copies(w.old, w.evs))
+	w.added = notices.for_events(w.old, w.evs)
+	extra.extend(w.added)
 	owners = store.project_ids(w.old)
 	saved_questions = []
 	for i, ev in enumerate([*(ev for ev in w.evs if ev["event"] != "handled"), *extra, *w.receipts]):
@@ -407,7 +413,7 @@ def _compose(w):
 
 def _check_answered(n, thread):
 	"""The master does not close a question over a message of the author which is neither handled nor replied to."""
-	last = thread["messages"][-1]
+	last = item_facts.turns(thread)[-1]
 	if last["side"] == "author" and not last.get("handled"):
 		raise KitError(f"Q{n}: the author wrote last and it is not handled. Read master.py q-show {n}, then q-reply {n}, "
 		               f"or q-handled {n} for an answer you acted on.")

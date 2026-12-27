@@ -96,6 +96,18 @@ class LocalQuestions(unittest.TestCase):
 		self.assertEqual(code, 200, result)
 		return json.loads(result)["data"]["items"]
 
+	def test_keyword_preview(self):
+		"""Preview skips embeddings, then a missing model keeps the same keyword hits."""
+		self.tags = []
+		code, _, result = self.client.request("GET", "/api/v2/questions/search?q=car+repair&project=home&keywords=1")
+		self.assertEqual(code, 200, result)
+		data = json.loads(result)["data"]
+		self.assertTrue(data["semantic"])
+		self.assertEqual([row["id"] for row in data["items"]], [1, 3])
+		self.transport.assert_not_called()
+		self.assertEqual(self.search(), data["items"])
+		self.assertFalse(self.sent)
+
 	def test_keep_alive(self):
 		"""Every embedding request carries the setting; a server that refuses the field is asked without it."""
 		seen = []
@@ -348,7 +360,11 @@ class LocalQuestions(unittest.TestCase):
 		"""A concurrent search or a busy SQLite writer must not queue a dashboard request."""
 		from smk.dashboard import question_search
 		with question_search._busy:
-			self.assertEqual([row["id"] for row in self.search()], [1, 3])
+			code, _, result = self.client.request("GET", "/api/v2/questions/search?q=car+repair&project=home")
+			self.assertEqual(code, 200, result)
+			data = json.loads(result)["data"]
+			self.assertEqual([row["id"] for row in data["items"]], [1, 3])
+			self.assertTrue(data.get("busy"))	# the page asks again
 			status = self.status()
 			self.assertIn("busy", status["note"])
 			self.assertFalse(status["needs_setup"])

@@ -8,6 +8,7 @@ from smk.ledger import host
 from smk.ledger import places
 from smk.ledger import store
 from smk.ledger import entries
+from smk.ledger import item_facts
 from smk.ledger import replay
 from smk.ledger import views
 from smk.ledger import archive
@@ -203,13 +204,13 @@ def question_snapshot(archive_ids=(), include_bookmarked_archives=False, include
 		thread["read"] = receipts.get(n) == thread["master_revision"] if "master_revision" in thread else None
 		handled = [m["handled"] for m in thread["messages"] if "handled" in m and not m.get("reopened")]
 		# Conversation follow-ups have no answer ID. They wait for a reply independently of earlier receipts.
-		if thread["turn"] == "master" and len(thread["messages"]) > 1 and "handled" not in thread["messages"][-1]:
+		if thread["turn"] == "master" and len(item_facts.turns(thread)) > 1 and "handled" not in item_facts.turns(thread)[-1]:
 			handled.append(False)
 		thread["answer_handled"] = all(handled) if handled else None
 		# The user wrote in this conversation; a close by the master is no message of the user.
 		thread["author_wrote"] = any(m["side"] == "author" and "closure" not in m for m in thread["messages"])
 		thread["exchange_count"] = sum(m["side"] == thread["starter"] and not m.get("superseded")
-		                               for m in thread["messages"])
+		                               for m in item_facts.turns(thread))
 	return opened, answered, author, threads
 
 

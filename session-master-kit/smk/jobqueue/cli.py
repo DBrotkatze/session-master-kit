@@ -14,16 +14,16 @@ from smk.jobqueue import store
 from smk.session import agent_commands
 from smk.session import home
 
-USAGE = """usage: master.py queue add [--title T] [--task N] [--agent JOB] [--kind K] [--needs TAG,..] [--only M,..] [--not M,..] [--cpus N] [--mem GB]
+USAGE = """usage: master.py queue add [--title T] [--task N] [--agent JOB] [--kind K] [--needs TAG,..] [--prefer M,..] [--only M,.. --why-only TEXT] [--not M,..] [--cpus N|all] [--mem GB]
                              [--minutes N] [--priority N] [--after ID,..] [--tree DIR] [--out PATH,..] [--retries N] [--wait]
                              [--background] [--disk light|heavy] [--repeatable] [--key NAME] -- COMMAND...
        master.py queue status [--json] | show ID | log ID | wait ID | cancel ID [--give-up] | finish ID CODE | retry ID | first ID
        master.py queue pause [MACHINE] | resume [MACHINE] | machines | test MACHINE | start | stop
        master.py queue move ID up|down|top | move ID before OTHER | hold ID|agents | release ID|all | status --agents
 """ + agent_job.USAGE.replace("usage:", "      ")
-_TEXT = ("title", "agent", "kind", "tree", "key", "disk")
+_TEXT = ("title", "agent", "kind", "tree", "key", "disk", "why-only")
 _FLAGS = ("wait", "background", "repeatable")
-_LIST = ("needs", "only", "not", "after", "out")
+_LIST = ("needs", "only", "prefer", "not", "after", "out")
 _WHOLE = ("task", "cpus", "priority", "retries")
 _REAL = ("mem", "minutes")
 
@@ -34,7 +34,7 @@ def _me():
 
 def add(args):
 	cut = args.index("--") if "--" in args else len(args)
-	argv, rest, opt, flags = args[cut + 1:], list(args[:cut]), {}, set()
+	argv, rest, opt, flags, alone = args[cut + 1:], list(args[:cut]), {}, set(), False
 	while rest:
 		name = rest.pop(0)
 		key = name[2:]
@@ -46,6 +46,8 @@ def add(args):
 		value = rest.pop(0)
 		if key in _LIST:
 			opt[key] = opt.get(key, []) + [v for v in value.split(",") if v]
+		elif key == "cpus" and value == "all":	# any machine: all the processors of the one it gets
+			alone = True
 		elif key in _WHOLE:
 			opt[key] = int(value)
 		elif key in _REAL:
@@ -64,7 +66,7 @@ def add(args):
 	for rel in opt.get("out", []):
 		if os.path.isabs(rel) or ".." in rel.replace("\\", "/").split("/"):
 			raise ValueError("--out takes paths inside the job's folder: " + rel)
-	unknown = sorted(set(opt.get("only", []) + opt.get("not", [])) - {r["name"] for r in runners})
+	unknown = sorted(set(opt.get("only", []) + opt.get("prefer", []) + opt.get("not", [])) - {r["name"] for r in runners})
 	if unknown:
 		raise ValueError("unknown machine: " + ", ".join(unknown))
 	minutes = opt.get("minutes", cfg["minutes"])
@@ -88,7 +90,11 @@ def add(args):
 		entry["repeatable"] = True
 	if opt.get("disk", "light") not in ("light", "heavy"):
 		raise ValueError("--disk takes light or heavy")
-	entry.update({name: opt[name] for name in ("key", "disk") if name in opt})
+	entry.update({name: opt[name] for name in ("key", "disk", "prefer") if name in opt})
+	if opt.get("why-only"):
+		entry["only_why"] = " ".join(opt["why-only"].split())[:80]
+	if alone:
+		entry["alone"] = True
 	digest = _tree_digest(tree) if "repeatable" in flags and tree and not entry["outs"] else None
 	seen = store.read("machines.json").get("machines") or {}
 
@@ -100,11 +106,12 @@ def add(args):
 		why = plan.refused(entry, rows)
 		if len(why) == len(rows):
 			raise ValueError("no machine may ever run this job: " + "; ".join("%s: %s" % kv for kv in why.items()))
-		green = digest and next((j for j in state["jobs"] if j["state"] == "done" and j.get("repeatable") and j.get("tree_digest") == digest
+		own = not store.reservation(entry)	# every reservation holds room of its own
+		green = own and digest and next((j for j in state["jobs"] if j["state"] == "done" and j.get("repeatable") and j.get("tree_digest") == digest
 		                         and _same(j, entry) and _stands(j, entry, rows, state)), None)
 		if green:
 			return green["id"], "reused: the same command passed on the same files"
-		old = next((j for j in state["jobs"] if j["state"] == "waiting" and entry["agent"] and j.get("agent") == entry["agent"]
+		old = next((j for j in state["jobs"] if own and j["state"] == "waiting" and entry["agent"] and j.get("agent") == entry["agent"]
 		            and j.get("tree") == entry["tree"] and _same(j, entry)
 		            and _place(j) == _place(entry)), None)
 		if old and all(old.get(k) == entry.get(k) for k in _OPTIONS):	# the tree is copied at the start: one run serves both
@@ -129,7 +136,7 @@ def add(args):
 
 
 _OPTIONS = ("title", "task", "kind", "needs", "only", "not", "cpus", "mem_gb", "minutes", "priority", "after", "outs", "retries",
-            "class", "disk", "repeatable", "key")
+            "class", "disk", "repeatable", "key", "prefer", "only_why", "alone")
 
 
 def _same(a, b):
@@ -139,12 +146,14 @@ def _same(a, b):
 
 def _place(job):
 	"""Where JOB may run and, without a tree, the folder it runs in: jobs that differ here do not replace each other."""
-	return sorted(job["only"]), sorted(job["not"]), sorted(job["needs"]), None if job.get("tree") else job.get("cwd")
+	return (sorted(job["only"]), job.get("only_why"), sorted(job.get("prefer") or ()), sorted(job["not"]), sorted(job["needs"]),
+	        None if job.get("tree") else job.get("cwd"))
 
 
 def _stands(green, entry, rows, state):
 	"""True when the pass of GREEN answers ENTRY: ENTRY may run on its machine, and what ENTRY follows had succeeded before it started."""
-	if not any(m["name"] == green["machine"] and not plan.why_never(entry, m) for m in rows):
+	if (entry["only"] and green["machine"] not in entry["only"]
+	    or not any(m["name"] == green["machine"] and not plan.why_never(entry, m) for m in rows)):
 		return False
 	for number in entry["after"]:
 		other = store.job(state, number)
@@ -205,7 +214,11 @@ def status_lines(view):
 		" PAUSED" if view["paused"] else "", "" if view["service"] else " (SERVICE NOT RUNNING)", counts["waiting"], counts["running"],
 		counts["done_24h"], counts["failed_24h"])]
 	lines += [store.elsewhere_line(row) for row in view.get("other_queues", ())]
-	lines += machine_lines(view) + agent_lines(view)
+	lines += machine_lines(view)
+	blind = [m["name"] for m in view["machines"] if "macos" in m["tags"]]
+	if blind:
+		lines.append("  hanging jobs are not watched on %s: macOS gives no counters per job" % ", ".join(blind))
+	lines += agent_lines(view)
 	for j in view["jobs"]:
 		extra = j["waiting_for"] or ""
 		if j["state"] in store.FINAL and j["exit_code"] is not None and not extra.startswith("exit code"):

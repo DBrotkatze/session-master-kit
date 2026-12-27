@@ -15,6 +15,7 @@ import tempfile
 import unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import kit as tkit  # noqa: E402  (shared test helper)
+import fixture_cli
 sys.path.pop(0)
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -167,7 +168,8 @@ class Base(unittest.TestCase):
 
 	def run_k(self, *args, env=None):
 		"""Run master.py and return (exit code, output)."""
-		r = subprocess.run([sys.executable, "-I", os.path.join(self.proj, "session-master-kit", "master.py"), *args], cwd=self.proj,
+		run = fixture_cli.run if args[:1] in (("q-list",), ("t-list",)) else subprocess.run
+		r = run([sys.executable, "-I", os.path.join(self.proj, "session-master-kit", "master.py"), *args], cwd=self.proj,
 		                   env=dict(self.env, **(env or {})), capture_output=True, text=True, timeout=120)
 		return r.returncode, r.stdout + r.stderr
 

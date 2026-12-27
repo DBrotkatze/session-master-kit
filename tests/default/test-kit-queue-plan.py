@@ -71,7 +71,7 @@ BUSY = job(9, state="running", machine="a", started_ts=NOW - 100)
 # ---- 1. why a job waits, and for how long ----
 check("wait kinds: place", lambda: planned([BUSY, job(1)], ONE)[1]["kind"][1] == "place")
 check("wait kinds: memory", lambda: planned([job(1, mem_gb=9)], ONE)[1]["kind"][1] == "memory")
-check("wait kinds: pinned when --only keeps it from a free machine", lambda: planned([BUSY, job(1, only=["a"])], TWO)[1]["kind"][1] == "pinned")
+check("wait kinds: pinned when --only keeps it from a free machine", lambda: planned([BUSY, job(1, only=["a"], only_why="image")], TWO)[1]["kind"][1] == "pinned")
 
 
 def summed():
@@ -102,6 +102,8 @@ check("without runs the machine list's order stays", lambda: planned([job(1)], T
 SOON = [job(9, state="running", machine="a", started_ts=NOW - 540), job(1)]
 KNOWN = runs(0, ((9, "a"), 600), ((1, "a"), 100), ((1, "b"), 1000))
 check("waits for the busy machine where it ends much sooner", lambda: (lambda o: o["start"] == [] and o["kind"][1] == "faster")(planned(SOON, TWO, history=KNOWN)[1]))
+check("a machine does not stand idle for long while a job waits",
+      lambda: planned([job(9, state="running", machine="a", started_ts=NOW - 300), job(1)], TWO, history=KNOWN)[1]["start"] == [(1, "b")])
 check("not for ever: after the starve time it takes what is free",
       lambda: planned([SOON[0], job(1, waiting_since=NOW - 3600)], TWO, history=KNOWN)[1]["start"] == [(1, "b")])
 check("the speed factor comes from commands run on both", lambda: estimate.estimate(
@@ -355,6 +357,61 @@ def unpinned_first():
 
 check("by default a job does not take the place of a pinned one", unpinned_first)
 
+# ---- grooming: the least idle time of the machines ----
+BUSY_A = job(9, state="running", machine="a", started_ts=NOW - 100)
+check("--only without a reason gives way to a machine with the tags and the room",
+      lambda: (lambda o: o["start"] == [(1, "b")] and o["moved"][1].startswith("moved from a to b, a: all 1 places"))(
+	      planned([BUSY_A, job(1, only=["a"])], TWO)[1]))
+check("--only with a reason stays", lambda: planned([BUSY_A, job(1, only=["a"], only_why="timing")], TWO)[1]["start"] == [])
+check("a preferred machine is taken when it is as good", lambda: (lambda o: o["start"] == [(1, "b")] and not o["moved"])(
+	planned([job(1, prefer=["b"])], TWO)[1]))
+check("a preference never adds a tag the machine lacks", lambda: planned(
+	[BUSY_A, job(1, only=["a"], needs=["docker"])], [runner("a", slots=1, tags=["docker"]), runner("b", slots=1)])[1]["start"] == [])
+check("a job that needs a machine alone takes the processors of the one it gets",
+      lambda: planned([job(1, alone=True)], [runner("a", cpus=8), runner("b", cpus=2)])[1]["start"] == [(1, "a")])
+check("and shares it with nothing", lambda: planned(
+	[job(9, state="running", machine="a", started_ts=NOW), job(1, alone=True)], [runner("a", slots=4)])[1]["start"] == [])
+
+
+def together():
+	# one job can run on either, one only on a: the plan of both leaves a to the second
+	rows = [runner("a", slots=1, tags=["docker"]), runner("b", slots=1)]
+	return sorted(planned([job(1), job(2, needs=["docker"])], rows)[1]["start"]) == [(1, "b"), (2, "a")]
+
+
+check("the waiting jobs are planned together, not one after another", together)
+check("the longest job goes to the machine where it ends first", lambda: planned(
+	[job(1, minutes=10), job(2, minutes=60)], [runner("a", slots=1), runner("b", slots=1, speed=0.5)])[1]["start"].count((2, "a")) == 1)
+check("past the wait bound the oldest goes first, whatever the sum says", lambda: planned(
+	[job(1, waiting_since=NOW - 3700), job(2, waiting_since=NOW - 3590)], ONE, history=runs(0, ((1, "a"), 3000), ((2, "a"), 60)))[1]["start"] == [(1, "a")])
+check("the run time of the same title counts", lambda: estimate.estimate(
+	{"p|title:t1|a": [[42, 0, 0]]}, job(1), "a", {"a": 1}) == (42, True))
+check("a job whose files are on a machine moves only for more than the copy", lambda: planned(
+	[job(1, copied="b", copy_s=300)], TWO, history=runs(0, ((1, "a"), 600), ((1, "b"), 700)))[1]["start"] == [(1, "b")])
+
+
+def command():
+	with fx.Env(Q) as env:
+		env.machines([env.local("a"), env.local("b")])
+		env.cli("add", "--prefer", "b", "--cpus", "all", "--", "true")
+		env.cli("add", "--only", "a", "--why-only", "macOS", "--", "true")
+		first, second = store.load()["jobs"]
+		unknown = env.cli("add", "--prefer", "nowhere", "--", "true")[0]
+		ok(first["prefer"] == ["b"] and first["alone"] and second["only_why"] == "macOS" and unknown == 2,
+		   "--prefer, --cpus all and --why-only are recorded", str(first))
+		store.update(lambda s: s["jobs"][0].update(state="running", machine="a"))
+		store.update(lambda s: store.requeue(s["jobs"][0], "lost"))
+		ok(store.load()["jobs"][0]["copied"] == "a", "a job that waits again knows where its files are")
+		store.update(lambda s: s["jobs"][0].update(moved="moved from a to b, it ends first there"))
+		row = next(j for j in store.view()["jobs"] if j["id"] == first["id"])
+		ok(row["moved"].startswith("moved from a"), "the panel's data tell the move", str(row))
+
+
+try:
+	command()
+except Exception as ex:
+	ok(False, "the machine wishes of queue add (%s: %s)" % (type(ex).__name__, ex))
+
 
 # ---- a job ended for memory, with --out files ----
 def evicted_with_outs():
@@ -379,6 +436,90 @@ def evicted_with_outs():
 
 
 check("a job ended for memory waits again, also when its --out files cannot come back", evicted_with_outs)
+
+# ---- what a job is planned with, and who goes first ----
+def used(mem_gb):
+	"""A history of job 1 that measured MEM_GB."""
+	return {"p|%s|a" % estimate.signature(job(1)): [[60, 0, 0, 60, mem_gb, 0, 0]]}
+
+
+check("--mem is the least a job is planned with", lambda: planned([job(1, mem_gb=6)], ONE, {"a": look(mem_free_gb=4.0)}, used(1))[1]["start"] == [])
+UNREAD = look(mem_free_gb=None, mem_total_gb=None)
+check("memory that cannot be read is not enough for a job that asked for some",
+      lambda: planned([job(1, mem_gb=6)], ONE, {"a": UNREAD})[1]["kind"].get(1) == "memory")
+check("a job that asked for none starts", lambda: planned([job(1)], ONE, {"a": UNREAD}, used(1))[1]["start"] == [(1, "a")])
+check("of two overdue jobs the older one goes first",
+      lambda: planned([job(1, waiting_since=NOW - 4800), job(2, waiting_since=NOW - 4900)], ONE)[1]["start"] == [(2, "a")])
+check("the machine drained for an overdue job takes no new background job", lambda: planned(
+	[job(9, state="running", machine="a", started_ts=NOW - 100, **{"class": "background"}), job(1, mem_gb=1, waiting_since=NOW - 4000),
+	 job(2, **{"class": "background"})], ONE, {"a": look(cgroup2=True, mem_free_gb=4.0)}, used(5))[1]["start"] == [])
+
+
+# ---- a machine that stops answering, and an answer without news ----
+def silent(state="running", answer=None, **more):
+	"""The job after its machine was silent for too long, or after a look that got ANSWER."""
+	with fx.Env(Q) as env:
+		env.machines([env.local("a")])
+		env.cli("add", "--", "true")
+		store.update(lambda s: s["jobs"][0].update(dict(state=state, machine="a", run="r", offset=0, unsure=False, started_ts=time.time()), **more))
+		worker = service.Worker(env.local("a"), store.settings()[1])
+		if answer:
+			def call(op, seconds=None, **fields):
+				return {"runs": {"r": {"state": answer, "result": {"code": 0, "reason": None, "use": None}, "data": "", "offset": 0}}} if op == "poll" else {}
+			worker.link = types.SimpleNamespace(call=call, proc=types.SimpleNamespace(poll=lambda: None))
+			worker.follow(store.load()["jobs"][0])
+		else:
+			worker.last_ok = 0
+			worker.lose()
+		return store.load()["jobs"][0]
+
+
+HOLD = ["env", "QUEUE_HOLD=1", "true"]
+check("a confirmed job stays with a silent machine", lambda: (lambda j: (j["state"], j["run"]) == ("running", "r") and "may still run" in j["why"])(silent()))
+check("a repeatable one waits again", lambda: silent(repeatable=True)["state"] == "waiting")
+check("after its time limit it waits again", lambda: silent(started_ts=time.time() - 3600, minutes=1)["state"] == "waiting")
+check("a reservation stays too", lambda: silent(argv=HOLD)["state"] == "running")
+check("and ends as expired after its time", lambda: (lambda j: j["state"] == "cancelled" and "expired" in j["why"])(silent(argv=HOLD, started_ts=time.time() - 3600, minutes=1)))
+check("an answer ends the note", lambda: silent(answer="running", why="a does not answer: x")["why"] is None)
+check("a finished run without new output is taken as finished", lambda: silent(answer="done")["state"] == "done")
+
+
+# ---- two reservations, the status of a Mac ----
+def two_reservations():
+	with fx.Env(Q) as env:
+		env.machines([env.local("a")])
+		for _ in range(2):
+			env.cli("add", "--agent", "j", "--", "env", "QUEUE_HOLD=1", "sleep", "60")
+		return len(store.load()["jobs"]) == 2
+
+
+check("two equal reservations of one agent are two jobs", two_reservations)
+
+
+def blind_mac():
+	from smk.jobqueue import cli
+	view = {"counts": dict.fromkeys(("waiting", "running", "done_24h", "failed_24h"), 0), "paused": False, "service": True, "jobs": [],
+	        "agents": {"rows": [], "hold": None}, "machines": [{"name": n, "state": "online", "load1": 0, "max_load": 1, "slots_used": 0,
+	        "slots": 1, "mem_free_gb": 1, "disk_free_gb": 1, "reason": "free", "tags": [t]} for n, t in (("m1", "macos"), ("l1", "linux"))]}
+	return [line.split(":")[0].strip() for line in cli.status_lines(view) if "not watched" in line] == ["hanging jobs are not watched on m1"]
+
+
+check("the status says once where hanging jobs are not watched", blind_mac)
+
+check("memory that cannot be read is not enough for 1 GB either",
+      lambda: planned([job(1, mem_gb=1)], ONE, {"a": UNREAD})[1]["start"] == [])
+
+
+def drained_last_resort():
+	two = [runner("a", last_resort=True), runner("b")]
+	jobs = [job(9, state="running", machine="a", started_ts=NOW - 100, **{"class": "background"}),
+	        job(1, mem_gb=1, waiting_since=NOW - 4000, only=["a"], only_why="os")] + [job(n, **{"class": "background"}) for n in range(2, 5)]
+	history = dict(used(5), **runs(0, *[((n, where), s) for n in range(2, 5) for where, s in (("a", 100), ("b", 500))]))
+	started = planned(jobs, two, {"a": look(cgroup2=True, mem_free_gb=4.0), "b": look(cgroup2=True)}, history)[1]["start"]
+	return bool(started) and "a" not in [machine for _, machine in started]
+
+
+check("a drained last-resort machine takes no background job either", drained_last_resort)
 
 print("FAILS: %d" % tkit.failures())
 sys.exit(1 if tkit.failures() else 0)

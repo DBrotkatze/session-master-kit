@@ -1448,6 +1448,55 @@ async function checkQuestionSearch(size) {
     });
   })()`);
   check(name + ' dialog layout fits', fits);
+  const progress = await js(`(async () => {
+    const v = Alpine.$data(document.body), original = window.fetch;
+    const field = document.getElementById('question-search-query');
+    const pending = [];
+    const reply = data => ({ok:true, json:async () => ({ok:true, data})});
+    const start = query => { v.modal.query = query; return v.searchQuestions(); };
+    const tick = () => new Promise(resolve => Alpine.nextTick(resolve));
+    window.fetch = (url, init) => {
+      if (!String(url).includes('/questions/search?')) return original(url, init);
+      if (String(url).includes('&keywords=1')) return Promise.resolve(reply({items:[{id:1,title:'Word'}],semantic:true}));
+      return new Promise((resolve, reject) => pending.push({resolve,reject,signal:init.signal}));
+    };
+    try {
+      const first = start('old');
+      await tick();
+      const busy = !field.disabled && field.form.querySelector('[role=status]')?.textContent.includes('Searching')
+        && v.modal.result?.[0]?.title === 'Word' && pending.length === 1;
+      if (!busy) return {busy:false};
+      const second = start('new');
+      await tick();
+      const cancelled = pending[0].signal.aborted;
+      pending[1].resolve(reply({items:[{id:2,title:'New'}]}));
+      await second;
+      pending[0].resolve(reply({items:[{id:3,title:'Old'}]}));
+      await first;
+      const fresh = v.modal.result[0].title === 'New' && v.questionSearch.query === 'new';
+      const failed = start('error');
+      await tick();
+      pending[2].reject(new Error('offline'));
+      await failed;
+      const error = !!v.modal.error && !v.modal.loading && v.modal.result.length === 1;
+      const timer = window.setTimeout;
+      let expire;
+      try {
+        window.setTimeout = (fn, ms, ...args) => {
+          if (ms === 30000) { expire = fn; return 0; }
+          return timer(fn, ms, ...args);
+        };
+        const timed = start('timeout');
+        await tick();
+        pending[3].signal.addEventListener('abort', () => pending[3].reject(new Error('aborted')));
+        expire();
+        await timed;
+        return {busy, cancelled, fresh, error, timeout:!v.modal.loading && v.modal.error.includes('timed out')};
+      } finally { window.setTimeout = timer; }
+    } finally { window.fetch = original; }
+  })()`);
+  for (const key of ['busy','cancelled','fresh','error','timeout'])
+    check(name + ' ' + key, progress?.[key], JSON.stringify(progress));
   const query = 'Ship yes';
   await js(`(() => {
     const field = document.getElementById('question-search-query');

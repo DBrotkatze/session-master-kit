@@ -180,9 +180,11 @@ with Env(Q):
 	file("tree/a.txt", "two\none\n")
 	ok(said(ref) == "wait", "a patch that fits both ways, moved, is not taken as applied")
 
-	registry(ran("good"), ran("asks", report="QUESTIONS: which one?"), ran("bad", status="STATUS: FAILED x"), ran("runs", alive=True), ran("rc", rc=3))
+	registry(ran("good"), ran("asks", report="QUESTIONS: which one?"), ran("bad", status="STATUS: FAILED x"), ran("runs", alive=True), ran("rc", rc=3),
+		         ran("dot", report="QUESTIONS: None."), ran("decided", report="QUESTIONS: which one?\nQUESTIONS: decided: the first"))
 	ok([said("agent " + n) for n in ("good", "asks", "bad", "runs", "rc", "never-ran")] == ["ok", "failed", "failed", "wait", "failed", "wait"],
 	   "agents: well, asking, failed, running, exit code, never ran", str([starts.condition("agent " + n, row(number=50), facts) for n in ("good", "asks", "rc")]))
+	ok([said("agent " + n) for n in ("dot", "decided")] == ["ok", "ok"], "`QUESTIONS: None.` and a question the master marked as decided hold nothing")
 	with open(master_lock.INBOX, "w") as f:
 		f.write(json.dumps({"ts": time.strftime("%Y-%m-%d %H:%M:%S"), "from": "posted", "text": "QUESTION: this or that?", "run_id": "r1"}) + "\n")
 	registry(ran("posted"))
@@ -478,6 +480,72 @@ with Env(Q):
 	ok(ended([], gone=True, dead=False)[:2] == (False, "running"), "the launcher still runs")
 	ok(ended([ran("one", added=NOW, alive=True)], gone=True)[:2] == (False, "running"), "supervisor gone, agent alive: it stays, its run too")
 	ok(ended([ran("one", added=NOW)])[:2] == (True, "done"), "ended well")
+	# a launcher that detaches returns 0 at once; its agent is registered with the process of the detached copy
+	detached = {"launcher_pid": os.getpid(), "launcher_lstart": start_of(os.getpid())}
+	ok(ended([ran("one", added=NOW, run="r9", alive=True, **detached)], run_id=None)[:2] == (False, "running"), "exit 0 of a detaching launcher of the settings is not a failed start")
+	ok(ended([ran("one", added=NOW, run="r9", alive=True, **detached)], code=1, run_id=None)[1] == "failed", "another exit code still is")
+	with mock.patch.object(store.PC, "terminate") as kill:
+		later = ran("one", added=NOW + 600, run="zz", alive=True, **detached)
+		out = ended([later], cancel=True)
+		ok(not kill.called and out[1] == "cancelled" and "nothing was ended" in str(out[2]), "a cancel does not end a later run of the same name", str((out, kill.call_args_list)))
+		ended([ran("one", added=NOW, run="r1", alive=True, **detached)], cancel=True)
+		ok(kill.called, "it ends the run that the start named")
+		# a process is ended only when run id, process id and start time are those the queue saw
+		kill.reset_mock()
+		out = ended([ran("one", added=NOW + 600, run="zz", alive=True, **detached)], cancel=True, run_id=None)
+		ok(not kill.called and out[1] == "cancelled", "a run registered after the launcher ended is not the start's", str((out, kill.call_args_list)))
+		# a launcher of the settings names no run id: nothing is ended, whenever the run registered, and the row keeps saying why
+		def at_end(entry, cancel):
+			ended([], dead=True, run_id=None)	# sets the start; the launcher ends at NOW
+			store.update(lambda s: store.job(s, n).update(state="running", cancel=cancel))
+			registry(entry)
+			agent_job.settle(n, r["run"], False, 0, 0, store.settings()[1], NOW)
+			return store.job(store.load(), n)
+
+		for gap in (1, 2):
+			manual = ran("one", added=NOW + gap, run="manual", alive=True, **detached)
+			now = at_end(manual, True)
+			ok(not kill.called and now["state"] == "cancelled" and "nothing was ended" in str(now["why"]), "%d s after the launcher ended: not ended, said" % gap, str(now))
+			now = at_end(manual, False)
+			ok(now["state"] == "failed" and "not confirmed" in str(now["why"]), "%d s after the launcher ended: not the start's run" % gap, str(now))
+		now = at_end(ran("one", added=NOW, run="r9", alive=True, **detached), True)
+		ok(not kill.called and now["state"] == "running" and "nothing was ended" in str(now["why"]), "no run id: a run first seen at the cancel is not ended", str(now))
+		registry(ran("one", added=NOW, run="r9"))
+		agent_job.settle(n, r["run"], False, 0, 0, store.settings()[1], NOW)
+		now = store.job(store.load(), n)
+		ok(now["state"] == "cancelled" and "nothing was ended" in str(now["why"]), "the explanation stays when the agent has ended", str(now))
+		first = ran("one", added=NOW, run="r9", alive=True, **detached)
+		ended([first], run_id=None)
+
+		def again(entry, cancel):
+			store.update(lambda s: store.job(s, n).update(cancel=cancel))
+			registry(entry)
+			agent_job.settle(n, r["run"], False, 0, 0, store.settings()[1])
+			return store.job(store.load(), n)
+
+		kill.reset_mock()
+		with mock.patch.object(agent_job.identity, "identity_state", lambda *a: "alive"):
+			now = again(first, True)
+			ok(not kill.called and "nothing was ended" in str(now["why"]), "no run id: a run seen before the cancel is not ended", str(now))
+		first = ran("one", added=NOW, run="r1", alive=True, **detached)
+		ended([first])
+		other = dict(first, run_id="zz", launcher_pid=os.getppid())
+		with mock.patch.object(agent_job.identity, "identity_state", lambda *a: "alive"):
+			now = again(other, True)
+			ok(not kill.called and "nothing was ended" in str(now["why"]), "same start time, other run id and pid: nothing is ended, and it says so", str(now))
+			kill.reset_mock()
+			now = again(dict(first, launcher_pid=os.getppid(), worker_pid=None), True)
+			ok(not kill.called, "same run id, a pid not seen before the cancel: nothing is ended", str(kill.call_args_list))
+			kill.reset_mock()
+			again(dict(first, launcher_lstart="other", worker_pid=None), True)
+			ok(not kill.called, "same run id and pid, another start time: nothing is ended", str(kill.call_args_list))
+			kill.reset_mock()
+			now = again(first, True)
+			ok(kill.called and "spared" not in now["start"]["begun"], "the run as seen is ended", str(now))
+			kill.reset_mock()
+		ended([first], run_id=None)
+		now = again(ran("one", added=NOW + 1, run="zz", alive=True, launcher_pid=os.getppid(), launcher_lstart="other"), False)
+		ok(now["state"] == "failed" and "later run" in str(now["why"]), "a later live run does not keep the job of a seen detached run going", str(now))
 	ok(ended([ran("one", added=NOW, run="r2", report="QUESTIONS: a?")], run_id="r2")[1:] == ("failed", store.job(store.load(), n)["why"], 0), "asking: failed, the listener tells")
 	ok(ended([ran("one", added=NOW, run="r2", report="QUESTIONS: a?")], listens=False)[3] == 1, "without a listener the queue tells")
 	ok(ended([ran("one", added=NOW)], cancel=True)[1] == "cancelled", "cancelled")
@@ -730,6 +798,45 @@ with Env(Q):
 			pass
 		ok((store.job(store.load(), n)["state"] == "waiting") == again, "retry of a %s row, %d run(s), %s: %s" % (state, len(entries), why, again))
 		store.update(lambda s: store.finish(store.job(s, n), "cancelled"))
+
+# ---- a cancel while the queue's own launcher runs in the foreground, without a run id ----
+with Env(Q) as env:
+	stub = [sys.executable, "-I", file("foreground.py", "import time\nprint('up', flush=True)\ntime.sleep(60)\n")]
+	settings(launchers={"claude": stub})
+	for by_hand in (False, True):
+		n = put(row())[0]
+		run = "smk-q-fore-%d" % n
+		place = service.Worker({"name": starts.PLACE, "local": True, "work": env.folder("work")}, store.settings()[1])
+		place.link.open()
+		beside = subprocess.Popen(stub + ["one"], stdout=subprocess.DEVNULL, start_new_session=True)
+		try:
+			place.link.call("start", run=run, files=[], links=[], argv=stub + ["one"], env=dict(os.environ), marks={}, minutes=1, cwd=HERE, grace=5, background=None)
+			fx.wait_text(place.link, run)
+			with open(os.path.join(env.folder("work"), "jobs", run, "pgid")) as f:
+				pid = int(f.read())
+			begun = {"run": run, "at": time.time() - 1, "pid": pid, "start": start_of(pid), "provider": "claude", "run_id": None}
+			store.update(lambda s: store.job(s, n).update(state="running", machine=starts.PLACE, run=run))
+			store.update(lambda s: store.job(s, n)["start"].update(begun=begun))
+			entries = [ran("one", added=time.time(), run="own", launcher_pid=pid, launcher_lstart=begun["start"])]
+			if by_hand:	# the record of the name is that of the run beside it
+				entries = [ran("one", added=time.time() + 600, run="hand", alive=True, worker_pid=beside.pid, worker_lstart=start_of(beside.pid))]
+			registry(*entries)
+			env.cli("cancel", str(n))
+			starts.agent_asks._procs[0] = None
+			place.follow(store.job(store.load(), n))	# sends the cancel
+			if store.job(store.load(), n)["state"] == "running":
+				fx.wait_run(place.link, run)
+				starts.agent_asks._procs[0] = None
+				place.follow(store.job(store.load(), n))
+			now = store.job(store.load(), n)
+			what = "another run holds the record" if by_hand else "own record"
+			ok(fx.gone(pid) and now["state"] == "cancelled", "%s: the foreground launcher is ended, the row cancelled" % what, str(now))
+			ok("which the queue started itself, was ended" in str(now["why"]) and "nothing was ended" not in str(now["why"]), "%s: the row gives the reason" % what, str(now["why"]))
+			ok(beside.poll() is None, "%s: a process of the same job name beside it is not touched" % what)
+		finally:
+			beside.kill()
+			beside.wait()
+			place.link.close()
 
 # ---- whose run is it: the one that this very launch began ----
 with Env(Q):

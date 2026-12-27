@@ -188,7 +188,7 @@ def combine(key, query, keywords, candidates, corpus):
 	global _last
 	if not _busy.acquire(blocking=False):
 		_last = key, "Local search is busy. Retry shortly.", False
-		return keywords
+		return {"items": keywords, "notice": _last[1], "busy": True}
 	needs_setup = False
 	try:
 		hits, reason = _matches(key, query, candidates)
@@ -207,5 +207,5 @@ def combine(key, query, keywords, candidates, corpus):
 		_busy.release()
 	_last = key, reason, needs_setup
 	if reason or not hits:
-		return keywords
-	return _fuse(_bm25(keywords, corpus), hits)
+		return {"items": keywords, "notice": reason}
+	return {"items": _fuse(_bm25(keywords, corpus), hits)}

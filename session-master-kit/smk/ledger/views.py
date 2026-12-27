@@ -155,9 +155,9 @@ def list_path(kind, n):
 	return places.q_path() if kind == "q" else places.t_path()
 
 
-def write_view(kind):
+def write_view(*kinds):
 	"""Atomically regenerate the markdown view from the ledger under the ledger lock."""
-	_write_views((kind,))
+	_write_views(kinds)
 
 
 def _split(kind, opn, closed, author, events, keys):

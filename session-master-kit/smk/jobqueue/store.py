@@ -169,7 +169,9 @@ def metrics_settings():
 
 
 def metrics_path():
-	return os.environ.get("SMK_METRICS_DB") or os.path.join(os.path.dirname(folder()), "metrics.sqlite")
+	"""$SMK_METRICS_DB, else metrics.sqlite beside the queue folder: a folder reached by a link keeps it beside the real one."""
+	queue = os.path.normpath(folder())	# a link with "/" or "/." after it is not seen as one
+	return os.environ.get("SMK_METRICS_DB") or os.path.join(os.path.dirname(os.path.realpath(queue) if os.path.islink(queue) else queue), "metrics.sqlite")
 
 
 PLACE = "@agents"	# the built-in place of this computer where agent jobs run; no machine of the settings may have this name
@@ -264,19 +266,45 @@ def job(state, number):
 	return next((j for j in state["jobs"] if j["id"] == number), None)
 
 
+def reservation(job):
+	"""True for a job that only holds room for work run outside (QUEUE_HOLD=1)."""
+	return job["argv"][:2] == ["env", "QUEUE_HOLD=1"]
+
+
+def bound(job, cfg):
+	"""The one rule for a job not seen as ended: True while it stays with its machine although that one may be silent or gone from the list.
+	A start without an answer: until the machine answers. A confirmed one: until its time limit plus lost_after, unless it is --repeatable
+	(a reservation only when the process waiting for it has ended). `queue cancel ID --give-up` ends both."""
+	if "start" in job or job["state"] not in ACTIVE:	# an agent row has a rule of its own (agent_job.py)
+		return False
+	if job.get("unsure"):
+		return True
+	if job["state"] != "running":
+		return False
+	owner = job.get("waiter")
+	if job.get("repeatable") and not (reservation(job) and (not owner or PC.pid_alive(owner["pid"]) and PC.lock_process_start(owner["pid"]) == owner["start"])):
+		return False
+	return time.time() < (job["started_ts"] or 0) + job["minutes"] * 60 + cfg["lost_after"]
+
+
 def finish(entry, state, code=None, why=None):
 	# `queue finish`: the job was ended here only because its work, run outside, had ended
 	ended = entry.pop("end_code", None)
 	if state == "cancelled" and ended is not None:
 		state, code, why = "done" if ended == 0 else "failed", ended, None if ended == 0 else "exit code %d" % ended
+		if ended and reservation(entry):	# a released reservation: the work outside had its own result
+			state, why = "done", "released; the work it held room for ended with exit code %d" % ended
 	if entry["state"] == "waiting":
 		from smk.jobqueue import plan
 		plan.note_wait(entry, None, time.time())
+	entry.pop("away", None)
 	entry.update(state=state, exit_code=code, why=why, ended_ts=time.time(), cancel=False)
 
 
 def requeue(entry, why):
 	"""Put the job back for another attempt."""
+	entry["copied"] = entry.get("machine")	# its files are cached there
+	entry.pop("away", None)
 	if "declared" in entry:	# it asks again for what was declared: the measured need is found anew at the next start
 		entry["cpus"], entry["mem_gb"] = entry.pop("declared")
 	entry.update(state="waiting", machine=None, run=None, unsure=False, exit_code=None, why=why, started_ts=None, ended_ts=None, cancel=False,
@@ -402,6 +430,9 @@ def action(name, number=None, machine=None, where=None, other=None, code=None):
 				finish(entry, "cancelled")
 				return "job %d cancelled" % number
 			entry["cancel"] = True
+			if entry.get("away") and not entry.get("unsure") and bound(entry, settings()[1]):
+				return "job %d: %s does not answer; it is cancelled when that machine answers or its time limit is over (queue cancel %d --give-up does not wait)" % (
+					number, entry["machine"], number)
 			if entry.get("unsure"):
 				return "job %d: its start on %s is not confirmed; it is cancelled when that machine answers (queue cancel %d --give-up does not wait)" % (
 					number, entry["machine"], number)
@@ -412,17 +443,22 @@ def action(name, number=None, machine=None, where=None, other=None, code=None):
 			entry.update(cancel=True, end_code=code)
 			return "job %d: ending with exit code %d" % (number, code)
 		if name == "give_up":
-			if entry["state"] not in ACTIVE or not entry.get("unsure"):
-				raise ValueError("job %d has no unconfirmed start to give up" % number)
+			unsure = entry.get("unsure")
+			if entry["state"] not in ACTIVE or not (unsure or entry.get("away")):
+				raise ValueError("job %d has no unconfirmed start and no silent machine to give up" % number)
 			place = entry["machine"]
 			finish(entry, "cancelled", why="given up: it may still run on %s" % place)
 			entry["unsure"] = False
-			return "job %d given up. If its start reached %s, it may still run there, and a retry can then run it a second time" % (number, place)
+			return "job %d given up. %s, it may still run there, and a retry can then run it a second time" % (
+				number, "If its start reached %s" % place if unsure else "%s does not answer" % place)
 		if name == "retry":
 			if entry["state"] not in FINAL:
 				if entry.get("unsure"):
 					raise ValueError("job %d has not ended: its start on %s is not confirmed. Retry when that machine has answered, or give the "
 					                 "start up with queue cancel %d --give-up" % (number, entry["machine"], number))
+				if entry.get("away") and bound(entry, settings()[1]):
+					raise ValueError("job %d has not ended: it is bound to %s until that machine answers or its time limit is over, or give it up "
+					                 "with queue cancel %d --give-up" % (number, entry["machine"], number))
 				raise ValueError("job %d has not ended" % number)
 			if entry["kind"] == "agent" and "start" in entry:
 				from smk.jobqueue import starts
@@ -485,7 +521,7 @@ def view():
 		             "mem_gb": j["mem_gb"] if math.isfinite(j["mem_gb"]) else None, "priority": j["priority"], "after": j["after"], "waiting_for": why,
 		             "position": waiting.index(j) + 1 if j["state"] == "waiting" else None, "attempt": j["attempt"],
 		             "class": j.get("class") or "main", "waits": plan.waits_text(j, now), "wait_seconds": plan.waits(j, now),
-		             "exit_code": j["exit_code"], "added": _iso(j["added_ts"]), "started": _iso(j["started_ts"]), "ended": _iso(j["ended_ts"]),
+		             "exit_code": j["exit_code"], "moved": j.get("moved"), "only_why": j.get("only_why"), "added": _iso(j["added_ts"]), "started": _iso(j["started_ts"]), "ended": _iso(j["ended_ts"]),
 		             "expected_s": int(j["minutes"] * 60) if math.isfinite(j["minutes"] * 60) else None, "log_tail": "\n".join(tail.split("\n")[-5:]) or None})
 	day = now - 86400
 	other = elsewhere()

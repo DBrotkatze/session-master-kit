@@ -40,7 +40,7 @@ def _home_label():
 	return None if shared.ledger.project_names() else shared.P.home_project_name(shared.M.PROJECT, shared.M.CONFIG)
 
 
-def search_questions(query, project=""):
+def search_questions(query, project="", *, preview=False):
 	"""Rank saved conversations by distinct matching words, then phrase and title/topic matches."""
 	ledger = shared.ledger
 	names = ledger.project_names()
@@ -52,6 +52,9 @@ def search_questions(query, project=""):
 	candidates = []
 	corpus = {}
 	semantic = question_search.configured() if words and not re.fullmatch(r"q\d+", phrase) else None
+	can_expand = bool(semantic)
+	if preview:
+		semantic = None
 	for block in opened + answered + list(author.values()):
 		n = ledger.q_num(block)
 		thread = threads[n]
@@ -104,7 +107,7 @@ def search_questions(query, project=""):
 	keywords = [row for _, row in ranked]
 	if semantic and candidates:
 		return question_search.combine(semantic, query, keywords, candidates, corpus)
-	return keywords
+	return {"items": keywords, "semantic": can_expand}
 
 
 def _parse_md_fields(block):
@@ -222,6 +225,8 @@ def question_rank(row, read):
 	# The row shows "Waiting for master" unless the user is asked again or the master has replied.
 	if row["answer_handled"] is False and not (turn in ("answered", "closed") and row["master_replied"]):
 		return 5
+	if row.get("notice") and read is not True:	# an unread task message
+		return 1
 	reply = turn == "answered" or (turn == "author" and row["master_replied"] and not row.get("approval"))
 	if reply and read is not True and (turn == "answered" or row["author_wrote"]):
 		return 1
@@ -261,6 +266,7 @@ def _collect_questions_detail(dependencies=None):
 			                             author_wrote=thread["author_wrote"], status_at=thread["status_at"],
 			                             **({"reply_at": thread["messages"][-1]["time"]} if thread.get("master_replied") else {}),
 			                             revision=thread["revision"], can_bookmark=can_bookmark,
+			                             **({"notice": True} if thread["messages"][-1].get("notice") else {}),
 			                             answer_handled=thread["answer_handled"], read=thread["read"],
 			                             bookmarked=thread["bookmarked"], exchange_count=thread["exchange_count"],
 			                             **({"decision_export": thread["decision_export"]} if "decision_export" in thread else {}),
@@ -282,6 +288,7 @@ def _collect_questions_detail(dependencies=None):
 			              **({"reply_at": thread["messages"][-1]["time"]} if thread.get("master_replied") and thread["turn"] != "closed" else {}),
 			              "can_bookmark": can_bookmark, "bookmarked": thread["bookmarked"], "exchange_count": thread["exchange_count"],
 			              "status_at": thread["status_at"],
+			              **({"notice": True} if thread["messages"][-1].get("notice") else {}),
 			              "revision": thread["revision"], "asked": thread["messages"][-1]["time"][:10]}))
 	except OSError:
 		raise

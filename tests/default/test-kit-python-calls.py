@@ -119,6 +119,19 @@ class Cwd(unittest.TestCase):
 class KeepAwake(unittest.TestCase):
 	"""keepawake_argv needs no `sleep` binary."""
 
+	def test_windows_waiter(self):
+		"""The detached interpreter holds the Windows request while sleeping and clears it on exit."""
+		import ctypes
+		with mock.patch.object(M.PC, "PLATFORM", "win32"), mock.patch.object(M.PC, "is_windows", return_value=True):
+			argv = M.PC.system_awake_argv(7)
+		self.assertEqual(argv[0], sys.executable)
+		with mock.patch.object(ctypes, "windll", create=True) as dll, mock.patch.object(time, "sleep") as wait:
+			set_state = dll.kernel32.SetThreadExecutionState
+			wait.side_effect = lambda seconds: self.assertEqual((seconds, set_state.call_args), (7, mock.call(0x80000003)))
+			exec(argv[argv.index("-c") + 1], {})
+			wait.assert_called_once_with(7)
+			self.assertEqual(set_state.call_args_list, [mock.call(0x80000003), mock.call(0x80000000)])
+
 	def test_systemd_inhibit_uses_python_sleep(self):
 		"""With only systemd-inhibit available the held command is a Python sleep carrying the marker."""
 		only = lambda n: "/bin/" + n if n == "systemd-inhibit" else None

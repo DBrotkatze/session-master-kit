@@ -150,6 +150,8 @@ ROUTES = (
 	("POST", r"/context/ask-master", api_actions.post_context_advice),
 	("POST", r"/hooks/preview", api_actions.post_hooks_preview),
 	("POST", r"/hooks/apply", api_actions.post_hooks_apply),
+	("POST", r"/tools/preview", api_actions.post_tools_preview),
+	("POST", r"/tools/apply", api_actions.post_tools_apply),
 	("POST", r"/sqlite/ask-master", api_actions.post_search_setup),
 	("POST", r"/server/(restart|shutdown)", api_actions.post_server_action),
 	("POST", r"/perf", api_actions.post_perf),
@@ -157,6 +159,7 @@ ROUTES = (
 _NEEDS_HANDLER = (api_actions.post_note_comment, api_actions.post_server_action, api_actions.post_kit_upgrade, api_actions.post_search_setup,
                   api_actions.post_consolidation_check, api_actions.post_rebuild_embeddings, api_reads.post_question_open_path,
                   api_actions.patch_question_title, api_actions.post_context_advice, api_actions.post_hooks_preview, api_actions.post_hooks_apply,
+                  api_actions.post_tools_preview, api_actions.post_tools_apply,
                   api_actions.post_question_script, post_ledger_snapshot,
                   projects_panel.post_git_setting, api_actions.post_perf)
 

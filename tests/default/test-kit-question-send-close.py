@@ -201,6 +201,8 @@ class QuestionSendClose(unittest.TestCase):
 		tid = max(int(x) for x in re.findall(r"\bT(\d+)\b", out))
 		self.assertNotIn(n, self.idle())
 		F.cli("t-prerelease", tid, check=True)
+		self.assertNotIn(n, self.idle())	# the task message is unread
+		F.cli("q-read", n, check=True)
 		self.assertIn(n, self.idle())
 
 	def test_the_tick_closes_once_a_day_also_without_upkeep(self):

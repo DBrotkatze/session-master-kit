@@ -49,7 +49,8 @@ def state(number, *states):
 
 
 with fx.Env(Q) as env:
-	far, near = env.remote("far", tags=["far"], slots=2, order=1), env.local("near", tags=["near"], order=2)
+	# planted speeds: the measured ones would decide which of two equal machines a job gets
+	far, near = env.remote("far", tags=["far"], slots=2, order=1, speed=1), env.local("near", tags=["near"], order=2, speed=1)
 	env.machines([far, near], interval=0.2, idle_interval=0.5, lost_after=1, fresh_seconds=0, log_mb=1)
 	try:
 		ok(queue("start").returncode == 0, "queue start")
@@ -58,7 +59,7 @@ with fx.Env(Q) as env:
 		tree = env.folder("tree")
 		with open(os.path.join(tree, "in.txt"), "w") as f:
 			f.write("from the tree\n")
-		r = queue("add", "--only", "far", "--tree", tree, "--out", "res", "--wait", "--", "sh", "-c",
+		r = queue("add", "--only", "far", "--why-only", "test", "--tree", tree, "--out", "res", "--wait", "--", "sh", "-c",
 		          "cat in.txt; mkdir res; echo done > res/a.txt; exit 7")
 		ok(r.returncode == 7 and "from the tree" in r.stdout, "--wait passes output and exit code on", r.stdout + r.stderr)
 		ok(open(os.path.join(tree, "res", "a.txt")).read() == "done\n", "--out files are back in the folder")
@@ -67,29 +68,29 @@ with fx.Env(Q) as env:
 		inbox = os.path.join(get(1)["state_dir"], "master-inbox.jsonl")
 		posted = lambda: open(inbox).read() if os.path.exists(inbox) else ""
 		ok("queue job 1" not in posted(), "a failed job with a waiting caller is not posted")
-		n = add("--only", "near", "--", "false")
+		n = add("--only", "near", "--why-only", "test", "--", "false")
 		state(n, "failed")
 		until(lambda: "queue job %d " % n in posted(), "a failed job nobody waits for is posted")
 		marker = os.path.join(env.place, "tries")
-		n = add("--only", "far", "--retries", "2", "--", "sh", "-c", "echo x >> %s; test $(wc -l < %s) -ge 3" % (marker, marker))
+		n = add("--only", "far", "--why-only", "test", "--retries", "2", "--", "sh", "-c", "echo x >> %s; test $(wc -l < %s) -ge 3" % (marker, marker))
 		state(n, "done", "failed")
 		ok(get(n)["state"] == "done" and get(n)["attempt"] == 3, "--retries runs a failed job again", str(get(n)))
-		first = add("--only", "near", "--", "sleep", "1")
-		then = add("--only", "far", "--after", str(first), "--", "true")
+		first = add("--only", "near", "--why-only", "test", "--", "sleep", "1")
+		then = add("--only", "far", "--why-only", "test", "--after", str(first), "--", "true")
 		state(then, "done")
 		ok(get(then)["started_ts"] >= get(first)["ended_ts"], "--after starts after the end")
 		# cancel
-		n = add("--only", "far", "--", "sh", "-c", "echo $$; sleep 60")
+		n = add("--only", "far", "--why-only", "test", "--", "sh", "-c", "echo $$; sleep 60")
 		until(lambda: "\n" in store.log_text(n), "the log arrives while the job runs")
 		pid = int(store.log_text(n).split()[0])
 		queue("cancel", str(n))
 		state(n, "cancelled")
 		ok(fx.gone(pid), "cancel ends the process on the machine")
-		n = add("--only", "far", "--", "sh", "-c", "sleep 60 >/dev/null 2>&1 & echo $!")
+		n = add("--only", "far", "--why-only", "test", "--", "sh", "-c", "sleep 60 >/dev/null 2>&1 & echo $!")
 		state(n, "done")
 		ok(fx.gone(int(store.log_text(n).split()[0])), "what a finished job left in its process group is ended")
 		# restart of the service
-		n = add("--only", "far", "--", "sh", "-c", "echo start; sleep 4; echo end >> %s.end; echo end" % marker)
+		n = add("--only", "far", "--why-only", "test", "--", "sh", "-c", "echo start; sleep 4; echo end >> %s.end; echo end" % marker)
 		until(lambda: "start" in store.log_text(n), "running")
 		ok(queue("stop").returncode == 0 and not store.service_alive(), "queue stop")
 		ok(queue("start").returncode == 0, "started again")
@@ -97,7 +98,7 @@ with fx.Env(Q) as env:
 		ok(get(n)["attempt"] == 1 and store.log_text(n).split() == ["start", "end"] and open(marker + ".end").read() == "end\n",
 		   "the running job was found again, not started twice", str(get(n)))
 		# a machine drops out: the job goes to another machine, the old run is ended when it comes back
-		n = add("--", "sh", "-c", "echo $$ >> %s.pids; sleep 8" % marker)
+		n = add("--repeatable", "--", "sh", "-c", "echo $$ >> %s.pids; sleep 8" % marker)
 		until(lambda: get(n)["state"] == "running" and os.path.exists(marker + ".pids"), "running on the first machine")
 		ok(get(n)["machine"] == "far", "order picks the machine")
 		old = int(open(marker + ".pids").read().split()[0])

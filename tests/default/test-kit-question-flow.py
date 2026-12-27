@@ -197,6 +197,16 @@ class QuestionFlow(unittest.TestCase):
 			closed = self.ledger.q_close_idle(now=time.time() + 30 * 86400)
 		self.assertIn(n, closed)
 
+	def test_task_message_is_no_turn(self):
+		"""A task message is no exchange of the conversation."""
+		n = self.new("master")
+		self.assertTrue(self.do("answer", n))
+		count = self.data("GET", f"/questions/{n}")["exchange_count"]
+		with contextlib.redirect_stdout(io.StringIO()):
+			self.master_reads(n)
+			self.ledger.q_message(n, "T1: completed.")
+		self.assertEqual(self.data("GET", f"/questions/{n}")["exchange_count"], count)
+
 	def test_closed_after_a_reply(self):
 		"""A question the master replied to is not waiting after q-done or the automatic close, also with its answer not handled."""
 		for closing in ("done", "idle"):

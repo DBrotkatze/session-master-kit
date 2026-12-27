@@ -607,8 +607,8 @@ const SAVE_WAITS_MS = [1000, 3000];	// before the second and the third try of a 
 const STATS_TIMEOUT_MS = 90000;	// the statistics phase of a refresh can read every transcript on a cold start
 
 // A read and the timing log are sent once; every other request is a save.
-function api(method, path, body, keepalive = false, timeoutMs = READ_TIMEOUT_MS) {
-  if (method === 'GET' || path === '/perf') return request(method, path, body, keepalive, timeoutMs);
+function api(method, path, body, keepalive = false, timeoutMs = READ_TIMEOUT_MS, owner) {
+  if (method === 'GET' || path === '/perf') return request(method, path, body, keepalive, timeoutMs, null, null, owner);
   return save(method, path, body, keepalive);
 }
 
@@ -656,12 +656,12 @@ async function save(method, path, body, keepalive) {
   }
 }
 
-async function request(method, path, body, keepalive, timeoutMs, id, age) {
+async function request(method, path, body, keepalive, timeoutMs, id, age, owner) {
   const init = { method: method, headers: { Accept: 'application/json' }, keepalive: keepalive };
   if (id) init.headers['X-SMK-Request-Id'] = id;
   if (age) init.headers['X-SMK-Request-Age'] = String(age);
   if (body !== undefined) { init.headers['Content-Type'] = 'application/json'; init.body = JSON.stringify(body); }
-  const control = typeof AbortController === 'function' && path !== '/perf' ? new AbortController() : null;
+  const control = owner || (typeof AbortController === 'function' && path !== '/perf' ? new AbortController() : null);
   const timer = control ? setTimeout(function () { control.abort(); }, timeoutMs) : 0;
   if (control) init.signal = control.signal;
   try {
@@ -935,6 +935,7 @@ document.addEventListener('alpine:init', function () {
           if (!this.skipConfirm && this.isDirty() && !confirm('Discard unsaved changes?')) ev.preventDefault();
           else this.hiding = true;
         });
+        dlg.addEventListener('hide.bs.modal', () => { if (this.modal.kind === 'questionSearch') this.cancelQuestionSearch(); });
         dlg.addEventListener('hidden.bs.modal', () => { this.modal = { kind: null }; this.pristine = null; this.hiding = false; });
         dlg.addEventListener('shown.bs.modal', () => {	// a title field opened while the dialog faded in keeps the focus
           const title = this.modal.titleEdit && document.getElementById('question-title');
@@ -1636,6 +1637,13 @@ document.addEventListener('alpine:init', function () {
         catch (e) { return { error: e.message }; }
         finally { this.busy = false; }
       },
+      // The same two requests of a hint for a missing developer tool.
+      async toolFix(write, body) {
+        this.busy = true;
+        try { return { data: await (write ? api('POST', '/tools/apply', body) : api('POST', '/tools/preview', body)) }; }
+        catch (e) { return { error: e.message }; }
+        finally { this.busy = false; }
+      },
 
       async act(method, path, body, okText) {
         this.busy = true;
@@ -1666,6 +1674,7 @@ document.addEventListener('alpine:init', function () {
 
       // ---- modals ----
       openModal(kind, fields) {
+        if (this.modal.kind === 'questionSearch') this.cancelQuestionSearch();	// no "hide" event when the dialog only changes
         this.modal = Object.assign({ kind: kind, error: '' }, fields || {});
         this.pristine = null;
         this.skipConfirm = false;
@@ -1756,7 +1765,7 @@ document.addEventListener('alpine:init', function () {
       loadUse(range) { this.queue.range = range; return this.loadQueue(); },
       useChart(machine) { return useChart(machine); },
       useName(name) { return name === 'here' ? 'This computer' : this.queueMachineName(name); },
-      useLine(m) { return 'Used today: ' + m.used_h + ' of ' + m.have_h + ' processor hours, ' + m.idle_waiting_h + ' idle while jobs waited'; },
+      useLine(m) { return 'Used today: ' + m.used_h + ' of ' + m.have_h + ' processor hours, ' + m.idle_waiting_h + ' idle while jobs waited' + (m.idle_waiting_24h == null ? '' : '. Idle while jobs waited, last 24 h: ' + m.idle_waiting_24h.toFixed(2) + ' processor hours'); },
       // Buttons act only on a current answer.
       queueStale() { return !!this.queue.error || this.queue.busy; },
       queueState(state) { return QUEUE_STATES[state] || [cap(state), 'bg-secondary-lt']; },
@@ -2071,7 +2080,8 @@ document.addEventListener('alpine:init', function () {
         const other = d.other || [], onlyBookmarks = this.opt('questions', 'onlyBookmarks', false);
         const closed = this.showClosed || onlyBookmarks ? other.filter(q => q.turn === 'closed') : [];
         const rows = this.showClosed && !onlyBookmarks ? closed
-          : other.filter(q => q.turn === 'answered' || (!onlyBookmarks && q.turn === 'closed' && this.questionWaits(q))).concat(d.open, other.filter(q => q.turn === 'master'));
+          : other.filter(q => q.turn === 'answered' || (!onlyBookmarks && q.turn === 'closed' && this.questionWaits(q))).concat(d.open, other.filter(q => q.turn === 'master')).concat(
+              onlyBookmarks ? [] : other.filter(q => q.turn === 'closed' && q.notice && q.read !== true && !this.questionWaits(q)));
         const visible = onlyBookmarks ? rows.concat(closed).filter(q => q.bookmarked) : rows;
         const at = q => Date.parse(q.status_at) || 0;
         return visible.filter(q => this.inProject(q, 'questions') && this.inTopic(q))
@@ -2253,20 +2263,59 @@ document.addEventListener('alpine:init', function () {
         const previous = this.hasQuestionSearch() ? this.questionSearch : null;
         this.openModal('questionSearch', { query: previous?.query || '', result: previous?.items.filter(q => this.inProject(q, 'questions')) ?? null, loading: false });
       },
+      cancelQuestionSearch() {
+        const m = this.modal;
+        clearTimeout(m.searchTimer);
+        m.searchControl?.abort();
+        m.searchControl = null;
+        m.loading = false;
+      },
+      editQuestionSearch(value) {
+        this.cancelQuestionSearch();
+        const m = this.modal;
+        m.query = value;
+        m.error = '';
+        m.result = null;
+        m.loading = !!value.trim();
+        if (m.loading) m.searchTimer = setTimeout(() => {
+          if (this.modal === m && !document.hidden) this.searchQuestions();
+          else m.loading = false;
+        }, 350);
+      },
       async searchQuestions() {
         const m = this.modal, query = m.query.trim(), project = this.projectChoice('questions');
-        if (!query || m.loading) return;
+        this.cancelQuestionSearch();
+        if (!query) return;
+        const control = new AbortController();
+        m.searchControl = control;
         m.loading = true;
         m.error = '';
         m.result = null;
+        const current = () => this.modal === m && m.searchControl === control && project === this.projectChoice('questions');
         try {
-          const data = await api('GET', '/questions/search?q=' + encodeURIComponent(query) + this.projectParam('questions', false, true));
-          if (this.modal !== m || project !== this.projectChoice('questions')) return;
-          this.questionSearch = { query, project, items: data.items };
-          m.result = data.items.filter(q => this.inProject(q, 'questions'));
-          this.showSearchResults = true;
-        } catch (e) { m.error = e.message; }
-        finally { m.loading = false; }
+          const params = encodeURIComponent(query) + this.projectParam('questions', false, true);
+          for (const suffix of ['&keywords=1', '']) {
+            let data = await api('GET', '/questions/search?q=' + params + suffix, undefined, false, READ_TIMEOUT_MS, control);
+            // The server runs one model search at a time and may still finish an abandoned one: ask again.
+            for (let tries = 0; data.busy && tries < 6 && current() && !document.hidden; tries++) {
+              await new Promise(resolve => setTimeout(resolve, 1000));
+              if (current() && !document.hidden) data = await api('GET', '/questions/search?q=' + params + suffix, undefined, false, READ_TIMEOUT_MS, control);
+            }
+            if (!current()) return;
+            this.questionSearch = { query, project, items: data.items };
+            m.result = data.items.filter(q => this.inProject(q, 'questions'));
+            this.showSearchResults = true;
+            m.error = data.notice || '';
+            if (!suffix || !data.semantic || document.hidden) break;
+          }
+        } catch (e) {
+          if (current()) m.error = e.message + '. Try searching again.';
+        } finally {
+          if (m.searchControl === control) {
+            m.searchControl = null;
+            m.loading = false;
+          }
+        }
       },
       questionProject(q) {
         const project = this.projectOf(q);
@@ -2301,7 +2350,7 @@ document.addEventListener('alpine:init', function () {
         return q.turn === 'master' || q.answer_handled === false;
       },
       questionHasReply(q) {
-        return !this.questionWaits(q) && (q.turn === 'answered' || (q.turn === 'author' && q.master_replied && !q.approval));
+        return !this.questionWaits(q) && (q.turn === 'answered' || (q.turn === 'author' && q.master_replied && !q.approval) || (!!q.notice && !q.read));
       },
       questionState(q) {
         if (q.turn === 'author' && this.questionHasReply(q)) return 'Needs your choice';

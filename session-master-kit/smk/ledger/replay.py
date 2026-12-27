@@ -36,6 +36,9 @@ def question_threads(events):
 		elif action == "handled":	# no turn, no revision: only the status changes
 			threads[n]["status_at"] = ev.get("ts") or threads[n].get("status_at", "")
 			continue
+		elif action == "notice":
+			item_facts.add_notice(threads[n], ev)
+			continue
 		elif action not in ("set", "edit", "reply", "followup", "answer", "superseded", "reopen", "close", "continuous"):
 			continue
 		thread = threads[n]
@@ -52,9 +55,8 @@ def question_threads(events):
 			if "title" in ev:
 				thread["title"] = ev["title"]
 			if "text" in ev:
-				thread["messages"][-1]["text"] = ev["text"]
-				if thread["messages"][-1]["side"] == "master":
-					thread["master_revision"] = thread["revision"]
+				item_facts.turns(thread)[-1]["text"] = ev["text"]
+				item_facts.edited(thread)
 			continue
 		if action == "set":
 			continue
@@ -66,7 +68,7 @@ def question_threads(events):
 		if not _closes(ev):	# a close is no message: a question the master replied to stays replied to
 			thread["master_replied"] = action in ("reply", "add") or (
 				action == "reopen" and bool(ev.get("text")) and not thread.get("closure")
-				and (thread["messages"][-1]["side"] == "author" or thread["turn"] != "closed" and thread.get("master_replied", False)))
+				and (item_facts.turns(thread)[-1]["side"] == "author" or thread["turn"] != "closed" and thread.get("master_replied", False)))
 		stamp = ev.get("ts") if not ev.get("imported") else None
 		thread["status_at"] = stamp or ev.get("asked") or ev.get("date") or thread.get("status_at", "")	# the last status change
 		thread.pop("closure", None)	# a later event ends an earlier closure; only an explicit `closure` key on a close or answer event sets it (never read from text)
@@ -85,7 +87,7 @@ def question_threads(events):
 		if action == "answer" and n in raw_answers:
 			text = raw_answers.pop(n) or text
 		elif action == "reopen" and not text:
-			text = thread["messages"][-2]["text"] if len(thread["messages"]) >= 2 else thread["messages"][0]["text"]
+			text = item_facts.turns(thread)[-2:][0]["text"]
 		elif action == "superseded":
 			text = "Superseded by Q%s" % ev.get("by")
 		if action == "reopen" or item_facts._asks_author(ev):	# acts on the earlier answers, like `_answer_records`
@@ -108,6 +110,7 @@ def question_threads(events):
 		if action == "followup" and thread["starter"] == "master":
 			message["followup"] = True	# talk about the question, not a decision
 		thread["messages"].append(message)
+		item_facts.written(thread, message, ev.get("revision", thread["revision"]))
 		if side == "author" and not ev.get("closure"):	# smk.ledger.seen
 			thread.setdefault("author_marks", []).append((ev.get("revision", thread["revision"]), len(thread["messages"]) - 1))
 		if side == "master" and action != "superseded":

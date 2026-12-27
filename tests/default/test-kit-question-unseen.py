@@ -175,7 +175,7 @@ class UnseenAuthorMessage(unittest.TestCase):
 					self.author(n, "Meanwhile " + command)
 				warm()
 			with patch.object(append, "_warm", arrive), self.assertRaises(self.M.KitError) as caught:
-				self.quiet(*((self.ledger.q_write, n, "Other text") if command == "write" else (self.ledger.q_handled, [n])))
+				self.quiet(*((self.ledger.q_write, n, "Other text", False, None, (), None, None, True) if command == "write" else (self.ledger.q_handled, [n])))
 			self.assertIn("Meanwhile " + command, str(caught.exception))
 
 	def test_sessions_are_separate(self):

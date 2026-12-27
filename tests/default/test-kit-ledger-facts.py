@@ -14,6 +14,7 @@ import time
 import urllib.parse
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import kit as tkit  # noqa: E402  (shared test helper)
+import fixture_cli
 sys.path.pop(0)
 
 SRC = sys.argv[1] if len(sys.argv) > 1 else os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -66,7 +67,8 @@ class Project:
 		cmd = [sys.executable, "-I", os.path.join(self.kit, "master.py")] + list(args)
 		if py:
 			cmd = [sys.executable, "-I", "-c", self.code(py)]
-		r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=dict(self.env, **(env or {})), cwd=self.P, timeout=180)
+		execute = fixture_cli.run if not py and args[:1] in (("t-list",), ("q-list",)) else subprocess.run
+		r = execute(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=dict(self.env, **(env or {})), cwd=self.P, timeout=180)
 		return r.returncode, r.stdout.decode("utf-8", "replace")
 
 	def path(self, *names):

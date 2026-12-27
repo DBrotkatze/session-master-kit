@@ -4,7 +4,7 @@ import json
 import statistics
 
 LAST = 5	# the median of this many latest successful runs
-KEYS = 500	# keys kept; the longest unused go first
+KEYS = 750	# keys kept; the longest unused go first
 
 
 def signature(job):
@@ -15,7 +15,8 @@ def signature(job):
 def keys(job, machine):
 	"""The history keys of JOB on MACHINE, the closest first."""
 	project = job.get("project") or ""
-	return ["%s|%s|%s" % (project, signature(job), machine)] + (["%s|kind:%s|%s" % (project, job["kind"], machine)] if job.get("kind") else [])
+	names = [signature(job)] + (["title:" + job["title"]] if job.get("title") else []) + (["kind:" + job["kind"]] if job.get("kind") else [])
+	return ["%s|%s|%s" % (project, name, machine) for name in names]
 
 
 HEAVY_MB_S = 1.0	# written per second of run time: from this on a job counts as a disk job

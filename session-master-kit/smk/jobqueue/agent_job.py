@@ -28,6 +28,8 @@ from smk.session import processes
 
 NOT_NOW = 75	# exit code of the wrapper: nothing has begun, the row waits again
 GRACE = 60	# seconds between "end" and "kill": a killed launcher leaves its agent running
+SPARED = "cancel: nothing was ended, because the queue cannot be certain that any process of agent %s is this job's; if one still runs, end it by hand"
+ENDED = "cancel: the launcher of agent %s, which the queue started itself, was ended; if a process of the agent still runs, end it by hand"
 USAGE = """usage: master.py queue agent JOB BRIEF --task N [--kind K] [--provider P,..] [--model M] [--model-reason T] [--context-limit N] [--effort E]
                              [--limit MIN] [--follow-up] [--priority N] [--when LIST] [--base DIR] [--expect PATH,..] [--project KEY]
        master.py queue next "TEXT" --when LIST [--task N]
@@ -370,33 +372,73 @@ def run_agent(number):
 
 # ---- what became of a start ----
 
-def _outcome(row, code):
-	"""(state, why) of a ROW with `begun` whose supervisor has ended: "running" while its agent lives, else "done" or "failed"."""
+def _see(begun, entry):
+	"""Note what the queue saw of its run: at first sight the run id and the processes, later a new process of the same run id."""
+	pairs = [[entry[name + "_pid"], entry.get(name + "_lstart")] for name in ("launcher", "worker") if entry.get(name + "_pid")]
+	if not (begun.get("seen") or "procs" in begun):
+		begun.update(seen=entry.get("run_id"), seen_start=entry.get("launcher_lstart"), procs=pairs)
+	elif begun.get("seen") and entry.get("run_id") == begun["seen"]:
+		begun.setdefault("procs", []).extend(pair for pair in pairs if pair not in begun["procs"])
+
+
+def _killable(begun, entry):
+	"""THE check before a process of an agent is ended: the start named a run id (a launcher of the settings takes none), and the run id, process id
+	and start time are all ones the queue saw. None: end none."""
+	if not begun.get("run_id") or entry.get("run_id") != begun.get("seen"):
+		return None
+	for name in ("launcher", "worker"):
+		pid, start = entry.get(name + "_pid"), entry.get(name + "_lstart")
+		if [pid, start] in begun.get("procs", ()) and identity.identity_state(pid, start) == "alive":
+			return pid
+	return None
+
+
+def _outcome(row, code, finished=None):
+	"""(state, why) of a ROW with `begun` whose supervisor has ended (at FINISHED): "running" while its agent lives, else "done" or "failed"."""
 	begun, facts = row["start"]["begun"], starts.Facts({"jobs": []})
 	entry = facts.entry(row["start"]["job"])
-	if not (entry and (entry.get("launcher_pid") or entry.get("worker_pid")) and starts.owns(row, entry)):
-		if begun["start"] and PC.pid_alive(begun["pid"]) and PC.lock_process_start(begun["pid"]) == begun["start"]:
+	# a launcher that detaches returns 0 once its copy has registered the run, under the process of that copy
+	# only for a launcher of the settings, which takes no run id, and only until its run has been seen once
+	# such a copy has registered before the launcher ended: a later run is somebody else's
+	new = (code == 0 and entry and not (begun.get("run_id") or begun.get("seen")) and entry.get("run_id") != row["start"].get("run_seen")
+	       and begun["at"] - 2 <= starts.listening.added(entry) <= (finished or time.time()))
+	# the run seen before, or a later one of the same launcher process
+	same = entry and begun.get("seen") and (entry.get("run_id") == begun["seen"] or
+	                                        begun.get("seen_start") and entry.get("launcher_lstart") == begun["seen_start"])
+	mine = entry and (entry.get("launcher_pid") or entry.get("worker_pid")) and (new or same or starts.owns(row, entry))
+	if not mine:
+		if not begun.get("seen") and begun["start"] and PC.pid_alive(begun["pid"]) and PC.lock_process_start(begun["pid"]) == begun["start"]:
 			return "running", None
+		if row["cancel"]:
+			begun["spared"] = SPARED % row["start"]["job"]
+			return "failed", begun["spared"]
+		if begun.get("seen"):
+			return "failed", "a later run of the name took the record of this one: read its status file"
 		return "failed", "start not confirmed: the launcher ended%s before the agent was registered" % ("" if code is None else " with exit code %d" % code)
+	if not (row["cancel"] and "procs" in begun):	# after a cancel only what was seen before it counts
+		_see(begun, entry)	# saved by settle
 	if starts.running(entry):
 		if row["cancel"]:	# nobody else can end it any more
-			for name in ("launcher", "worker"):
-				pid = entry.get(name + "_pid")
-				if identity.identity_state(pid, entry.get(name + "_lstart")) == "alive":
-					PC.terminate(pid)
-					break
+			pid = _killable(begun, entry)
+			if not pid:
+				begun["spared"] = SPARED % row["start"]["job"]	# kept: the row says it also after the agent has ended
+				return "running", begun["spared"]
+			begun.pop("spared", None)
+			PC.terminate(pid)
 		return "running", None
 	well, line = starts.verdict_of(entry, facts)
 	return ("done", None) if well else ("failed", line)
 
 
-def settle(number, run, gone, code, offset, cfg):
-	"""The supervisor of the agent row NUMBER has ended (GONE: without a result). True when its run can be removed."""
+def settle(number, run, gone, code, offset, cfg, finished=None, cancelled=False):
+	"""The supervisor of the agent row NUMBER has ended (GONE: without a result; CANCELLED: it ended the launcher for a cancel). True when its run
+	can be removed."""
 	row = store.job(store.load(), number)
 	if not row or row["run"] != run or row["state"] not in store.ACTIVE:
 		return True
 	begun = row["start"]["begun"]
-	what, why = _outcome(row, code) if begun else ("again", None)
+	what, why = _outcome(row, code, finished) if begun else ("again", None)
+	ended = ENDED % row["start"]["job"] if cancelled else None
 	listens = starts.listens(starts.live_lock())
 
 	def change(state):
@@ -404,10 +446,15 @@ def settle(number, run, gone, code, offset, cfg):
 		if not j or j["run"] != run or j["state"] not in store.ACTIVE:
 			return
 		j.update(offset=offset, unsure=False)
+		if begun:
+			j["start"]["begun"].pop("spared", None)
+			j["start"]["begun"].update({k: begun[k] for k in ("spared",) if k in begun})
+		if begun and "seen" in begun:
+			j["start"]["begun"].update(seen=begun["seen"], seen_start=begun.get("seen_start"), procs=begun.get("procs", []))
 		if what == "running":
-			j["state"] = "running"
+			j.update(state="running", why=why and ended or why or j["why"])
 		elif j["cancel"]:
-			store.finish(j, "cancelled", code)
+			store.finish(j, "cancelled", code, ended or (begun or {}).get("spared"))
 		elif what == "again":
 			if code != NOT_NOW:
 				j["lost"] += 1

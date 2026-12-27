@@ -259,3 +259,21 @@ th[aria-sort="descending"]::after { content: "\00a0\25BC"; }
 .queue-job-text { flex: 1 1 14rem; min-width: 0; }
 .queue-job .btn-link { white-space: normal; }
 .queue-log { max-height: 60vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.question-search-status { min-height: 1.5em; }
+@media (prefers-reduced-motion: no-preference) {
+  .question-search-status span:first-child::after {
+    content: "";
+    display: inline-block;
+    width: 3rem;
+    height: .2rem;
+    margin-left: .5rem;
+    vertical-align: middle;
+    background: currentColor;
+    animation: question-search-pulse .85s ease-in-out infinite alternate;
+  }
+  @keyframes question-search-pulse {
+    from { transform: scaleX(.2); }
+    to { transform: scaleX(1); }
+  }
+}

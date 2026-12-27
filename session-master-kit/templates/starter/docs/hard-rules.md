@@ -12,7 +12,7 @@ Add a rule on the day the user corrects something absolute. A tag such as `[for:
 3. Git: agents only read. The master commits or pushes only as far as the project's git setting allows. Never run release or publish
    scripts without the user's yes.
 4. No new requirement, larger scope or extra test scope without the user's yes. A default choice or silence is no yes.
-5. Change only the lines the task needs. Report every bug you see, also outside the task.
+5. Light and mid tier models change only the lines the task needs; top and deep tier models may refactor within the scope of the task. Report every bug you see, also outside the task.
 6. Agents work in their own work folder and stop only processes they started. No temporary files in the repository outside `.smk/`.
 7. Never put passwords, keys, tokens or personal data into tracked files or into requests to outside services.
 

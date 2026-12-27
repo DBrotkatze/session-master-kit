@@ -30,7 +30,7 @@ def _check_lengths(*checks):
 
 _Q_ADD = ("--title", "--board", "--where", "--asked", "--default", "--supersedes", "--topic", "--new-topic", "--approval", "--all-pictures", "--task",
           "--agent", "--session", "--model", "--source", "--category", "--blocks", "--batch", "--project", "--picture", "--newlines")
-_Q_WRITE = ("--newlines", "--ask", "--default", "--picture", "--project")
+_Q_WRITE = ("--newlines", "--ask", "--default", "--picture", "--project", "--task", "--note", "--replace")
 
 
 def _actions(args, options_of_command):
@@ -134,6 +134,9 @@ def cmd_q_chat(name, args):
 	if "--" in args:
 		cut = args.index("--")
 		args, literal = args[:cut], args[cut + 1:]
+	tasks = _linked_tasks(args)
+	if "--note" in args:
+		return _q_note_message(args, literal, n, tasks, {"--ask", "--default", "--picture", "--project"} & set(args))
 	pictures = options._picture_args(args, 'usage: master.py q-reply N [--picture PATH ...] "RESPONSE"')
 	for flag in ("--project", "--default"):
 		if checks._opt_value_missing(args, flag, lambda value: not value.startswith("--")):
@@ -149,11 +152,34 @@ def cmd_q_chat(name, args):
 	if any(x.startswith("--") for x in args):
 		sys.exit(f"Unknown option for {name}. Use -- before literal text.")
 	_submod("ledger").chat_write("reply", n, text, project, ask=ask, default=default, pictures=pictures)
+	_submod("ledger").after_message(n, text, tasks)
+
+
+def _q_note_message(args, literal, n, tasks, refused):
+	"""--note: a plain message into question N which leaves its state as it is."""
+	args.remove("--note")
+	text = _message_text(args, literal)
+	if refused or not text.strip() or any(x.startswith("--") for x in args):
+		sys.exit("usage: master.py q-write N --note [--newlines] [--task N[,N]] [--] \"TEXT\"  (no --ask, --default, --picture, --project or --action)")
+	_submod("ledger").q_message(n, text, tasks)
+
+
+def _linked_tasks(args):
+	"""--task N[,N] of q-reply / q-write: the tasks whose completion answers this message."""
+	value = options._opt(args, "--task")
+	if value is None:
+		return []
+	if not re.fullmatch(r"[Tt]?[0-9]+(,[Tt]?[0-9]+)*", value):
+		sys.exit("--task takes task numbers (N or TN, with commas); nothing written")
+	numbers = [checks.item_number(x) for x in value.split(",")]
+	if numbers:
+		_submod("ledger").check_tasks(numbers)
+	return numbers
 
 
 def cmd_q_write(name, args):
 	"""q-write N [--ask] [--default D] [--picture PATH ...] [--project NAME] "TEXT": reply, reopen or edit, as the question's turn allows."""
-	usage = 'usage: master.py q-write N [--newlines] [--ask] [--default a|TEXT] [--picture PATH ...] [--project NAME] [--] "TEXT"'
+	usage = 'usage: master.py q-write N [--replace] [--newlines] [--ask] [--default a|TEXT] [--picture PATH ...] [--project NAME] [--] "TEXT"'
 	n = checks.item_number(args.pop(0))
 	actions = _actions(args, _Q_WRITE)
 	if actions:
@@ -163,18 +189,23 @@ def cmd_q_write(name, args):
 	if "--" in args:
 		cut = args.index("--")
 		args, literal = args[:cut], args[cut + 1:]
+	tasks = _linked_tasks(args)
+	if "--note" in args:
+		return _q_note_message(args, literal, n, tasks, actions or {"--ask", "--default", "--picture", "--project"} & set(args))
 	pictures = options._picture_args(args, usage)
 	for flag in ("--project", "--default"):
 		if checks._opt_value_missing(args, flag, lambda value: not value.startswith("--")):
 			sys.exit("missing value for " + flag)
 	project, default = options._opt(args, "--project"), options._opt(args, "--default")
-	ask = "--ask" in args
-	if ask:
-		args.remove("--ask")
+	ask, replace = "--ask" in args, "--replace" in args
+	for flag, given in (("--ask", ask), ("--replace", replace)):
+		if given:
+			args.remove(flag)
 	text = _message_text(args, literal)
 	if not text.strip() or any(x.startswith("--") for x in args):
 		sys.exit(usage)
-	_submod("ledger").q_write(n, text, ask=ask, default=default, pictures=pictures, project=project, scripts=actions)
+	_submod("ledger").q_write(n, text, ask=ask, default=default, pictures=pictures, project=project, scripts=actions, replace=replace)
+	_submod("ledger").after_message(n, text, tasks)
 
 
 def cmd_q_read(name, args):
@@ -219,6 +250,14 @@ def cmd_q_list(name, args):
 	        or set(args) - {"--unassigned", "--master", "--full", "--all"}):
 		sys.exit("usage: master.py q-list [--all|--master] [--full] [--project NAME | --unassigned]")
 	_submod("ledger").q_list("--all" in args, "--full" in args, _submod("ledger")._project_arg(project) if project else None, unassigned="--unassigned" in args, master="--master" in args)
+
+
+def cmd_q_promises(name, args):
+	"""q-promises [--project NAME]: questions with an announced message which no open task will send."""
+	project = options._opt(args, "--project")
+	if args:
+		sys.exit("usage: master.py q-promises [--project NAME]")
+	_submod("ledger").q_promises(_submod("ledger")._project_arg(project) if project else None)
 
 
 def cmd_q_asked(name, args):
@@ -471,9 +510,11 @@ def cmd_push_check(name, args):
 
 def cmd_t_prerelease(name, args):
 	"""t-prerelease N [NOTE]: finished, waits for the release commit."""
+	found, args = options._read(args, ("--quiet-questions",))
+	quiet = options._quiet(found.get("--quiet-questions"))
 	if not args or not args[0].lstrip("Tt").isdigit():
 		sys.exit("usage: master.py t-prerelease N [NOTE]")
-	_submod("ledger").t_prerelease(int(args[0].lstrip("Tt")), " ".join(args[1:]))
+	_submod("ledger").t_prerelease(int(args[0].lstrip("Tt")), " ".join(args[1:]), quiet=quiet)
 
 
 def cmd_t_postrelease(name, args):
@@ -503,19 +544,19 @@ def cmd_t_dep_done(name, args):
 def cmd_t_release(name, args):
 	"""t-release [--project NAME | --all-projects] [--dry-run] [N[,N...]] [NOTE]: close pre-release tasks, reopen post-release tasks."""
 	usage = "usage: master.py t-release [--project NAME | --all-projects] [--dry-run] [N[,N...]] [NOTE]"
-	if checks._opt_value_missing(args, "--project", lambda x: not x.startswith("--")):
-		sys.exit(usage + "\n  --project requires a project name")
-	project = options._opt(args, "--project")
-	all_projects, dry_run = "--all-projects" in args, "--dry-run" in args
+	found, args = options._read(args, ("--quiet-questions", "--project"), ("--all-projects", "--dry-run"),
+	                            missing={"--project": usage + "\n  --project requires a project name"})
+	quiet = options._quiet(found.get("--quiet-questions"))
+	project = found.get("--project")
+	all_projects, dry_run = "--all-projects" in found, "--dry-run" in found
 	if project is not None and all_projects:
 		sys.exit(usage + "\n  --project and --all-projects are mutually exclusive")
-	args = [x for x in args if x not in ("--all-projects", "--dry-run")]
 	numbers = None
 	if args and re.fullmatch(r"[Tt]?[0-9]+(,[Tt]?[0-9]+)*", args[0]):
 		numbers = [int(n.lstrip("Tt")) for n in args.pop(0).split(",")]
 	elif args and re.match(r"[Tt]?[0-9]+,", args[0]):
 		sys.exit(usage + "\n  expected comma-separated task numbers")
-	_submod("ledger").t_release(project, " ".join(args), numbers=numbers, all_projects=all_projects, dry_run=dry_run)
+	_submod("ledger").t_release(project, " ".join(args), numbers=numbers, all_projects=all_projects, dry_run=dry_run, quiet=quiet)
 
 
 def cmd_t_pause(name, args):
@@ -588,18 +629,16 @@ def cmd_t_done(name, args):
 	if "--" in args:	# 10.8.1: everything after a bare "--" is result text, even if it starts with "-"
 		k = args.index("--")
 		literal, args = args[k + 1:], args[:k]
-	auto_size = "--auto-size" in args
-	args = [x for x in args if x != "--auto-size"]
-	date = options._opt(args, "--date")
-	outcome, sup, dup = options._opt(args, "--outcome"), options._opt(args, "--superseded-by"), options._opt(args, "--duplicate-of")	# 10.2.0
-	note_opt = options._opt(args, "--note")
-	checked, left = options._opt(args, "--checks"), options._opt(args, "--open")
-	kept = options._opt(args, "--kept")
+	found, args = options._read(args, ("--quiet-questions", "--date", "--outcome", "--superseded-by", "--duplicate-of", "--note", "--checks",
+	                                   "--open", "--kept", "--consolidated"), ("--auto-size",), repeated=("--consolidated",))
+	quiet = options._quiet(found.get("--quiet-questions"))
+	auto_size = "--auto-size" in found
+	date, outcome, note_opt = found.get("--date"), found.get("--outcome"), found.get("--note")
+	sup, dup = found.get("--superseded-by"), found.get("--duplicate-of")	# 10.2.0
+	checked, left, kept = found.get("--checks"), found.get("--open"), found.get("--kept")
 	if "--kept" in args:
 		sys.exit("t-done accepts only one --kept path")
-	sources = []
-	while "--consolidated" in args:
-		sources.append(options._opt(args, "--consolidated"))
+	sources = found.get("--consolidated", [])
 	rest = args[1:]
 	if rest and rest[0].startswith("-"):
 		sys.exit('usage: master.py t-done N "RESULT" [--note TEXT] [--date YYYY-MM-DD] [--outcome O] [--superseded-by M] [--duplicate-of M] [--checks TEXT] [--open TEXT] [--auto-size]\n'
@@ -612,7 +651,7 @@ def cmd_t_done(name, args):
 	numbers = list(dict.fromkeys(checks.item_number(n) for n in args[0].split(",")))
 	_submod("ledger").t_done(numbers[0] if len(numbers) == 1 else numbers, result_text, date, _submod("ledger").check_choice(outcome, _submod("ledger").T_OUTCOMES, "--outcome"),
 	       _submod("ledger").parse_tasks(sup)[0] if sup else None, _submod("ledger").parse_tasks(dup)[0] if dup else None,
-	       auto_size=auto_size, checks=checked, left=left, kept=kept, consolidated=sources)
+	       auto_size=auto_size, checks=checked, left=left, kept=kept, consolidated=sources, quiet=quiet)
 
 
 def cmd_t_tokens(name, args):

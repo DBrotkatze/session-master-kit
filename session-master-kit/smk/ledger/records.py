@@ -75,6 +75,11 @@ def _question(state, put, get, ref, action, body):
 				put[key + "/handled"] = body
 				return
 		raise KitError(f"Unmatched handling receipt for {ref}")
+	if action == "notice":	# a message of its own: the turn and the message an edit replaces stay
+		q["revision"] = q.get("revision", 0) + 1
+		put[f"{ref}/{action}/{body['key']}"] = dict(body, revision=q["revision"])
+		put[ref] = q
+		return
 	if action not in TURNS + ("set", "edit", "close", "continuous"):
 		put[f"{ref}/{action}/{_number(body)}"] = body
 		return

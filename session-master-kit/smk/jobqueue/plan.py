@@ -1,6 +1,6 @@
 """Which waiting job starts where. No files, no processes: the queue state, the machine settings, the last looks and the run
 history go in."""
-import random
+import itertools
 import time
 
 from smk.jobqueue import estimate
@@ -13,6 +13,9 @@ REASONS = {"place": "no free place", "cpus": "processors taken", "memory": "not 
            "pinned": "--only or --not kept it from a machine with room", "after": "waits for another job",
            "never": "no machine may run it now"}
 SEARCH_MOVES = 3000	# orders looked at in one look, at most; search_ms bounds the time as well
+ALL_ORDERS = 6	# up to this many waiting jobs every order is tried first
+ROUND = 30.0	# waiting jobs are planned again at least this often, seconds
+SHORT = 90.0	# idle time counts in steps of this: a held run is expected to need 60 s more at least, so such a wait is no loss
 
 
 def order(job):
@@ -114,6 +117,21 @@ def machines(runners, state, seen, cfg, now=None):
 	return rows
 
 
+def hard(job):
+	"""True when --only binds: it gives a reason, or it names a place no machine can stand in for (agent jobs)."""
+	return bool(job.get("only_why")) or any(n.startswith("@") for n in job["only"])
+
+
+def soft(job):
+	"""The machines the job would like: --prefer, and --only that gives no reason."""
+	return job.get("prefer") or ([] if hard(job) else job["only"])
+
+
+def on(job, m):
+	"""JOB as it runs on M: one that needs a machine alone takes all its processors."""
+	return dict(job, cpus=m["cpus"]) if job.get("alone") else job
+
+
 def weighted(job, history):
 	"""JOB with the processors and memory its last runs really used; --cpus and --mem are only the first guess."""
 	found = estimate.weights(history, job)
@@ -121,7 +139,7 @@ def weighted(job, history):
 	if "cpus" in found:
 		more["cpus"] = max(1, round(found["cpus"]))
 	if "mem_gb" in found:
-		more["mem_gb"] = round(found["mem_gb"] * 1.1, 2)
+		more["mem_gb"] = max(job["mem_gb"], round(found["mem_gb"] * 1.1, 2))	# --mem is the least it is planned with
 	if "mem_gb" in more:
 		more["asked_mem_gb"] = job["mem_gb"]
 	return dict(job, **more) if more else job
@@ -150,7 +168,7 @@ def _fit(job, m, disk_heavy):
 def why_never(job, m, pins=True):
 	"""Why the machine M may never run JOB, or None. PINS False: --only and --not are left aside."""
 	r = m["_runner"]
-	if pins and job["only"] and m["name"] not in job["only"]:
+	if pins and job["only"] and hard(job) and m["name"] not in job["only"]:
 		return "not named by --only"
 	if pins and m["name"] in job["not"]:
 		return "excluded by --not"
@@ -163,7 +181,7 @@ def why_never(job, m, pins=True):
 		return "takes only jobs of kind " + ", ".join(r["only_kinds"])
 	if job["kind"] and job["kind"] in (r.get("never_kinds") or ()):
 		return "takes no jobs of kind " + job["kind"]
-	if (r.get("cpus") or m["_look"].get("cpus")) and job["cpus"] > m["cpus"]:
+	if (r.get("cpus") or m["_look"].get("cpus")) and on(job, m)["cpus"] > m["cpus"]:
 		return "has %d processors, the job needs %d" % (m["cpus"], job["cpus"])
 	if m["mem_total_gb"] and job["mem_gb"] > m["mem_total_gb"]:
 		return "has %.1f GB memory, the job needs %g" % (m["mem_total_gb"], job["mem_gb"])
@@ -198,9 +216,11 @@ def _no_room(job, m, cfg):
 	else:
 		if m["state"] != "online":
 			return m["_kind"], m["reason"]
-		if sum(j["cpus"] for j in m["_held"]) + job["cpus"] > m["cpus"]:
+		if sum(j["cpus"] for j in m["_held"]) + on(job, m)["cpus"] > m["cpus"]:
 			return "cpus", "processors are taken"
 	mem = m["_mem"] if background else m["_mem_main"]
+	if mem is None and job.get("asked_mem_gb", job["mem_gb"]) > 0:
+		return "memory", "free memory cannot be read"
 	if mem is not None and mem - job["mem_gb"] < r.get("min_mem_gb", 1):
 		return "memory", "not enough free memory"
 	return None
@@ -215,7 +235,7 @@ def _kept(state, job, m, now, seconds):
 	return "keeps a place for the next test of %s" % row["agent"] if full else None
 
 
-# ---- the order: a plan of all waiting jobs on estimated times ----
+# ---- the plan: all waiting jobs over all machines, on estimated times ----
 
 def _earliest(busy, m, job, seconds, now):
 	"""The first moment from NOW at which JOB fits on M for SECONDS beside the runs BUSY [(start, end, cpus)]."""
@@ -227,124 +247,182 @@ def _earliest(busy, m, job, seconds, now):
 	return None
 
 
-def _cost(sequence, table, busy, now, bound):
-	"""(seconds waited beyond the bound, sum of slowdowns) of the plan that SEQUENCE gives; TABLE = {job id: [(machine row, seconds)]}."""
-	taken = {name: list(rows) for name, rows in busy.items()}
-	over, slow = 0.0, 0.0
+def _place(sequence, table, busy, now):
+	"""Each job of SEQUENCE where it ends first beside those before it: ({job id: (machine, start, seconds)}, the runs per machine)."""
+	taken, out = {name: list(rows) for name, rows in busy.items()}, {}
 	for job in sequence:
 		best = None
 		for m, seconds in table[job["id"]]:
-			start = _earliest(taken[m["name"]], m, job, seconds, now)
-			if start is not None and (best is None or start + seconds < best[0]):
-				best = (start + seconds, start, m["name"], seconds)
-		if best is None:
+			start = _earliest(taken.setdefault(m["name"], []), m, on(job, m), seconds, now)
+			key = None if start is None else (start + seconds, bool(soft(job)) and m["name"] not in soft(job))
+			if key and (best is None or key < best[0]):
+				best = (key, m, start, seconds)
+		if best:
+			_, m, start, seconds = best
+			taken[m["name"]].append((start, start + seconds, on(job, m)["cpus"]))
+			out[job["id"]] = (m["name"], start, seconds)
+	return out, taken
+
+
+def _idle(sequence, eligible, placed, taken, now):
+	"""Seconds in which a machine runs nothing while a job it may run still waits, summed over the machines."""
+	until = {}
+	for job in sequence:
+		if job["id"] in placed:
+			for m, _ in eligible[job["id"]]:
+				until[m["name"]] = max(until.get(m["name"], now), placed[job["id"]][1])
+	total = 0.0
+	for name, end in until.items():
+		done = now
+		for start, stop, _ in sorted(taken.get(name) or ()):
+			total += max(min(start, end) - done, 0)
+			done = max(done, min(stop, end))
+		total += max(end - done, 0)
+	return total
+
+
+def _cost(sequence, table, busy, now, bound, eligible=None):
+	"""What the plan that SEQUENCE gives costs, compared in this order: seconds waited beyond BOUND, idle time of machines while jobs
+	wait (steps of SHORT), the sum of slowdowns, jobs away from the machine they like. TABLE = {job id: [(machine row, seconds)]}; ELIGIBLE:
+	the machines each job may run on, where TABLE narrows them."""
+	placed, taken = _place(sequence, table, busy, now)
+	over, slow, away = 0.0, 0.0, 0
+	for job in sequence:
+		if job["id"] not in placed:
 			continue
-		end, start, name, seconds = best
-		taken[name].append((start, end, job["cpus"]))
+		name, start, seconds = placed[job["id"]]
 		waited = start - job["waiting_since"]
 		over += max(waited - bound, 0)
 		slow += (waited + seconds) / max(seconds, 600)
-	return over, slow
+		away += bool(soft(job)) and name not in soft(job)
+	return over, int(_idle(sequence, eligible or table, placed, taken, now) // SHORT), slow, away
+
+
+def _group(job):
+	"""Jobs change places only within one group."""
+	return job.get("_group", job.get("priority"))
 
 
 def search(jobs, table, busy, now, cfg, end=None):
-	"""JOBS (of one priority, in waiting order) in the order whose plan costs least: greedy moves from the waiting order, then from
-	random orders, until the moves or the time (END: the deadline of the whole look) are used up. The same input gives the same answer while the time suffices."""
-	if len(jobs) < 2:
-		return jobs
+	"""(order, table) of the cheapest plan found for JOBS (in waiting order): the longest first, then with few jobs every order, then
+	single moves of a job to another place in the order or to another machine, until the moves or the time (END: the deadline of
+	the whole look) are used up. The returned table is narrowed where a job was moved to a machine."""
+	if not jobs:
+		return jobs, table
 	bound = cfg["wait_bound_minutes"] * 60
-	source = random.Random(sum(j["id"] * (n + 1) for n, j in enumerate(jobs)))
 	end, left = end or time.perf_counter() + cfg["search_ms"] / 1000, [SEARCH_MOVES]
 
-	def price(sequence):
+	def price(sequence, rows):
 		left[0] -= 1
-		return _cost(sequence, table, busy, now, bound)
+		return _cost(sequence, rows, busy, now, bound, table)
 
 	def spent():
 		return left[0] <= 0 or time.perf_counter() > end
 
 	if time.perf_counter() > end:
-		return jobs
-	best, best_cost, start = list(jobs), price(jobs), list(jobs)
-	for _ in range(8):
+		return jobs, table
+	groups = []
+	for job in jobs:
+		if _group(job) not in groups:
+			groups.append(_group(job))
+
+	def grouped(sequence):
+		return sorted(sequence, key=lambda j: groups.index(_group(j)))
+
+	longest = grouped(sorted(jobs, key=lambda j: -min((s for _, s in table[j["id"]]), default=0)))
+	best, rows = longest, table
+	value = price(best, rows)
+	orders = itertools.permutations(jobs) if len(jobs) <= ALL_ORDERS else [tuple(jobs)]
+	for found in orders:
 		if spent():
 			break
-		current, value = start, price(start)
-		while not spent():
-			found = None
-			for i in range(len(current)):
+		found = list(found)
+		if found != grouped(found):
+			continue
+		cost = price(found, rows)
+		if cost < value:
+			best, value = found, cost
+	improved = True
+	while improved and not spent():
+		improved = False
+		for i in range(len(best)):
+			number = best[i]["id"]
+			moves = [(None, k) for k in range(len(best)) if k != i and _group(best[k]) == _group(best[i])]
+			moves += [(pair, None) for pair in table[number] if len(table[number]) > 1]
+			for pair, k in moves:
 				if spent():
 					break
-				for k in range(len(current)):
-					if spent():
-						break
-					if i == k:
-						continue
-					other = current[:]
+				other, narrowed = best[:], rows
+				if pair:
+					narrowed = dict(rows)
+					narrowed[number] = [pair]
+				else:
 					other.insert(k, other.pop(i))
-					cost = price(other)
-					if cost < value:
-						found, value = other, cost
-			if not found:
+				cost = price(other, narrowed)
+				if cost < value:
+					best, rows, value, improved = other, narrowed, cost, True
+					break
+			if improved or spent():
 				break
-			current = found
-		if value < best_cost:
-			best, best_cost = current, value
-		if spent():
-			break
-		start = source.sample(jobs, len(jobs))
-	return best
+	return best, rows
+
+
+def _usable(job, allowed, now):
+	"""The machines of ALLOWED that JOB may take now: a last-resort one only when no other is there, or after its own wait."""
+	away = all(m["state"] in ("offline", "paused") for m in allowed if not m["last_resort"])
+	waited = now - job["waiting_since"]
+	return [m for m in allowed if not m["last_resort"] or away
+	        or m["_runner"].get("last_resort_minutes") and waited >= m["_runner"]["last_resort_minutes"] * 60]
 
 
 def _ordered(waiting, rows, history, speeds, disks, cfg, now, state):
-	"""The waiting jobs in the order they are tried: priority is hard, background jobs come last, and within one priority the order
-	of the cheapest plan, when every job's time is known from runs."""
+	"""(the waiting jobs in the order they are tried, {job id: (machine, planned start, seconds)}, the ids whose times are all known
+	from runs). Priority is hard, then come the jobs that waited past wait_bound_minutes, oldest first; background jobs come last. After
+	starve_minutes a job also waits for no other machine, meets no kept place and has a machine drained for it."""
 	main = [j for j in waiting if j.get("class") != "background"]
 	rest = [j for j in waiting if j.get("class") == "background"]
-	usable = [m for m in rows if m["state"] not in ("offline", "paused") and not m["last_resort"]]
+	starve = cfg["starve_minutes"] * 60
 	table, known = {}, set()
 	for job in main:
-		pairs = [(m, estimate.estimate(history, job, m["name"], speeds, disks)) for m in usable if not why_never(declared(job), m)]
-		table[job["id"]] = [(m, seconds) for m, (seconds, _) in pairs]
-		if pairs and all(real for _, (_, real) in pairs):
+		waited = now - job["waiting_since"]
+		job["_group"] = (-job["priority"], 0, job["waiting_since"], job["id"]) if waited >= cfg["wait_bound_minutes"] * 60 else (-job["priority"], 1)
+		pairs, sure = [], True
+		for m in _usable(job, [m for m in rows if not why_never(declared(job), m)], now):
+			if m["state"] in ("offline", "paused"):
+				continue
+			why = _no_room(alone(job, m), m, cfg)
+			seconds, real = estimate.estimate(history, job, m["name"], speeds, disks)
+			if why and why[0] not in ("place", "cpus") or waited < starve and _kept(state, job, m, now, seconds):
+				continue	# nobody knows when this ends
+			if job.get("copied") == m["name"]:	# its files are there already
+				seconds = max(seconds - (job.get("copy_s") or 0), 1)
+			pairs.append((m, seconds))
+			sure = sure and real
+		table[job["id"]] = pairs
+		if pairs and sure:
 			known.add(job["id"])
 	busy = {}
-	for m in usable:
+	for m in rows:
 		busy[m["name"]] = [(now, max(now + 60, (j.get("started_ts") or now) + estimate.estimate(history, j, m["name"], speeds)[0]), j["cpus"])
 		                   for j in m["_held"]]
-	out, end = [], time.perf_counter() + cfg["search_ms"] / 1000
-	for priority in sorted({j["priority"] for j in main}, reverse=True):
-		group = [j for j in main if j["priority"] == priority]
-		if all(j["id"] in known for j in group):
-			group = search(group, table, busy, now, cfg, end)
-		out += group
-	return out + rest
-
-
-def _ends(job, m, history, speeds, disks, now):
-	"""(when JOB would end on M if it started there as soon as its room is free, known from runs); (None, False) when the room does
-	not depend on jobs that end."""
-	seconds, real = estimate.estimate(history, job, m["name"], speeds, disks)
-	busy = []
-	for j in m["_held"]:
-		used, sure = estimate.estimate(history, j, m["name"], speeds)
-		busy.append((now, max(now + 60, (j.get("started_ts") or now) + used), j["cpus"]))
-		real = real and sure
-	start = _earliest(busy, m, job, seconds, now)
-	return (None, False) if start is None else (start + seconds, real)
+		known -= {number for number, pairs in table.items() if any(p[0] is m for p in pairs)
+		          and not all(estimate.estimate(history, j, m["name"], speeds)[1] for j in m["_held"])}
+	main.sort(key=_group)	# stable: the waiting order within a group
+	sequence, narrowed = search(main, table, busy, now, cfg)
+	return sequence + rest, _place(sequence, narrowed, busy, now)[0], known
 
 
 def plan(state, rows, cfg, now=None, history=None):
 	"""{"start": [(job id, machine)], "cancel": {job id: why}, "why": {job id: text}, "kind": {job id: kind of REASONS}}; at most one
-	start per machine and look."""
+	start per machine and look; "moved": {job id: text} for a start away from the machine the job liked."""
 	now = now or time.time()
 	history = history or {}
 	profiles = {m["name"]: m["_look"].get("profile") or {} for m in rows}
 	speeds = {m["name"]: m["_runner"].get("speed") or profiles[m["name"]].get("speed") or 1 for m in rows}
 	disks = {name: p.get("sync_ms") for name, p in profiles.items()}
-	out = {"start": [], "cancel": {}, "why": {}, "kind": {}}
+	out = {"start": [], "cancel": {}, "why": {}, "kind": {}, "moved": {}}
 	states = {j["id"]: j["state"] for j in state["jobs"]}
-	taken, held_for = set(), {}
+	taken, held_for, drained = set(), {}, set()
 	waiting = []
 	for job in sorted((j for j in state["jobs"] if j["state"] == "waiting" and "start" not in j), key=order):	# agent rows: starts.py
 		number = job["id"]
@@ -358,21 +436,20 @@ def plan(state, rows, cfg, now=None, history=None):
 			out["why"][number], out["kind"][number] = "the queue is paused", "paused"
 		else:
 			waiting.append(job)
-	for job in _ordered([weighted(j, history) for j in waiting], rows, history, speeds, disks, cfg, now, state):
+	sequence, planned, known = _ordered([weighted(j, history) for j in waiting], rows, history, speeds, disks, cfg, now, state)
+	for job in sequence:
 		number = job["id"]
 		allowed = [m for m in rows if not why_never(declared(job), m)]
 		if not allowed:
 			out["why"][number], out["kind"][number] = "no machine may run it now", "never"
 			continue
 		waited = now - job["waiting_since"]
-		away = all(m["state"] in ("offline", "paused") for m in allowed if not m["last_resort"])
-		usable = [m for m in allowed if not m["last_resort"] or away
-		          or m["_runner"].get("last_resort_minutes") and waited >= m["_runner"]["last_resort_minutes"] * 60]
-		texts, kinds, free, later, blocked_on = [], [], [], [], {}
+		usable = _usable(job, allowed, now)
+		texts, kinds, free, blocked_on = [], [], [], {}
 		for m in usable:
 			seconds, real = estimate.estimate(history, job, m["name"], speeds, disks)
 			kept = _kept(state, job, m, now, seconds) if waited < cfg["starve_minutes"] * 60 else None
-			if m["name"] in held_for and not _is_background(job, m):
+			if m["name"] in held_for and (m["name"] in drained or not _is_background(job, m)):
 				why = "held", "keeps room for job %d" % held_for[m["name"]]
 			elif m["name"] in taken:
 				why = "order", "starts another job first"
@@ -384,32 +461,39 @@ def plan(state, rows, cfg, now=None, history=None):
 			texts.append("%s: %s" % (m["label"], why[1]))
 			kinds.append(why[0])
 			blocked_on[m["name"]] = why[0]
-			if why[0] in ("place", "cpus") and not _is_background(job, m):
-				end, sure = _ends(job, m, history, speeds, disks, now)
-				if end is not None and sure:
-					later.append((end, m))
 		disk_heavy = estimate.heavy(history, job)
 		# a last-resort machine also takes a job where it is clearly the best: at most one, and while its own programs are quiet
+		extra = None
 		if free:
 			soonest = min(end for end, _, _ in free)
 			for m in allowed:
-				if m["last_resort"] and m not in usable and m["name"] not in taken and not m["_held"] and not _no_room(alone(job, m), m, cfg):
+				if m["last_resort"] and m not in usable and m["name"] not in taken and m["name"] not in held_for and not m["_held"] and not _no_room(alone(job, m), m, cfg):
 					seconds, real = estimate.estimate(history, job, m["name"], speeds, disks)
 					quiet = (m["_look"].get("load1") or 0) < m["max_load"] / 2
 					if real and quiet and all(r for _, r, _ in free) and (seconds < 300 or disk_heavy) and seconds < (soonest - now) * 0.5:
-						free.append((now + seconds, real, m))
+						extra = (now + seconds, real, m)
+						free.append(extra)
 		if free:
-			end, real, best = min(free, key=lambda row: row[0])	# the first of equals: the order of the machine list
+			liked = soft(job)
+			name, start, _ = planned.get(number) or (None, now, 0)
+			# the plan has it wait for a busy machine: followed only when every time comes from runs
+			if start > now and number in known and waited < cfg["starve_minutes"] * 60 and name not in [m["name"] for _, _, m in free]:
+				label = next(m["label"] for m in rows if m["name"] == name)
+				out["why"][number] = "ends sooner on %s when it has room" % label
+				out["kind"][number] = "faster"
+				held_for.setdefault(name, number)
+				continue
+			# else where the plan has it; else where it ends first (the first of equals: the order of the machine list)
+			end, real, best = extra or next((row for row in free if row[2]["name"] == name), None) or min(
+				free, key=lambda row: (row[0], bool(liked) and row[2]["name"] not in liked))
 			if real and cfg["best_fit"]:	# among machines that end about as soon, the best fit
 				near = [row for row in free if row[0] - now <= (end - now) * 1.1]
 				end, real, best = max(near, key=lambda row: _fit(job, row[2], disk_heavy))
-			sooner = min(later, key=lambda row: row[0], default=None)
-			# a clearly sooner end on a machine that is busy now is worth the wait, when both times are measured
-			if real and sooner and sooner[0] - now < (end - now) * 0.7 and waited < cfg["starve_minutes"] * 60:
-				out["why"][number] = "ends sooner on %s when it has room" % sooner[1]["label"]
-				out["kind"][number] = "faster"
-				held_for.setdefault(sooner[1]["name"], number)
-				continue
+			if liked and best["name"] not in liked:
+				old = [m for m in rows if m["name"] in liked]
+				reason = next((t for t in texts for m in old if t.startswith(m["label"] + ": ")), None)
+				out["moved"][number] = "moved from %s to %s, %s" % (", ".join(m["label"] for m in old) or ", ".join(liked), best["label"],
+				                                                    reason or "it ends first there")
 			out["start"].append((number, best["name"]))
 			taken.add(best["name"])
 			continue
@@ -426,5 +510,6 @@ def plan(state, rows, cfg, now=None, history=None):
 				if (m["state"] in ("online", "busy", "over_limit") and m["name"] not in held_for
 				    and (m["_held"] or m["_background"]) and blocked_on.get(m["name"]) not in ("power", "disk")):
 					held_for[m["name"]] = number
+					drained.add(m["name"])
 					break
 	return out

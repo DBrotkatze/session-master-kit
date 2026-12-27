@@ -1,7 +1,10 @@
 """Task preferences, current progress and historical progress in the project ledger."""
 from contextlib import contextmanager
+from collections import deque
 from contextvars import ContextVar
+import json
 import re
+import threading
 
 from smk.base.errors import KitError
 from smk.ledger import host, places, revisions, store
@@ -77,6 +80,88 @@ def started_ids(state=None):
 	"""A reset or reopen must never make prior work editable."""
 	return {r["task_id"] for r in rows(state) if r.get("ever_started") or r["state"] != "idle"
 	        or (r.get("progress_pct") or 0) > 0 or (r.get("accumulated_seconds") or 0) > 0}
+
+
+def _put(revision, importance):
+	"""The progress records of one REVISION as `history` yields them; IMPORTANCE is brought up to date."""
+	put = revision["put"]
+	for key, value in put.items():
+		if key[:1] == "T" and re.fullmatch(r"T\d+", key):
+			importance[key] = value.get("importance") or "medium"
+	if revision["op"] in ("progress-state", "snooze"):
+		return
+	for key, value in put.items():
+		if key.endswith("/progress") and re.fullmatch(r"T\d+/progress", key):
+			ref = key[:-9]
+			yield dict(value, task_id=int(ref[1:]), importance=value.get("importance") or importance.get(ref, "medium"))
+
+
+class _Latest:
+	"""The last reports per task up to revision `n`."""
+
+	def __init__(self, shape, limit):
+		self.shape, self.limit, self.n = shape, limit, 0
+		self.rows, self.importance = {}, {}
+
+	def apply(self, revision):
+		for record in _put(revision, self.importance):
+			self.rows.setdefault(record["task_id"], deque(maxlen=self.limit)).appendleft(self.shape(record))
+		self.n = revision["n"]
+
+	def copy(self):
+		out = _Latest(self.shape, self.limit)
+		out.n, out.importance = self.n, dict(self.importance)
+		out.rows = {tid: deque(rows, maxlen=self.limit) for tid, rows in self.rows.items()}
+		return out
+
+
+_LATEST = {}	# (path, shape, limit) -> (sealed names, state of the sealed files, active bytes applied, state with them)
+_LATEST_LOCK = threading.Lock()
+
+
+def latest(through, shape, limit=20):
+	"""{task: its newest LIMIT progress reports up to revision THROUGH, newest first, each passed through SHAPE}. A process that asks
+	again reads only what is new: sealed files once, and of the active file the lines appended since. An active file that was
+	rewritten or cut is applied again from the sealed state. The caller must not change the reports."""
+	path = str(places.ledger_path())
+	with _LATEST_LOCK:
+		archives, data = revisions.parts(path)
+		names = tuple(part.name for part in archives)
+		old_names, sealed, applied, live = _LATEST.get((path, shape, limit)) or ((), None, b"", None)
+		if sealed is None or names != old_names:
+			if sealed is None or names[:len(old_names)] != old_names:
+				sealed, old_names = _Latest(shape, limit), ()
+			else:
+				sealed = sealed.copy()
+			for part in archives[len(old_names):]:
+				for revision in revisions.rows_of(part):
+					sealed.apply(revision)
+			live = None
+		if live is None or not data.startswith(applied) or through < live.n:
+			live, applied = sealed.copy(), b""
+		if through < live.n:	# a seal after the caller's read: the kept state is newer than asked for
+			older = _Latest(shape, limit)
+			for revision in revisions.history(path):
+				if revision["n"] > through:
+					break
+				older.apply(revision)
+			return {tid: list(rows) for tid, rows in older.rows.items()}
+		end = len(applied)
+		try:
+			for line in data[end:].splitlines(keepends=True):
+				if not line.strip():
+					end += len(line)
+					continue
+				revision = json.loads(line)
+				if revision["n"] > through:
+					break
+				live.apply(revision)
+				end += len(line)
+		except (ValueError, KeyError) as exc:
+			_LATEST.pop((path, shape, limit), None)	# half applied: start again at the next read
+			raise KitError(f"Unreadable ledger revision ({exc})") from exc
+		_LATEST[path, shape, limit] = names, sealed, data[:end], live
+		return {tid: list(rows) for tid, rows in live.rows.items()}
 
 
 def history(tid=None, through=None):

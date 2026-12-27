@@ -431,6 +431,17 @@ class _Read:
 			return False
 
 
+def parts(path):
+	"""(sealed history files in order, bytes of the active file not in them), as `history` reads them."""
+	return _parts(path)
+
+
+def rows_of(part):
+	"""The revisions of one sealed history file, verified."""
+	for line in _verified(part).splitlines():
+		yield _decode(line)
+
+
 def history(path, key=None, at=None, holding=None):
 	"""Yield past revisions, optionally restricted to one record and sequence; with HOLDING only those whose line has these bytes."""
 	archives, data = _parts(path)

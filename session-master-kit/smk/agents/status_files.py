@@ -68,6 +68,13 @@ _OWNERS = None	# (the ledger file as it was, its owner of each item): a list ask
 
 def _task_owner(tasks):
 	"""Key of the one registered project that the ledger gives TASKS, else None (unknown tasks, tasks of several projects)."""
+	known = once.listed("task owners", _owners)	# one ledger check per request, not one per registry entry
+	keys = {known.get(("t", str(n))) for n in tasks} - {None}
+	return keys.pop() if len(keys) == 1 and keys <= set(home.PROJECTS.rows) else None
+
+
+def _owners():
+	"""Project of each ledger item, read again only for a changed ledger file."""
 	global _OWNERS
 	ledger = _submod("ledger")
 	path = ledger.ledger_path()
@@ -79,8 +86,7 @@ def _task_owner(tasks):
 	known = _OWNERS	# other threads replace it as a whole
 	if known is None or known[0] != at:
 		known = _OWNERS = (at, ledger.project_ids(ledger.ledger_events(False)))
-	keys = {known[1].get(("t", str(n))) for n in tasks} - {None}
-	return keys.pop() if len(keys) == 1 and keys <= set(home.PROJECTS.rows) else None
+	return known[1]
 
 
 def _base_key(e):

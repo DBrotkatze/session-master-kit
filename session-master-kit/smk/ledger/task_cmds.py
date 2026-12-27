@@ -300,13 +300,13 @@ def agent_report_notes(numbers):
 		return []
 
 
-def t_prerelease(n, note=""):
+def t_prerelease(n, note="", quiet=None):
 	"""Mark open task N as finished but unreleased (ledger event "prerelease"): it stays in the open list with Status
 	DONE, PRE-RELEASE (+ note) and is skipped like a paused task. t-release closes it; t-resume / t-status reopen it."""
-	head, opn, done = views.t_load()
-	append.t_find(n, opn)
+	append.t_find(n, opn := views.t_load()[1])
 	note = " ".join(str(note).split())[:300]
-	field_cmds.item_event("t", n, "prerelease", {"reason": note})
+	field_cmds.item_event("t", n, "prerelease", {"reason": note, "quiet_questions": quiet})
+	views.write_view("q")
 	print(f"T{n} {replay.PRERELEASE_STATUS}" + (f": {note}" if note else ""))
 	for line in agent_report_notes([n]):
 		print(line, file=sys.stderr)
@@ -323,7 +323,7 @@ def t_postrelease(n, note=""):
 	print(f"T{n} {replay.POSTRELEASE_STATUS}" + (f": {note}" if note else ""))
 
 
-def t_release(project=None, note="", *, numbers=None, all_projects=False, dry_run=False):
+def t_release(project=None, note="", *, numbers=None, all_projects=False, dry_run=False, quiet=None):
 	"""Close the selected pre-release tasks and reopen post-release tasks in the project scope. Return the IDs closed or previewed."""
 	name = None if all_projects else field_cmds._project_scope(project)
 	scope = f" of project {name}" if name else ""
@@ -344,7 +344,7 @@ def t_release(project=None, note="", *, numbers=None, all_projects=False, dry_ru
 			# push-record uses one shared counter, independent of the selected task owners.
 			push = next((e.get("hash", "") for e in reversed(store.ledger_events(False)) if e.get("kind") == "push"), "")
 			release = {"kind": "t", "event": "release", "push": push, "version": host.up("kit_version")(), "note": note}
-			t_done(hit, note, _release=release, _resumes=resumes)
+			t_done(hit, note, quiet=quiet, _release=release, _resumes=resumes)
 		elif resumes:
 			append.ledger_append(resumes, operation="release")
 	print(f"{'would close' if dry_run else 'released'} {len(hit)} task(s){scope}" + (": " + ", ".join(f"T{n}" for n in hit) if hit else ""))
@@ -525,7 +525,7 @@ def _ack_done_notices(numbers, opn, done):
 				host.up("ack_matching")("task-loop", f"T{n}")
 
 
-def t_done(n, text, date=None, outcome=None, superseded_by=None, duplicate_of=None, auto_size=False, models=None, complexity="", quality=None, confidence="", confidence_note="", *, checks=None, left=None, kept=None, consolidated=(), _release=None, _resumes=()):
+def t_done(n, text, date=None, outcome=None, superseded_by=None, duplicate_of=None, auto_size=False, models=None, complexity="", quality=None, confidence="", confidence_note="", *, checks=None, left=None, kept=None, consolidated=(), quiet=None, _release=None, _resumes=()):
 	"""outcome (10.2.0): done|failed|superseded|cancelled|duplicate (stored only when given; --superseded-by / --duplicate-of imply it).
 	checks, left: what was checked and what stays open, stored and written into the outcome file (outcomes.py).
 	auto_size (10.5.0): when True, sums the hook's write log since the task started (files/plus/minus) and records a size event."""
@@ -569,7 +569,7 @@ def t_done(n, text, date=None, outcome=None, superseded_by=None, duplicate_of=No
 		ev["model"] = cur_model
 	if cur_prov:
 		ev["provider"] = cur_prov
-	ev.update({k: v for k, v in (("outcome", outcome), ("superseded_by", superseded_by), ("duplicate_of", duplicate_of), ("checks", checks), ("left", left)) if v})
+	ev.update({k: v for k, v in (("outcome", outcome), ("superseded_by", superseded_by), ("duplicate_of", duplicate_of), ("checks", checks), ("left", left), ("quiet_questions", quiet)) if v})
 	for n, block in zip(numbers, selected):
 		if auto_size:
 			sz = _write_log_size(n)
@@ -588,7 +588,7 @@ def t_done(n, text, date=None, outcome=None, superseded_by=None, duplicate_of=No
 			evs_to_add.append(dict(_release, id=n))
 	evs_to_add.extend(_resumes)
 	append.ledger_append(evs_to_add, operation="release" if _release is not None else None)
-	views.write_view("t")
+	views.write_view("t", "q")
 	for n, e in zip(numbers, selected):
 		print(f"T{n} done {d} and moved to Done")
 		outcomes.finished(n, entries.q_title(e), d, text, outcome, checks, left)

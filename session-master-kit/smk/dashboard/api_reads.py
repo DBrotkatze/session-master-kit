@@ -344,7 +344,7 @@ def get_question(_ctx, query, qid):
 		pictures, earlier, q["picture_round"] = ledger.q_picture_split(block, found, items.events(["Q%d" % n]))
 	options = []
 	if not q["approval"] and (is_open or (q["turn"] == "answered" and q["chat"])):
-		prompt = q["question"] if is_open else q["messages"][-1]["text"]
+		prompt = q["question"] if is_open else [m for m in q["messages"] if not m.get("notice")][-1]["text"]
 		options = questions.question_options(prompt)
 		if not options and not q["default"]:
 			options = ["OK"]
@@ -443,7 +443,7 @@ def get_questions(_ctx, _query):
 
 def get_question_search(_ctx, query):
 	"""Search the saved question conversations in the serving ledger on demand."""
-	if set(query) - {"q", "project"} or any(len(values) != 1 for values in query.values()):
+	if set(query) - {"q", "project", "keywords"} or any(len(values) != 1 for values in query.values()) or query.get("keywords", ["0"])[0] not in ("0", "1"):
 		raise api_core.ApiError(400, "bad_request", "expected one search query and optional project")
 	text = query.get("q", [""])[0]
 	if not text.strip() or len(text) > 4000:
@@ -454,7 +454,7 @@ def get_question_search(_ctx, query):
 		project = shared.listed_label(row)
 	elif project and project != "all" and (not shared.M.PROJECTS or project not in shared.M.PROJECTS.rows):
 		raise api_core.ApiError(400, "bad_request", "unknown project" + shared.known_projects())
-	return {"items": questions.search_questions(text, project)}
+	return questions.search_questions(text, project, preview=query.get("keywords") == ["1"])
 
 
 INBOX_FILTERS = ("all", "unread", "read")

@@ -8,6 +8,55 @@ All notable changes to Session Master Kit. The format follows [Keep a Changelog]
 
 Versions 1.0.0 to 9.0.0 are the numbers given retroactively to the releases before the `VERSION` file existed (9.1.0); they have no date.
 
+## 15.8.0 - 2026-12-27
+
+Upgrade: install and restart the services. No state format changes; records of 15.7.0 are read. Let the queue run empty before upgrading and before going back to 15.7.0. See the notes under **Changed**.
+
+### Added
+
+- **Queue grooming:** all waiting jobs are planned together over all machines, on every change and at least every 30 seconds. The plan keeps machines from standing idle while jobs wait, then shortens waits. After `wait_bound_minutes` (60) the oldest waiting job starts before any other.
+- `queue add --cpus all` takes all the processors of the machine the job gets. Run times are also estimated from earlier runs of the same title.
+- The queue panel shows each machine's idle processor hours while jobs waited, last 24 hours.
+- `t-done` and `t-prerelease` write one message into every question linked to the task, without changing the state of the question; `--quiet-questions "why"` leaves it out.
+- `q-reply --note` and `q-write --note`: a plain message into a question of any state.
+- `--task N[,N]` on `q-reply` and `q-write` links the tasks; a warning when a message announces a later one and no open task is linked.
+- `q-promises`: questions with an announced message which no open task will send.
+- The Context window panel shows a hint for each of `rg`, `ugrep`, `ast-grep` and `hyperfine` that is not found, with the install command of the system. On macOS (Homebrew) and Windows (winget), **Apply** shows the command and, on a second press, runs it; the panel shows the output and exit code. On Linux the command is only shown. `"tool_hints": false` turns the hints off. The kit does not use these tools.
+- A report line `QUESTIONS: decided`, written by the master, releases the jobs which wait for a report that asked something.
+
+### Changed
+
+- **Machine wishes:** `queue add --prefer M,..` may be changed by the plan. `--only M,..` binds only with `--why-only TEXT`; without a reason it counts as `--prefer`. Upgrade: give `--why-only` to jobs which must stay on a machine (or use `--needs`). The job and the page say "moved from X to Y, why".
+- `q-write` on a question which waits for the author replaces the master's open message only with `--replace`; without it the command is refused. Upgrade: add `--replace` to scripts which edit a question this way.
+- `--mem` is the least a queue job is planned with; a measured memory peak only raises it. A job with `--mem` above 0 does not start where the free memory cannot be read.
+- A queue job with a confirmed start whose machine stops answering, or leaves the machine list, stays with it until it answers, its time limit plus `lost_after` has passed, or `queue cancel ID --give-up`; a cancel waits for the same. A `--repeatable` job waits again at once, a `--repeatable` reservation only when the process waiting for it has ended.
+- The hard-rules templates ask only light and mid tier models for minimal code changes (rule 20); top and deep tier models may refactor within the scope of the task. An upgrade does not change the rule files of installed projects.
+- `--task` of `q-reply` / `q-write` takes task numbers only; `q-write --note` saves the message and its links in one write.
+- A queue job which only holds room (`QUEUE_HOLD=1`) is no longer counted as failed when it is released with a non-zero exit code (it ends as done and keeps the code) or reaches its time limit (cancelled: the reservation expired).
+- A command option which needs a value no longer takes the next `--option` as that value; the command is refused and nothing changes.
+- `queue status` says when hanging jobs are not watched on a macOS machine.
+- Question search in the dashboard shows the keyword hits at once and the combined ranking after them, says that it is working, and ends the request when the text changes or the dialog closes. While the server still finishes an earlier search, the page asks again.
+
+### Fixed
+
+- The watchdog gives an agent's launch scripts five minutes to exit after completion. Other programs in its work folder are reported on the first scan.
+- On Windows, keep-awake holds the system and display requests in the waiting Python thread and clears them when the wait ends.
+- `queue cancel` of an agent job ends the launcher which the queue started itself while it runs in the foreground, and the row says so. Once that launcher has ended or detached, a process is ended only when its run id, start time and process id are ones the queue saw (a launcher of the settings gets no run id); else nothing is ended and the row says so: end the agent by hand.
+- Two equal reservations of one agent are no longer merged into one job.
+- Background jobs no longer take the machine which is drained for a job that waited past `starve_minutes`.
+- A `SMK_QUEUE_DIR` which ends with a slash or "/." keeps the machine metrics beside the real folder.
+- A last-resort machine which is drained takes no background job.
+- The text after `--quiet-questions` is its reason also when other options follow it.
+- A task reopened and completed again while a message was saved no longer leaves the old result after the new one.
+- `q-promises` counts a message written with `--replace` as the newest one.
+- The hidden dashboard page does not ask a busy question search again.
+- A background job starts also where its priority cannot be lowered further.
+- A detaching agent launcher which returns 0 is no longer reported as "start not confirmed".
+- The "quiet job" finding counts the processes which a job starts in a process group of their own.
+- With a queue folder reached through a link, the machine metrics stay beside the real folder.
+- The dashboard and the queue service use less processor time: the progress history reads only appended lines, the task owner is checked once per request, and the queue file is not rewritten for a running job without news.
+- The tests share one fixture command line helper, so compiled kit modules are reused between runs.
+
 ## 15.7.0 - 2026-12-26
 
 ### Added

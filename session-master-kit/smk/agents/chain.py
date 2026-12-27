@@ -10,6 +10,8 @@ from smk.session import batching, disk_guard, git_gate, home, inbox, master_lock
 CHAIN_JOBS = 4
 # A report goes on only when it says that it asks nothing: the line `QUESTIONS: none`, marked up or not, and no other question line.
 _NONE_LINE = re.compile(r"(?i)(?:[-+*]|\d+[.)])?[ \t#*_`]*questions[*_`]*:[ \t*_`]*none[ \t*_`.]*")
+# The master's mark for a question of a report that it has decided: it stands for `none` and outweighs the other question lines.
+_DECIDED_LINE = re.compile(r"(?i)(?:[-+*]|\d+[.)])?[ \t#*_`]*questions[*_`]*:[ \t*_`]*decided\b.*")
 _QUESTION_LINE = re.compile(r"(?i)[\W\d_]*(?:open[ \t]+)?questions?(?![^\W_]|[-._][^\W_])")	# the first word of a line
 # A stop order for a chain: the word in any case, anywhere in a post.
 _STOP = re.compile(r"(?i)\bstop\b")
@@ -30,6 +32,11 @@ def chain_plan(job, then, group=None):
 	if lock.get("pid") != processes.session_pid() or any(os.environ.get(k) for k in git_gate.AGENT_ENV):
 		raise ValueError("only the master session starts a chain")
 	return {"fence": lock.get("fence_token"), "since": batching.newest()}
+
+
+def _decided(text):
+	"""True when a line of the report TEXT is `QUESTIONS: decided`."""
+	return any(_DECIDED_LINE.fullmatch(line.strip()) for line in text.split("\n"))
 
 
 def _nothing_asked(text):
@@ -57,10 +64,11 @@ def job_result(job, rc, since):
 			why = "no STATUS: DONE"
 		reports = [os.path.join(entry["work_dir"], n) for n in ("report.md", "final.md")] if entry.get("work_dir") else []
 		reports = [r for r in reports if os.path.isfile(r)]
-		silent = bool(reports)
+		texts = []
 		for report in reports:
 			with open(report, encoding="utf-8", errors="replace") as f:
-				silent = _nothing_asked(f.read()) and silent
+				texts.append(f.read())
+		silent = any(_decided(t) for t in texts) or bool(texts) and all(_nothing_asked(t) for t in texts)
 		if not why and not silent:
 			why = "no line `QUESTIONS: none` in the report"
 		if not why and any(p["inbox_id"] > since and p.get("from") == job for p in inbox.read_inbox(wait=2)[0]):

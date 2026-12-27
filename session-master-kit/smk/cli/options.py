@@ -77,7 +77,7 @@ def _opt(args, name, default=None, usage=None):
 	"""Remove `name VALUE` from args and return VALUE (or default); a flag without value exits (code 2 with the usage text when given)."""
 	if name in args:
 		i = args.index(name)
-		if i + 1 >= len(args):
+		if i + 1 >= len(args) or re.fullmatch(r"--([a-z][a-z0-9-]*)?", args[i + 1]):	# the next option is no value
 			if usage:
 				sys.stderr.write(usage + "\n  missing: a value after " + name + "; nothing was changed\n")
 				sys.exit(2)
@@ -86,6 +86,37 @@ def _opt(args, name, default=None, usage=None):
 		del args[i:i + 2]
 		return v
 	return default
+
+
+def _read(args, values, flags=(), repeated=(), missing=()):
+	"""(options, other words) of args, read once from left to right. An option of VALUES whose next word is an option, or nothing, is refused
+	(with the text of MISSING for it). A list for a REPEATED option, True for a flag; a second use of another one stays with the words."""
+	found, words, i = {}, [], 0
+	while i < len(args):
+		name = args[i]
+		i += 1
+		if name in flags:
+			found[name] = True
+		elif name not in values:
+			words.append(name)
+		elif i == len(args) or re.fullmatch(r"--([a-z][a-z0-9-]*)?", args[i]):	# the next option is no value
+			sys.exit(dict(missing).get(name, "missing value for " + name + "; nothing was changed"))
+		else:
+			if name in repeated:
+				found.setdefault(name, []).append(args[i])
+			elif name in found:
+				words += [name, args[i]]
+			else:
+				found[name] = args[i]
+			i += 1
+	return found, words
+
+
+def _quiet(reason):
+	"""The reason of --quiet-questions, None without the option; a task number is no reason."""
+	if reason is not None and re.fullmatch(r"\s*([Tt]?[0-9]+(,[Tt]?[0-9]+)*)?\s*", reason):
+		sys.exit("--quiet-questions needs a reason; nothing was changed")
+	return reason
 
 
 def _picture_args(args, usage):

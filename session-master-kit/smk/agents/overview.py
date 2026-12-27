@@ -535,6 +535,14 @@ def agents_stalled(minutes=None):
 LEFTOVER_SCAN_SECONDS = 300	# the process table is scanned for leftovers of finished agents at most this often
 
 
+def _start_command(cmd, wd):
+	"""Recognize the launch scripts, without exempting other children of the worker."""
+	command = cmd.replace('"', "").replace("'", "")
+	if re.search(re.escape(os.path.join(wd, "start.sh")) + r"(?=\s|[;&|]|$)", command):
+		return bool(re.match(r"^(?:\S*/)?-?(?:ba|z|k)?sh\s", command))
+	return bool(re.match(r"^(?:\S*/)?[Pp]ython[\d.]*\s+(?:-\S+\s+)*(?:[^\s]*/)?(?:[\w-]+-agent\.py|agent_run\.py|master\.py\s+agent-run)(?:\s|$)", command))
+
+
 def leftover_programs(now=None):
 	"""Watchdog: [(agent, why, key)] for programs that still run from the work folder of an agent that finished (its command line names
 	that folder): report only, nothing is stopped. The process table is read at most every LEFTOVER_SCAN_SECONDS; a folder an active
@@ -559,10 +567,11 @@ def leftover_programs(now=None):
 		if not isinstance(wd, str) or not os.path.isabs(wd):
 			continue
 		if done:
-			finished.append((e["agent"], wd))
+			ended = timefmt.parse_local(e.get("ended")) or PC.safe_mtime(status_files.status_abspath(e) or "")
+			finished.append((e["agent"], wd, ended))
 		else:
 			active.add(PC.path_key(wd))
-	finished = [(a, wd) for a, wd in finished if PC.path_key(wd) not in active]
+	finished = [(a, wd, ended) for a, wd, ended in finished if PC.path_key(wd) not in active]
 	if not finished:
 		return []
 	mine = {os.getpid(), os.getppid()}
@@ -575,8 +584,10 @@ def leftover_programs(now=None):
 		cmd = r.get("cmd") or ""
 		if r.get("pid") in mine:
 			continue
-		for agent, wd in finished:
+		for agent, wd, ended in finished:
 			if PC.names_path(cmd, wd):
+				if 0 <= now - ended < 300 and _start_command(cmd, wd):
+					continue
 				out.append((agent, "finished, but pid %s still runs from its work folder (%s)" % (r["pid"], " ".join(cmd.split())[:60]),
 				            "%s@leftover:%s:%s" % (agent, r["pid"], r.get("start"))))
 				break

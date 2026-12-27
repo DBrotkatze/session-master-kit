@@ -291,6 +291,31 @@ const viewSettings = JSON.parse(document.getElementById('view-settings').textCon
           </div></template>
         </div>
       </template>
+      <template x-for="h in ((c().tool_hints || {}).items || [])" :key="h.tool">
+        <div class="small text-secondary mt-2" role="note" data-tool-hint :data-tool="h.tool" x-data="{ p: null, error: '' }">
+          <div class="text-break" x-text="'Hint: ' + h.tool + ' not found. ' + h.text"></div>
+          <div x-show="h.command"><code class="text-break user-select-all" x-text="h.command"></code></div>
+          <a class="text-break" x-show="h.url" :href="h.url" target="_blank" rel="noopener noreferrer" x-text="h.url"></a>
+          <template x-if="h.apply && !machineKey && !opt('context','project','')"><div>
+            <button type="button" class="btn btn-sm btn-outline-secondary mt-1" x-show="!p" :disabled="busy || !meta.server_id || !!((c().tool_hints.last || {}).running)" :aria-label="'Apply: install ' + h.tool" data-tool-preview
+              @click="error = ''; toolFix(false, { server_id: meta.server_id, tool: h.tool }).then(r => { p = r.data || null; error = r.error || '' })">Apply</button>
+            <template x-if="p"><div data-tool-plan>
+              <div class="text-break" x-text="'Runs: ' + p.command"></div>
+              <div class="d-flex flex-wrap gap-2 mt-1">
+                <button type="button" class="btn btn-sm btn-secondary" :disabled="busy" data-tool-apply
+                  @click="toolFix(true, { server_id: meta.server_id, tool: h.tool, token: p.token }).then(r => { p = null; error = r.error || ''; if (r.data) refresh() })">Apply</button>
+                <button type="button" class="btn btn-sm btn-ghost-secondary" :disabled="busy" @click="p = null" data-tool-cancel>Cancel</button></div>
+            </div></template>
+            <div class="text-danger text-break" role="alert" x-show="error" x-text="error" data-tool-error></div>
+          </div></template>
+        </div>
+      </template>
+      <template x-for="r in ((c().tool_hints || {}).last ? [c().tool_hints.last] : [])" :key="r.tool">
+        <div class="small mt-1" role="status" data-tool-result>
+          <div class="text-break" x-text="r.running ? 'Installing: ' + r.command : r.command + ': exit code ' + (r.exit_code ?? 'none') + ', ' + r.tool + (r.found ? ' found' : ' not found')"></div>
+          <pre class="small p-2 m-0 text-wrap text-break overflow-auto" style="max-height: 8rem" tabindex="0" x-show="r.output" x-text="r.output"></pre>
+        </div>
+      </template>
       <template x-if="c().self_compaction"><div class="mt-1" data-self-compaction>
         <label class="form-check m-0" title="The master session may compact itself at a clean point; it saves handover and notes first"><input type="checkbox" class="form-check-input" :checked="c().self_compaction.supported && c().self_compaction.enabled" :disabled="busy || !c().self_compaction.supported" @change="setSelfCompaction($event.target)"><span class="form-check-label">Self-compaction</span></label>
         <div class="small text-secondary text-break" x-show="!c().self_compaction.supported" x-text="c().self_compaction.reason"></div></div></template>
@@ -899,6 +924,7 @@ const viewSettings = JSON.parse(document.getElementById('view-settings').textCon
             <div class="d-flex gap-2 align-items-baseline"><span class="badge flex-shrink-0" :title="queueHint(job.state)" :class="queueResult(job)[1]" x-text="queueResult(job)[0]"></span>
               <button type="button" class="btn btn-link p-0 text-start align-baseline" data-log title="Show the log" @click="openQueueLog(job)" x-text="job.title"></button></div>
             <div class="small text-secondary" data-when x-text="queueFacts(job) + ' · ' + queueWhen(job)"></div>
+            <div class="small" data-moved x-show="job.moved" x-text="job.moved ? job.moved[0].toUpperCase() + job.moved.slice(1) : ''"></div>
             <template x-if="job.state === 'waiting'"><div class="small">
               <div data-why x-show="job.waiting_for" x-text="'Waits: ' + queueWhy(job.waiting_for)"></div>
               <div class="text-secondary" data-waits x-show="job.waits" x-text="'So far: ' + job.waits"></div>
@@ -1085,13 +1111,16 @@ const viewSettings = JSON.parse(document.getElementById('view-settings').textCon
       <form @submit.prevent="searchQuestions()">
         <label class="form-label" for="question-search-query">Keywords or sentences</label>
         <div class="d-flex gap-2 align-items-start">
-          <textarea id="question-search-query" class="form-control" rows="2" maxlength="4000" x-model="modal.query" :disabled="modal.loading"></textarea>
-          <button type="submit" class="btn btn-primary" :disabled="modal.loading || !modal.query.trim()" x-text="modal.loading ? 'Searching…' : 'Search'"></button>
+          <textarea id="question-search-query" class="form-control" rows="2" maxlength="4000" :value="modal.query" @input="editQuestionSearch($event.target.value)"></textarea>
+          <button type="submit" class="btn btn-primary" :disabled="!modal.query.trim()">Search</button>
+        </div>
+        <div class="question-search-status small text-secondary mt-2" role="status" aria-live="polite">
+          <span x-show="modal.loading">Searching ...</span>
+          <span x-show="!modal.loading && modal.result !== null" x-text="countText(modal.result?.length || 0, 'matching question', 'matching questions')"></span>
         </div>
       </form>
       <div class="alert alert-danger mt-2 mb-0" role="alert" x-show="modal.error" x-text="modal.error"></div>
-      <div class="small text-secondary mt-3" role="status" x-show="modal.result !== null" x-text="countText(modal.result?.length || 0, 'matching question', 'matching questions')"></div>
-      <div class="list-group list-group-flush">
+      <div class="list-group list-group-flush" :aria-busy="modal.loading ? 'true' : 'false'">
         <template x-for="q in (modal.result || [])" :key="q.id"><div class="list-group-item px-0 question-row">
           <a href="#" class="fw-bold" @click.prevent="openQuestion(q.id)" x-text="'Q' + q.id + ' ' + q.title"></a>
           <div class="small text-secondary" x-text="[questionProject(q), q.topic, questionState(q)].filter(Boolean).join(' · ')"></div>

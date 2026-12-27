@@ -93,7 +93,10 @@ def cmd_git_commit(name, args):
 	if "--" not in args:
 		return table.NO_MATCH
 	head, paths = args[:args.index("--")], args[args.index("--") + 1:]
-	task, project, message = (options._opt(head, o) for o in ("--task", "--project", "--message"))
+	try:
+		task, project, message = (options._opt(head, o) for o in ("--task", "--project", "--message"))
+	except SystemExit:	# an option without its value: the usage line of this command
+		return table.NO_MATCH
 	flags = set(head)
 	number = (task or "").lstrip("Tt")
 	if not number.isdigit() or flags - {"--dry-run", "--with-earlier"} or any(v.startswith("--") for v in (project, message) if v):
