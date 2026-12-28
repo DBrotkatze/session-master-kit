@@ -23,10 +23,16 @@ def ledgers():
 
 
 def other(*args):
-	"""Run master.py as a session that does not hold the master lock."""
+	"""Run master.py as a session that does not hold the master lock: below a process of its own that reads as an agent session, so the result
+	is the same when the test itself runs below an agent (there the kit takes the nearest session process, not the variable)."""
 	env = dict(ENV, CLAUDE_SESSION_PID=str(os.getppid()))
-	r = subprocess.run([sys.executable, "-I", os.path.join(PROJ, "session-master-kit", "master.py")] + list(args), stdout=subprocess.PIPE,
-	                   stderr=subprocess.STDOUT, env=env, cwd=PROJ, timeout=600)
+	argv = [sys.executable, "-I", os.path.join(PROJ, "session-master-kit", "master.py")] + list(args)
+	if os.name != "nt":	# an agent session above the test counts first: give this call a nearer session of its own
+		shell = os.path.join(T, "claude")
+		if not os.path.lexists(shell):
+			os.symlink("/bin/bash", shell)
+		argv = [shell, "-c", '"$0" "$@"; exit $?'] + argv
+	r = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, cwd=PROJ, timeout=600)
 	return r.returncode, r.stdout.decode("utf-8", "replace")
 
 

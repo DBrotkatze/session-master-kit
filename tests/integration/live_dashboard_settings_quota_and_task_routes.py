@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """More dashboard `/api/v2` routes (task start/reopen, settings, provider quota, favicon, kit update, agent output) over a real server in an isolated
-project copy (any OS, Python 3.8+, stdlib only).
+project copy (any OS, Python 3.12+, stdlib only).
 
 Starts dashboard.py on a free port (never 8765) inside a temporary copy of the kit with its own state folder and drives the
 routes that test-kit-dashboard-api.py does not cover: validation of the settings and quota bodies, task start and reopen, the

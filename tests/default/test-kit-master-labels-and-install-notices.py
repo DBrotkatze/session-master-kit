@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """`who` writes nothing, an unnamed elected master has a readable label in `status`, and `install` names plugins that differ from the
-checkout's examples and the running dashboard and task loop of the target (any OS, Python 3.8+, stdlib only). Temporary projects only.
+checkout's examples and the running dashboard and task loop of the target (any OS, Python 3.12+, stdlib only). Temporary projects only.
 Usage: python3 -I test-kit-master-labels-and-install-notices.py KIT_PROJECT_ROOT"""
 import contextlib
 import http.server
@@ -74,11 +74,6 @@ def check_who():
 			M.write_lock({"pid": 4567, "lstart": "s1", "name": "m", "fence_token": 9, "previous": [{"name": None, "pid": 8, "since": "x"}]})
 			code, out = run_cmd(M, "status")
 			ok("older: UNNAMED pid 8" in out, "status shows the label of an unnamed older session")
-
-
-def start_idle(word):
-	"""Start a process whose command line contains WORD; return it."""
-	return subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)", word])
 
 
 def install(target, *extra):

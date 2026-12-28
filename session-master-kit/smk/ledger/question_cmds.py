@@ -17,6 +17,7 @@ from smk.ledger import seen
 from smk.ledger import views
 from smk.ledger import append
 from smk.ledger import chat
+from smk.ledger import merge
 from smk.ledger import history
 from smk.ledger import field_cmds
 
@@ -106,6 +107,7 @@ def q_write(n, text, ask=False, default=None, pictures=(), project=None, scripts
 		return
 	if not places.ledger_mode():
 		raise KitError("q-write needs the ledger. Run master.py ledger-import first.")
+	merge.refuse(n)
 	seen.refuse([n])	# before the turn picks the action: a newer author message changes it
 	thread = replay.question_threads(store.ledger_events(False)).get(n)
 	if not thread:
@@ -402,9 +404,20 @@ def q_handled(numbers, note=""):
 
 def q_answer(n, text, date=None, atype=None, revision=None, decision=None, *, dashboard=False, track=True, closure=None):
 	"""Record an answer or a structured picture decision through the regular closing and task-release flow.
-	CLOSURE "master" (q-done only, with track=False) stores the event key `closure`="master": the explicit marker of a close without an answer."""
+	CLOSURE "master" (q-done) or "author" (Close in the dashboard), with track=False, is stored as the event key `closure`: the explicit marker of
+	a close without an answer."""
 	with host.one_post():
-		return _q_answer(n, text, date, atype, revision, decision, dashboard=dashboard, track=track, closure=closure)
+		_q_answer(n, text, date, atype, revision, decision, dashboard=dashboard, track=track, closure=closure)
+		if closure == "master":
+			_print_held(n)
+
+
+def _print_held(n):
+	"""Say which tasks stay blocked because Q N was closed without an answer."""
+	for e in views.t_load()[1]:
+		if re.search(r"\bQ%d\b[^;()]*closed without an answer" % int(n), e):
+			t = entries.t_num(e)
+			print("T%d stays blocked: Q%s was closed without an answer (after a yes of the author: `t-set %d --after none`)" % (t, n, t))
 
 
 def _q_answer(n, text, date=None, atype=None, revision=None, decision=None, *, dashboard=False, track=True, closure=None):
@@ -429,7 +442,6 @@ def _q_answer(n, text, date=None, atype=None, revision=None, decision=None, *, d
 	blocked = []
 	if places.ledger_mode():
 		evs = read.events()
-		add = next((x for x in evs if x.get("kind") == "q" and x.get("event") in ("add", "ask") and str(x.get("id")) == str(n)), {})
 		thread = replay.question_threads(evs).get(n)
 		author_chat = thread and thread["chat"]
 		if author_chat:
@@ -443,8 +455,7 @@ def _q_answer(n, text, date=None, atype=None, revision=None, decision=None, *, d
 		if track:
 			answer["answer_id"] = os.urandom(16).hex()
 			answer["stays"] = True	# an answer leaves the question open, it waits for the master
-		blocked = [t for t in (add.get("blocks") or []) if any(x.get("kind") == "t" and x.get("event") == "wait" and x.get("q") == n
-		                                                    and x.get("action") == "start" and str(x.get("id")) == str(t) for x in evs)]
+		blocked = merge.wait_tasks(evs, n)
 		ends = [{"kind": "t", "id": t, "event": "wait", "action": "end", "reason": "question", "q": n, "date": d} for t in blocked]
 		append.ledger_append([answer, *ends], dashboard_answer=dashboard, _read=read)
 	if track and (dashboard or answer.get("answer_id")):

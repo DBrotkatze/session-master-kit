@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Dashboard self-restart after kit files changed (any OS, Python 3.8+, stdlib only): a changed kit file is served on the same port
+"""Dashboard self-restart after kit files changed (any OS, Python 3.12+, stdlib only): a changed kit file is served on the same port
 by one server, an unchanged kit keeps the same process, a changed module that fails its startup check leaves the old server
 answering (and a later fix restarts it), and SESSION_MASTER_DASHBOARD_AUTO_RESTART=0 switches it off. Temporary projects, free ports.
 Run via integration/run.py --only live-dashboard-autorestart"""

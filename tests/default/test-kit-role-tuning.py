@@ -177,10 +177,10 @@ class Dashboard(Fixture):
 		return {r["role"]: r for r in D._role_limit_rows(provider, P.saved_settings(str(STATE), {}))}
 
 	def test_rows(self):
-		"""Three rows: two with their recommendation or the reason there is none, deep research as `max`; no soft limit."""
+		"""Four rows: two with their recommendation or the reason there is none, deep research and review as `max`; no soft limit."""
 		self.tune(masters(1) + agents(4, growth=6000))
 		got = self.rows()
-		self.assertEqual(sorted(got), ["agent", "master", "research"])
+		self.assertEqual(sorted(got), ["agent", "master", "research", "review"])
 		self.assertEqual(got["master"]["recommendation"], "No recommendation: 1 master session(s) in the last 7 days, 3 needed")
 		self.assertTrue(got["agent"]["new"])
 		self.assertIn(format(got["agent"]["recommended"], ","), got["agent"]["recommendation"])

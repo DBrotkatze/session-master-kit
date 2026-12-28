@@ -146,8 +146,8 @@ class Agents(Base):
 		later.update(id=2)
 		facts = starts.Facts({"jobs": [job, later]})
 		facts.entry = lambda j: dict(agent="j", run_id="previous", done=True, worker_exit=True, worker_rc=0)
-		facts.posts = lambda: []
-		with patch.object(starts.chain, "job_result", return_value=(True, "previous success")), patch.object(starts, "_archived", return_value=[]):
+		facts.unread = lambda: []
+		with patch.object(starts.chain, "job_result", return_value=(True, "previous success")):
 			self.assertNotEqual(starts.condition("job 1", later, facts)[0], "ok")
 
 	def test_quoted_missing_path_stays_whole(self):

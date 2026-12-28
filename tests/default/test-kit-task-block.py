@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tasks that wait for questions and other tasks (any OS, Python 3.8+, stdlib only): t-block, the derived BLOCKED state in the tasks view
+"""Tasks that wait for questions and other tasks (any OS, Python 3.12+, stdlib only): t-block, the derived BLOCKED state in the tasks view
 and t-list, free by an answer, a closed and a pre-release task, blocked again by a reopen, refusals (syntax, unknown, itself, circle),
 pause / resume / status on a waiting task, archived numbers, an older ledger, the task loop and t-progress --next, dashboard links. Live API checks run in live-task-block.
 Usage: python3 test-kit-task-block.py KIT_PROJECT_ROOT"""
@@ -88,11 +88,6 @@ def offered(rows=()):
 	return tp._loop_tasks(tp._load_ledger_titles(P, master), list(rows), 0)["pending"]
 
 
-def release_posts(n):
-	"""Return the inbox lines that announce release of task N."""
-	return [line for line in run("inbox", "--full")[1].splitlines() if f"T{n} is free:" in line]
-
-
 run("ledger-import")
 for i in range(1, 7):
 	run("t-add", "--title", "Task %d" % i, "text")
@@ -179,7 +174,9 @@ nxt = run("t-progress", "--next")[1]
 ok("T1" in nxt and "T6" not in nxt and "T4" not in nxt, "t-progress --next skips blocked tasks: " + nxt)
 ok('"state": "idle"' in json.dumps(json.loads(run("t-progress", "6", "--json")[1])), "t-block makes the progress row idle")
 rc, out = run("q-add", "--title", "Question 4", "--supersedes", "3", "new?")
-ok("no longer blocked: T4, T6" in out and status(6) == "open", "a superseded question counts as closed: " + out)
+ok("no longer blocked" not in out and status(6).startswith("BLOCKED: waits for Q3"), "a superseded question stays awaited: " + out)
+rc, out = run("q-answer", "4", "yes")
+ok("no longer blocked: T4, T6" in out and status(6) == "open", "the answer to the replacement frees: " + out)
 
 # archived numbers are closed; an older ledger replays as before
 sys.path.insert(0, os.path.join(SRC, "session-master-kit"))
@@ -196,9 +193,10 @@ ok(lg.wait_reason(unknown) == "waits for Q10" and lg.task_block_info(active_wait
 old = [e for e in events() if e["event"] != "block"]
 ok("BLOCKED" not in "".join(lg.ledger_replay("t", old)[0]), "a ledger without block events shows no block")
 
-r = subprocess.run([sys.executable, "-I", "-c", "import sys; sys.path.insert(0, %r)\nimport dashboard as D, master\nmaster._submod('ledger').t_block(1, 'Q4')\nprint(D._start_task(1))" % KIT],
+run("q-add", "--title", "Question 5", "still open?")
+r = subprocess.run([sys.executable, "-I", "-c", "import sys; sys.path.insert(0, %r)\nimport dashboard as D, master\nmaster._submod('ledger').t_block(1, 'Q5')\nprint(D._start_task(1))" % KIT],
                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=ENV, cwd=P, timeout=120)
-ok(b"T1 is BLOCKED: waits for Q4" in r.stdout, "the start function refuses a blocked task: " + r.stdout.decode("utf-8", "replace")[-200:])
+ok(b"T1 is BLOCKED: waits for Q5" in r.stdout, "the start function refuses a blocked task: " + r.stdout.decode("utf-8", "replace")[-200:])
 with open(os.path.join(KIT, "assets", "v2", "index.html"), encoding="utf-8") as f:
 	page = f.read()
 ok("t.waits_for || hint(" in page and "modal.task.waits_for || hint(" in page, "page: the dependency label retains its reason tooltip")

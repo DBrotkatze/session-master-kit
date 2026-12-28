@@ -135,7 +135,7 @@ class Audit:
 		"""Group potential matches by size before reading file contents."""
 		project = Path(self.master.PROJECT).resolve()
 		index = {}
-		excluded = self.excluded | {Path(self.master.STATE).resolve(), Path(self.master._work_root()).resolve()}
+		excluded = self.excluded | {Path(self.master.STATE).resolve(), *(Path(r).resolve() for r in self.master._work_roots())}
 		for name in roots:
 			root = project / name
 			if project not in root.parents or root.resolve() != root or any(p == root or p in root.parents for p in excluded):

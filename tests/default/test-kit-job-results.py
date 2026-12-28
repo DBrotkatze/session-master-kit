@@ -45,6 +45,7 @@ class JobResults(unittest.TestCase):
 			p.mkdir(parents=True)
 		self.addCleanup(shutil.rmtree, self.status)
 		self.env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "SESSION_MASTER", "MASTER_"))}
+		self.env["SESSION_MASTER_WORK_ZONE"] = "off"	# the fixture writes in temp folders
 		self.env.update(CLAUDE_PROJECT_DIR=str(self.project), SESSION_MASTER_PROJECT_DIR=str(self.project),
 		                CLAUDE_MASTER_DIR=str(self.state), SESSION_MASTER_DIR=str(self.state),
 		                CLAUDE_SESSION_PID=str(os.getpid()), HOME=str(self.root / "home"), USERPROFILE=str(self.root / "home"),

@@ -189,7 +189,36 @@ with Env(Q):
 		f.write(json.dumps({"ts": time.strftime("%Y-%m-%d %H:%M:%S"), "from": "posted", "text": "QUESTION: this or that?", "run_id": "r1"}) + "\n")
 	registry(ran("posted"))
 	facts._posts = None
-	ok(said("agent posted") == "failed", "an agent that posted to the master did not end well")
+	ok(said("agent posted") == "failed", "an agent whose post to the master is not read did not end well")
+	POSTED = dict(row("posted", 40), state="failed", ended_ts=NOW, why=starts.condition("agent posted", row(number=50), facts)[1].partition("agent ")[2])
+	facts.state = {"jobs": [POSTED]}
+	ok(said("job 40") == "failed", "nor its queue job")
+	shown = dict(facts.entry("posted"))
+	accepted = {ref: starts.accepts(ref, row(number=50), facts) for ref in ("agent posted", "job 40")}
+	ok(all(said(ref, row(number=50, passed=accepted)) == "ok" for ref in accepted), "a release accepts it", str(accepted))
+	for change, want in (({"state": "waiting", "why": None}, "wait"), ({"state": "cancelled", "why": None}, "never"), ({"why": "exit code 1"}, "failed")):
+		facts.state = {"jobs": [dict(POSTED, **change)]}
+		ok(said("job 40", row(number=50, passed=accepted)) == want, "a release accepts no job that is %s" % (change.get("state") or "failed for another reason"),
+		   said("job 40", row(number=50, passed=accepted)))
+		ok(starts.accepts("job 40", row(number=50), facts) is None, "nor does a new release")
+	facts.state = {"jobs": [dict(POSTED, state="waiting")]}
+	ok(said("agent posted", row(number=50, passed=accepted)) == "wait", "an agent that waits for another run is not accepted")
+	facts.state = {"jobs": [POSTED]}
+	registry(dict(shown, run_id="r2"))
+	with open(master_lock.INBOX, "a") as f:
+		f.write(json.dumps({"ts": time.strftime("%Y-%m-%d %H:%M:%S"), "from": "posted", "text": "NOTE", "run_id": "r2"}) + "\n")
+	facts._posts = None
+	ok(said("agent posted", row(number=50, passed=accepted)) == "failed", "of this run only")
+	registry(ran("bad", status="STATUS: FAILED x"))
+	ok(starts.accepts("agent bad", row(number=50), facts) is None, "a failed agent is not accepted")
+	registry(shown)
+	with open(master_lock.CURSOR, "w") as f:
+		f.write("1")
+	facts._posts = None
+	starts._WELL.clear()
+	ok(said("agent posted") == "ok", "once the post is read it ended well")
+	facts.state = {"jobs": []}
+	os.remove(master_lock.CURSOR)
 	registry(ran("good", launcher_pid=os.getpid(), launcher_lstart=start_of(os.getpid())))
 	ok(said("agent good") == "wait", "the launcher is not gone yet")
 
@@ -308,6 +337,36 @@ with Env(Q):
 	with mock.patch.object(processes, "session_pid", lambda *a: os.getpid()):
 		agent_job.release(str(n))
 	ok(decided()["start"] == n, "the release accepts the present brief and base", str(decided()))
+
+# ---- an agent that ended well and posted to the master ----
+with Env(Q):
+	first, then = put(row("one"), row("two"))
+	store.update(lambda s: store.job(s, then)["start"].update(when=["job %d" % first]))
+	registry(ran("one", added=NOW - 50))
+	with open(master_lock.INBOX, "w") as f:
+		f.write(json.dumps({"ts": time.strftime("%Y-%m-%d %H:%M:%S"), "from": "one", "text": "NOTE", "run_id": "r1"}) + "\n")
+
+	def ended():
+		well, why = starts.verdict_of(starts.Facts({"jobs": []}).entry("one"), starts.Facts({"jobs": []}))
+		store.update(lambda s: store.job(s, first).update(state="failed", why=why, ended_ts=time.time(), run="q", start=dict(
+			store.job(s, first)["start"], begun={"run": "q", "at": NOW - 60, "pid": 1, "start": "x", "run_id": "r1", "seen": "r1"})))
+		return well
+
+	ok(ended() is False and decided()["start"] is None, "its follower waits while the post is not read")
+	with mock.patch.object(processes, "session_pid", lambda *a: os.getpid()):
+		agent_job.release(str(then))
+	ok(decided()["start"] == then, "`queue release` of the follower accepts it", str(decided()))
+	store.update(lambda s: store.job(s, then)["start"].update(passed={}))
+	ok(decided()["start"] is None, "without the release it waits")
+	with open(master_lock.CURSOR, "w") as f:
+		f.write("1")
+	with mock.patch.object(starts, "look_now", lambda *a: look()):
+		seen = agent_job.Starter().look(True)
+	store.update(lambda s: agent_job.Starter.apply(s, seen))
+	ok(store.job(store.load(), first)["state"] == "done" and store.job(store.load(), first)["why"] is None, "when the post is read the job counts as done",
+	   str(store.job(store.load(), first)["why"]))
+	ok(decided()["start"] == then, "and its follower starts", str(decided()))
+	os.remove(master_lock.CURSOR)
 
 # ---- hand-in and release ----
 STUB = file("launcher.py", """import json, os, sys
@@ -885,6 +944,42 @@ with Env(Q) as env:
 			beside.kill()
 			beside.wait()
 			place.link.close()
+
+# ---- a review queued by an older kit with a smaller window and no reason still starts ----
+with Env(Q):
+	settings(launchers={"claude": [sys.executable, "-I", "none.py"]})
+	lock()
+	registry()
+	for kind, reason in (("review", True), ("code", False)):
+		n = put(row())[0]
+		store.update(lambda s: store.job(s, n).update(state="copying", machine=starts.PLACE, run="q"))
+		store.update(lambda s: store.job(s, n)["start"]["options"].update({"kind": kind, "context-limit": "200000"}))
+		got = []
+		with mock.patch.dict(os.environ, SMK_QUEUE_RUN="q"), mock.patch.object(starts, "look_now", lambda *a: look()), \
+				mock.patch.object(agent_job, "_checked", lambda *a: (0, "")), mock.patch.object(os, "execvpe", lambda name, argv, env: got.append(argv)), \
+				mock.patch.object(sys, "stdout", open(os.devnull, "w")):
+			agent_job.run_agent(n)
+		ok(got and ("--context-reason" in got[0]) == reason, "a reason is given for an old row of kind %s: %s" % (kind, reason), str(got))
+		store.update(lambda s: store.job(s, n).update(state="done"))
+	# the row names no kind: the launcher alone knows from the brief or the record that it is a review
+	from smk.base.flat import submod
+	try:
+		submod("agent_context").review_limit("claude", "opus", 160000)
+		refusal = ""
+	except Exception as ex:
+		refusal = str(ex)
+	for old, follow in ((True, False), (True, True), (False, True)):
+		n = put(row(follow_up=follow, **({} if old else {"reason_asked": True})))[0]
+		store.update(lambda s: store.job(s, n).update(state="copying", machine=starts.PLACE, run="q"))
+		store.update(lambda s: store.job(s, n)["start"]["options"].update({"context-limit": "160000"}))
+		got = []
+		with mock.patch.dict(os.environ, SMK_QUEUE_RUN="q"), mock.patch.object(starts, "look_now", lambda *a: look()), \
+				mock.patch.object(agent_job, "_checked", lambda r, *a: (0, "") if "context-reason" in r["start"]["options"] else (2, refusal)), \
+				mock.patch.object(os, "execvpe", lambda name, argv, env: got.append(argv)), mock.patch.object(sys, "stdout", open(os.devnull, "w")):
+			agent_job.run_agent(n)
+		held = store.job(store.load(), n)["start"]["held"]
+		ok(bool(got) == old and bool(held) != old, "an inherited review, old row %s, follow-up %s: started %s" % (old, follow, old), str((got, held)))
+		store.update(lambda s: store.job(s, n).update(state="done"))
 
 # ---- a launcher of the settings that takes over SMK_QUEUE_RUN_ID: cancel ends its detached run, and no other ----
 # the launcher returns at once; its copy, in a session of its own, registers the run and stays

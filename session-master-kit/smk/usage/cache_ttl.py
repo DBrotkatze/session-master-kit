@@ -1,5 +1,6 @@
 """Prompt cache lifetime of the master and of the sub-agents, per provider: the value the host settings hold, the choice, what the
-transcripts show was used, and the recommended one. Only apply() and `context-tune --apply-host` write it, both on the user's order.
+transcripts show was used, and the recommended one. apply() and `context-tune --apply-host` write it on the user's order;
+apply_default() (installer) writes the longest lifetime for a role without a choice where the settings hold none.
 
 Recommendation: from the ledger rows with `cache_pauses` = [pauses of 5 to 60 minutes, context tokens a pause left to re-use, tokens of
 it written again]. With P the re-usable tokens and W the other cache writes, the writes cost (W + P) x the 5-minute price with a
@@ -13,6 +14,7 @@ from smk.usage import session_roles
 
 ROLES = ("master", "agent")
 CHOICES = ("5m", "1h")
+LONGEST = CHOICES[-1]	# the lifetime of a role nobody chose one for
 PAUSE_AFTER, PAUSE_UP_TO = 300, 3600	# seconds: a pause longer than the short and not longer than the long lifetime
 
 
@@ -69,7 +71,7 @@ def settings_path(project, config, provider, compact_config):
 
 
 def chosen(P, state, config, provider, role):
-	"""Return the lifetime to write for ROLE of the provider id PROVIDER: the dashboard's choice, else the config file's key, else None."""
+	"""Return the saved lifetime of ROLE of the provider id PROVIDER: the dashboard's choice, else the config file's key, else None."""
 	rule = (P.saved_settings(state, config).get("provider_rules") or {}).get(provider)
 	value = rule.get(role + "_cache_ttl") if isinstance(rule, dict) else None
 	if value:
@@ -79,15 +81,20 @@ def chosen(P, state, config, provider, role):
 
 
 def write_host(P, state, config, project, provider, compact_config, path=None, dry_run=False, roles=ROLES):
-	"""Write the chosen lifetimes of the provider id PROVIDER into its settings file PATH; return [(key, old, new)] of the changes.
+	"""Write the lifetimes of the provider id PROVIDER into its settings file PATH; return [(key, old, new)] of the changes.
 
-	A role without a choice keeps its key. Raises ValueError for a value that is no lifetime (nothing is written then)."""
+	A role without a saved choice gets LONGEST when no settings file holds its key; a value found there stays, and a read-only file is left
+	as it is. Raises ValueError for a
+	value that is no lifetime (nothing is written then)."""
 	prov = P.get_provider(provider)
 	wanted = {role: chosen(P, state, config, provider, role) for role in prov.CACHE_TTL_KEYS if role in roles}
 	for role, value in wanted.items():
 		if value is not None and value not in CHOICES:
 			raise ValueError("%s must be one of %s, not %r" % (prov.CACHE_TTL_KEYS[role], ", ".join(CHOICES), value))
 	path = path or settings_path(project, config, prov, compact_config)
+	for role, value in wanted.items():
+		if value is None and not prov.read_only(path) and not held(prov, path, project, prov.CACHE_TTL_KEYS[role]):
+			wanted[role] = LONGEST
 	changes = []
 	for role, value in wanted.items():
 		if value is not None:
@@ -96,7 +103,31 @@ def write_host(P, state, config, project, provider, compact_config, path=None, d
 	return changes
 
 
-def check(P, config, project, provider, choices, compact_config):
+def held(prov, path, project, key):
+	"""The value of KEY in the settings file PATH, else in the host's other settings of PROJECT or of the user, else None."""
+	folder = os.path.dirname(prov.COMPACT_SETTINGS_FILE)
+	others = (os.path.join(root, folder, "settings.json") for root in (project, os.path.expanduser("~")))
+	return next(filter(None, (prov.held_setting(name, key) for name in (path, *others))), None)
+
+
+def apply_default(P, state, config, project, compact_config, dry_run=False):
+	"""Give every host of PROJECT that is set up (its settings folder exists) the lifetimes of write_host(); return the changes."""
+	changes = []
+	for prov in P.iter_providers():
+		if prov.CACHE_TTL_KEYS:
+			path = settings_path(project, config, prov, compact_config)
+			if os.path.isdir(os.path.dirname(path)):
+				changes += write_host(P, state, config, project, prov.NAME, compact_config, dry_run=dry_run)
+	return changes
+
+
+def _saved(P, state, config, provider, role):
+	"""The choice saved for ROLE in the general settings, else None."""
+	rule = (P.saved_settings(state, config).get("provider_rules") or {}).get(provider)
+	return rule.get(role + "_cache_ttl") if isinstance(rule, dict) else None
+
+
+def check(P, state, config, project, provider, choices, compact_config):
 	"""Raise ValueError unless every value of CHOICES = {role: "5m" | "1h" | None} can be set for the provider id PROVIDER and, with
 	CHOICES, its settings file can be read and, where the choices change it, written (OSError else). Nothing is written."""
 	prov = P.get_provider(provider)
@@ -109,8 +140,8 @@ def check(P, config, project, provider, choices, compact_config):
 		path = settings_path(project, config, prov, compact_config)
 		for role, value in choices.items():
 			key = prov.CACHE_TTL_KEYS[role]
-			if value is None and role == "agent":	# no choice: the config file's value is written then (chosen)
-				value = (config or {}).get(key)
+			if value is None:	# the config file's value, else the longest for a choice taken back, is written then
+				value = (role == "agent" and (config or {}).get(key)) or (LONGEST if _saved(P, state, config, provider, role) else None)
 			try:
 				changes = prov.apply_setting(path, key, value, None, dry_run=True)
 			except ValueError as ex:
@@ -121,7 +152,8 @@ def check(P, config, project, provider, choices, compact_config):
 
 def apply(P, state, config, project, provider, choices, compact_config):
 	"""Save the CHOICES = {role: "5m" | "1h" | None (no choice)} of PROVIDER and write them into its settings file; return the changes."""
-	check(P, config, project, provider, choices, compact_config)
+	check(P, state, config, project, provider, choices, compact_config)
+	taken = [role for role, value in choices.items() if value is None and _saved(P, state, config, provider, role)]
 
 	def change(doc):
 		"""Set the lifetime keys of the provider's rule in the saved settings DOC."""
@@ -138,7 +170,14 @@ def apply(P, state, config, project, provider, choices, compact_config):
 
 	os.makedirs(state, exist_ok=True)
 	P.update_saved_settings(state, change)
-	return write_host(P, state, config, project, provider, compact_config, roles=choices)
+	changes = write_host(P, state, config, project, provider, compact_config, roles=choices)
+	prov = P.get_provider(provider)
+	for role in taken:	# the default replaces a choice taken back
+		if not chosen(P, state, config, provider, role):
+			path = settings_path(project, config, prov, compact_config)
+			key = prov.CACHE_TTL_KEYS[role]
+			changes += [(key, old, new) for _, old, new in prov.apply_setting(path, key, LONGEST, P.write_atomic)]
+	return changes
 
 
 def view(P, state, config, project, provider, role, doc, compact_config):

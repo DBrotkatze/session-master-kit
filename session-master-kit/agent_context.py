@@ -8,15 +8,15 @@ M = globals().get("M")
 
 
 def manual_limit(value):
-	"""Parse --context-limit before the brief writes any state: a positive token count (int), `research` or `max` (str), or None."""
+	"""Parse --context-limit before the brief writes any state: a positive token count (int), `research`, `max` or `max-window` (str), or None."""
 	if value is None:
 		return None
 	text = str(value).strip().lower()
-	if text in ("research", "max"):
+	if text in ("research", "max", "max-window"):
 		return text
 	value = M.P.safe_int(text, 0) if re.fullmatch(r"[0-9]+", text) else 0
 	if value <= 0:
-		raise KitError("--context-limit needs a positive token count, `research` or `max` (e.g. --context-limit 150000)")
+		raise KitError("--context-limit needs a positive token count, `research`, `max` or `max-window` (e.g. --context-limit 150000)")
 	return value
 
 
@@ -28,9 +28,49 @@ def _parse(manual, provider, model):
 		raise KitError(str(ex))
 
 
-def require(provider, model, manual):
+def is_review(kind):
+	"""True when the job kinds KIND (`review`, `code,review`) include a review."""
+	return "review" in str(kind or "").lower().split(",")
+
+
+def review_limit(provider, model, manual, previous=None, why=None):
+	"""Return the limit of a review agent: the `review` setting of the provider (default: the largest window of MODEL) unless somebody
+	asked for another, a smaller one with a reason.
+
+	MANUAL: the --context-limit value or its (tokens, reason); PREVIOUS: the limit of the brief or an earlier run, kept when somebody
+	asked for it; WHY: --context-reason, needed with a smaller MANUAL. Empty when the model's window is unknown and nothing is named."""
+	if manual is not None and not isinstance(manual, tuple):
+		manual = _parse(manual, provider, model)
+	if manual is not None and manual[1] == "model maximum":	# `max` asks for no smaller window
+		manual = None
+	if manual is None and previous and previous["reason"].startswith("manual override"):
+		manual = (previous["tokens"], previous["reason"])	# a written limit needs its reason like a named one
+	known = model and M.P.agent_context_ceiling(M.CONFIG, model, provider) < 10 ** 9
+	setting = M.P.role_limit(provider, "review", M.CONFIG, M.P.saved_settings(M.STATE, M.CONFIG), model)
+	at_max = setting["source"].startswith("max")
+	largest = setting["tokens"] if known or not at_max else 0
+	if manual is not None:
+		tokens, reason = manual
+		if tokens >= largest or "smaller review window:" in reason:
+			return {"tokens": tokens, "reason": reason}
+		why = " ".join(str(why or "").split())
+		if not 20 <= len(why) <= 500:
+			raise KitError("a review gets the limit of the Review setting (%s tokens for %s): leave --context-limit out, or give "
+			               "--context-reason TEXT (20 to 500 characters) with the smaller one" % (format(largest, ","), model))
+		return {"tokens": tokens, "reason": "manual override, smaller review window: " + why.replace("(", "[").replace(")", "]")}
+	if previous and previous["reason"].startswith("earlier run"):
+		return previous
+	reason = "largest window (review)" if at_max else "review limit (%s)" % setting["source"]
+	return {"tokens": largest, "reason": reason} if largest else previous or {}
+
+
+def require(provider, model, manual, kind=None, why=None):
 	"""Refuse a job on a top or deep MODEL without a context limit (one line, with an example), and a MANUAL limit outside the allowed
-	range; before any state is written. Follow-ups (`--continue`) inherit their limit and do not call this."""
+	range; before any state is written. Follow-ups (`--continue`) inherit their limit and do not call this.
+	A review (KIND) needs no limit: it gets the largest one, and a smaller MANUAL one needs the reason WHY."""
+	if is_review(kind):
+		review_limit(provider, model, manual, why=why)
+		return
 	if manual is not None:
 		_parse(manual, provider, model)
 		return
@@ -92,12 +132,15 @@ def _estimate(tasks, kind):
 	return ceil(median(s[0] for s in samples) * scale * 1.25 / 10000) * 10000, reason
 
 
-def choose(provider, model, tasks, kind, manual=None, previous=None):
+def choose(provider, model, tasks, kind, manual=None, previous=None, why=None):
 	"""Return the assigned limit and reason, or an empty mapping to keep the existing default."""
+	if is_review(kind):
+		return review_limit(provider, model, manual, previous, why)
 	cfg = M.CONFIG.get("context_cap")
 	if manual is not None:
 		tokens, reason = _parse(manual, provider, model)
 	elif previous:
+		previous = M.P.narrow_derived_limit(provider, model, M.CONFIG, previous)
 		tokens, reason = previous["tokens"], previous["reason"]
 	elif isinstance(cfg, dict) and cfg.get("estimate_per_agent") is True:
 		tokens, reason = _estimate(tasks, kind)
@@ -108,7 +151,8 @@ def choose(provider, model, tasks, kind, manual=None, previous=None):
 		return {"tokens": tokens, "reason": reason}
 	else:
 		return {}
-	cap = min(tokens, M.P.agent_context_ceiling(M.CONFIG, model))
+	asked = tokens if reason.startswith(("manual override", "earlier run", "largest window")) else 0
+	cap = min(tokens, M.P.agent_context_ceiling(M.CONFIG, model, provider, asked))
 	if cap < tokens:
 		reason += f", bounded from {tokens:,} tokens"
 	return {"tokens": cap, "reason": reason}

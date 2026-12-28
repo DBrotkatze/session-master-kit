@@ -60,7 +60,9 @@ real_state, ended = m.owner_state, []
 def one_round(lock):
 	return "dead" if ended else real_state(lock)
 m.owner_state = one_round
-m.session_pid = lambda *args: None  # detached task loop has no master session ancestor
+for name in ("SESSION_MASTER_PID", "CLAUDE_SESSION_PID"):
+	os.environ.pop(name, None)
+m.session_pid = lambda *args: m.P.env_session_pid()  # detached task loop has no master session ancestor
 m.proc_start_time = lambda pid: (m.read_lock() or {}).get("lstart")
 if %(legacy)r:
 	rules = m._submod("recurring_nudges")
@@ -81,7 +83,7 @@ clock.sleep = lambda _: ended.append(True)
 clock.time = lambda: %(now)r
 with patch.dict(sys.modules, {"__main__": m}), patch.object(tp, "time", clock):
 	rc = cmd(["run"])
-print("RC", rc, [a[0] for a, _ in api.log.call_args_list if "recurring" in str(a[0])])
+print("RC", rc, [a[0] for a, _ in api.log.call_args_list if "recurring" in str(a[0]) or "daily check" in str(a[0])])
 '''
 
 
@@ -112,6 +114,12 @@ json.dump({"task_loop": {"recurring": [{"preset": "kit-enhancements"}], "task_re
 ok(run("claim", "boss")[0] == 0, "claim")
 lock = json.load(open(os.path.join(ST, "master.lock"))) if os.path.exists(os.path.join(ST, "master.lock")) else {}
 
+# the daily check has something to ask in every round
+with open(os.path.join(ST, "agent-runs.jsonl"), "w", encoding="utf-8") as f:
+	for i in range(3):
+		f.write(json.dumps({"job": "lost%d" % i, "status": "FAILED", "exit": 1, "provider": "claude", "tokens": 90_000_000, "ended": NOW - 9000 + i}) + "\n")
+DAILY = os.path.join(ST, "daily-check.json")
+
 # paused: a session pause of exactly this master session
 rc, out = run(snippet="import sys; sys.path.insert(0, %r); import master as m, json; l = m.read_lock(); print(json.dumps({k: l.get(k) for k in ('pid', 'lstart', 'fence_token')}))" % KIT)
 pause = json.loads(out.splitlines()[-1])
@@ -119,18 +127,22 @@ json.dump(pause, open(os.path.join(PLUG, "task-loop-pause.json"), "w"))
 out = loop_pass()
 ok("RC 0" in out, "paused: the loop round ran", out)
 ok("recurring" not in tasks() and not os.path.exists(STATE_FILE), "paused: no task, no state file", tasks())
+ok(not os.path.exists(DAILY), "paused: no daily check")
 
 # disabled in the provider settings
 os.remove(os.path.join(PLUG, "task-loop-pause.json"))
 json.dump({"provider_rules": {"claude": {"task_loop_enabled": False}}}, open(os.path.join(ST, "general-settings.json"), "w"))
 out = loop_pass()
 ok("RC 0" in out and "recurring:kit-enhancements" not in tasks() and not os.path.exists(STATE_FILE), "disabled: no task, no state file", out + tasks())
+ok(not os.path.exists(DAILY), "disabled: no daily check")
 
 # running: exactly one task with project label and the nudge text
 os.remove(os.path.join(ST, "general-settings.json"))
 out = loop_pass()
 txt = tasks()
 ok("RC 0" in out and "added T1" in out, "running: the loop adds a task", out)
+ok("task loop: daily check: Q1: Agent runs of claude ended without a result" in out and "Suggestion: Agent runs of claude" in run("q-list", "--full")[1],
+   "running: the detached loop asks the suggestion of the daily check as the master, and logs it", out)
 ok(txt.count("recurring:kit-enhancements") == 1 and "Session Master Kit" in txt and "Session Master Kit enhancements (" in txt, "one task with the project label", txt)
 ok("ranked, small, testable" in txt and "NOT part of this task" in txt and "[priority: low]" in txt, "task text carries the nudge", txt)
 ok(json.load(open(STATE_FILE))["entries"]["kit-enhancements"]["last"] == NOW, "last run recorded with the fixed clock")

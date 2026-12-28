@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Working copies: files that keep both additions (config copies.keep_both), changes inside one line, the conflict report, file modes,
 `copy-refresh` (result equal to a direct merge, conflicts, markers, files that change meanwhile, an interrupted refresh) and
-`copies --overlap`. Any OS, Python 3.8+, temp folders only, no git.
+`copies --overlap`. Any OS, Python 3.12+, temp folders only, no git.
 Usage: python3 -I test-kit-copies-refresh.py [KIT_ROOT]"""
 import atexit
 import contextlib
@@ -29,6 +29,8 @@ PROJ, STATE = os.path.join(T, "proj"), os.path.join(T, "state")
 os.makedirs(os.path.join(PROJ, ".claude"))
 tkit.copy_kit(os.path.join(PROJ, "session-master-kit"), tkit.kit_dir(root=ROOT), skip=("__pycache__", ".DS_Store", ".state", ))
 KIT = os.path.join(PROJ, "session-master-kit")
+with open(os.path.join(KIT, "session-master-config.json"), "w", encoding="utf-8") as _f:	# copies in the state folder
+	_f.write('{"copies": {"dir": "%s"}}' % os.path.join(STATE, "copies", "{job}", "repo").replace("\\", "/"))
 ENV = dict(os.environ, CLAUDE_PROJECT_DIR=PROJ, CLAUDE_MASTER_DIR=STATE, SESSION_MASTER_DIR=STATE, CLAUDE_SESSION_PID=str(os.getpid()),
            MASTER_NO_CAFFEINE="1", MASTER_NO_STATS="1", MASTER_NO_PLUGINS="1", PYTHONIOENCODING="utf-8")
 LINES = "".join("line %d\n" % i for i in range(1, 21))
@@ -37,13 +39,14 @@ LOG = "# Changes\n\n## Unreleased\n\n### Added\n\n- old one\n\n### Fixed\n\n- ol
 
 def load_copies():
 	"""Return copies.py as a module with the few functions of the kit it needs (state folder STATE, config CFG)."""
+	tkit.load("master", folder=KIT)	# as in a running kit: the copy command asks the work zone, which loads the providers
 	mod = types.ModuleType("copies_under_test")
 	mod.__file__ = tkit.kit_path("copies", folder=KIT)
 	with open(mod.__file__, encoding="utf-8") as f:
 		exec(compile(f.read(), mod.__file__, "exec"), mod.__dict__)
 	sf = mod.PC.state_files()
 	mod.M = tkit.project_master(PROJ, STATE, folder=KIT, TOOLING={},
-		read_procs=lambda: [], collect_status=lambda *args, **kwargs: False,
+		read_procs=lambda: [], job_folder=lambda job, key="home": os.path.join(PROJ, ".smk", "agents", job), collect_status=lambda *args, **kwargs: False,
 		entry_key=lambda e: "home", status_rel=lambda key="home": "docs/agent-status", default_status=lambda job, key="home", copy=False: "docs/agent-status/%s.md" % job,
 		GUARD=os.path.join(STATE, "guard"), lock_ex=mod.PC.lock_ex, session_pid=os.getpid,
 		master_blocks=lambda pid: "", _read_state_json=lambda p, kind: json.loads(read(p).decode("utf-8")) if os.path.exists(p) else kind(),
@@ -483,7 +486,7 @@ class Refresh(unittest.TestCase):
 		for d in (STATE, os.path.join(T, "r")):
 			shutil.rmtree(d, ignore_errors=True)
 		os.makedirs(STATE)
-		CM.M.CONFIG = {}
+		CM.M.CONFIG = {"copies": {"dir": os.path.join(STATE, "copies", "{job}", "repo")}}
 		self.R = os.path.join(T, "r", "target")
 		for name, data in (("a.txt", LINES), ("win.txt", LINES.replace("\n", "\r\n")), ("bare.txt", LINES[:-1]), ("bin.dat", bytes(range(256))),
 		                   ("sub/s.txt", "s\n"), ("sub/t.txt", "t\n"), ("CHANGELOG.md", LOG)):

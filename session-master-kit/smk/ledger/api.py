@@ -8,6 +8,8 @@ from smk.ledger.history import q_picture_entries
 from smk.ledger.host import progress_plugin
 from smk.ledger import progress
 from smk.ledger.item_facts import task_facts
+from smk.ledger.merge import direct as merged_questions, merge as q_merge, split as q_split, component as merge_component, members as merged_members, refusal as merge_refusal
+from smk.ledger.similar import shown as similar_questions, refresh as refresh_similar, drain as drain_similar
 from smk.ledger.places import ledger_mode, ledger_path, q_path, t_path
 from smk.ledger.question_cmds import q_answer, q_close_idle, q_picture_split, q_review
 from smk.ledger.replay import continuous_questions, is_held, is_postrelease, is_prerelease, q_attached_pictures, q_num, wait_reason

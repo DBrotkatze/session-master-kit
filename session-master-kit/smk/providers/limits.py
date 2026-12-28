@@ -32,15 +32,16 @@ def resolve_provider_limits(cfg, path=None, defaults=None, provider=None):
 	return out
 
 
-ROLES = ("master", "agent", "research")	# the master session, a sub-agent, a sub-agent on deep research
+ROLES = ("master", "agent", "research", "review")	# the master session, a sub-agent, one on deep research, a review agent
+EXPLICIT_REASONS = ("manual override", "earlier run", "largest window", "review limit")	# context limits that may widen a window
 ROLE_DEFAULT = 150000	# hard limit of every role where nothing is set; the same for every provider and model, old and future
 HOST_MARGIN = 34000	# host compaction window = hard limit + HOST_MARGIN, so the kit's one reminder comes before the host compacts
 MIN_CONTEXT_LIMIT = 20000	# smallest per-task limit a provider without its own minimum accepts
 AGENT_CAP = ROLE_DEFAULT	# older name of the sub-agent default
 AGENT_CAP_ROOM = HOST_MARGIN	# older name of the room a limit keeps below a known model window
 BRIEF_CONTEXT_LINE = re.compile(r"(?m)^[ \t]*CONTEXT: ([\d,]+) tokens \(([^\r\n]*)\)\.[ \t]*\r?$")
-_ROLE_KEYS = {"master": "master_context", "agent": "agent_context", "research": "research_context"}
-_ROLE_ENV = {"master": "MAIN_CONTEXT_HARD", "agent": "CONTEXT_CAP_TOKENS", "research": "CONTEXT_CAP_TOKENS"}
+_ROLE_KEYS = {"master": "master_context", "agent": "agent_context", "research": "research_context", "review": "review_context"}
+_ROLE_ENV = {"master": "MAIN_CONTEXT_HARD", "agent": "CONTEXT_CAP_TOKENS", "research": "CONTEXT_CAP_TOKENS", "review": "CONTEXT_CAP_TOKENS"}
 _LEFTOVER = (	# (where, key, why it is gone): read nowhere any more; named once by leftover_limit_keys()
 	("main_context", "soft", "soft limits were removed: one reminder at the hard limit"),
 	("main_context", "by_model", "per-model limits were removed: one limit per provider and role"),
@@ -54,15 +55,48 @@ _LEFTOVER = (	# (where, key, why it is gone): read nowhere any more; named once 
 )
 
 
-def _model_window(model, config=None):
-	"""Return the context window of MODEL (config context_tuning.model_windows, then the provider tables), or None when unknown."""
+def _model_window(model, config=None, provider=None):
+	"""Return the context window of MODEL (config context_tuning.model_windows, then what the host of PROVIDER lists for the model, then
+	the provider tables), or None when unknown."""
 	tuning = _context_tuning_module() if model else None
 	if tuning is None:
 		return None
 	try:
+		section = (config or {}).get("context_tuning")
+		configured = section.get("model_windows") if isinstance(section, dict) else None
+		if not (isinstance(configured, dict) and any(str(key).lower() in str(model).lower() for key in configured)):
+			listed = _window_limits(provider, model)[0]
+			if listed:
+				return listed
 		return tuning.model_window(model, tuning.tune_config(config or {})["model_windows"])
 	except Exception:
 		return None
+
+
+def _window_limits(provider, model):
+	"""Return (default window, possible window) as the host of PROVIDER lists them for MODEL, else (None, None)."""
+	owner = _owner(provider)
+	return owner.model_window_limits(model) if owner is not None and model else (None, None)
+
+
+def _wide(provider, model, config=None):
+	"""Return (default window, possible window, highest limit) when a job of MODEL can start with a window above its default, else None.
+
+	The highest limit keeps HOST_MARGIN below the latest point at which the host compacts in the possible window."""
+	possible = _window_limits(provider, model)[1]
+	window = _model_window(model, config, provider) if possible else None
+	if not window or possible <= window:
+		return None
+	return window, possible, _owner(provider).compaction_ceiling(possible) - HOST_MARGIN
+
+
+def narrow_derived_limit(provider, model, config, limit):
+	"""Return LIMIT, inside the default window when nobody asked for more: a research or estimated limit of another model never widens
+	the window."""
+	wide = _wide(provider, model, config) if limit else None
+	if wide and limit["tokens"] > wide[0] and not limit["reason"].startswith(EXPLICIT_REASONS):
+		return dict(limit, tokens=wide[0] - HOST_MARGIN)
+	return limit
 
 
 def _rule(settings, provider):
@@ -91,6 +125,31 @@ def _capped(value, source, window):
 	"""Return the role_limit() result of the wanted VALUE; `wanted` is in it only when the model window lowered the value."""
 	tokens = _cap(value, window)
 	return dict({"tokens": tokens, "source": source, "window": window}, **({"wanted": value} if tokens < value else {}))
+
+
+def _review_limit(provider, config, rule, model, window):
+	"""role_limit() of a review: provider_rules.<provider>.review_context, else context_cap.review of the config file, else "max" =
+	the largest window MODEL can have, also above the host's default one."""
+	wide = _wide(provider, model, config)
+	cfg = config.get("context_cap") if isinstance(config, dict) else None
+	configured = resolve_provider_limits(cfg, provider=provider).get("review") if isinstance(cfg, dict) else None
+	for value, source in ((rule.get("review_context"), "set"), (configured, "config")):
+		if value == "max":
+			break
+		if type(value) is int and value > 0:
+			return _capped(value, source, wide[2] + HOST_MARGIN if wide else window)
+	if wide:
+		return {"tokens": wide[2], "source": "max", "window": window}
+	if window and window > 2 * HOST_MARGIN:
+		return {"tokens": window - HOST_MARGIN, "source": "max", "window": window}
+	got = role_limit(provider, "agent", config, {"provider_rules": {provider: rule}}, model)
+	return dict(got, source="max (window unknown: sub-agent limit)")
+
+
+def review_window(provider, model, config=None):
+	"""The largest window MODEL of PROVIDER can have, 0 when unknown."""
+	wide = _wide(provider, model, config)
+	return (wide[1] if wide else _model_window(model, config, provider)) or 0
 
 
 def context_bounds(provider, config=None):
@@ -127,7 +186,7 @@ def ignored_limits(config, settings):
 
 
 def role_limit(provider, role, config, settings, model=None, override=None):
-	"""Return {"tokens", "source", "window"}: the one hard context limit of ROLE (master | agent | research) of PROVIDER for MODEL.
+	"""Return {"tokens", "source", "window"}: the one hard context limit of ROLE (master | agent | research | review) of PROVIDER for MODEL.
 
 	Highest priority first: the environment (MAIN_CONTEXT_HARD for the master, CONTEXT_CAP_TOKENS for sub-agents), the per-task
 	OVERRIDE (a token count, or "research" = the research limit; sub-agent roles only), provider_rules.<provider>.research_context
@@ -137,7 +196,7 @@ def role_limit(provider, role, config, settings, model=None, override=None):
 	override (research), set, config, max, default.
 	"""
 	role = role if role in ROLES else "agent"
-	window = _model_window(model, config)
+	window = _model_window(model, config, provider)
 	env = safe_int(os.environ.get(_ROLE_ENV[role]), 0)
 	if env > 0:
 		return {"tokens": env, "source": "env", "window": window}
@@ -145,8 +204,11 @@ def role_limit(provider, role, config, settings, model=None, override=None):
 		got = role_limit(provider, "research", config, settings, model)
 		return dict(got, source="override (research)")
 	if role != "master" and type(override) is int and override > 0:
-		return _capped(override, "override", window)
+		wide = _wide(provider, model, config) if window and override > window else None
+		return _capped(override, "override", wide[2] + HOST_MARGIN if wide else window)
 	rule = _rule(settings, provider)
+	if role == "review":
+		return _review_limit(provider, config, rule, model, window)
 	if role == "research":
 		value = rule.get("research_context", "max")
 		if type(value) is int and value > 0:
@@ -170,7 +232,7 @@ def host_window(provider, limit, model=None, config=None):
 	owner = _owner(provider)
 	if owner is None or not getattr(owner, "COMPACT_SETTING", ""):
 		return None
-	window = _model_window(model, config)
+	window = _model_window(model, config, provider)
 	value = int(limit) + HOST_MARGIN
 	return min(value, window) if window else value
 
@@ -188,14 +250,21 @@ def min_context_limit(provider):
 
 
 def parse_context_limit(value, provider, model=None, config=None, settings=None):
-	"""Return (tokens, reason) for a per-task --context-limit VALUE: a token count, `research` or `max`.
+	"""Return (tokens, reason) for a per-task --context-limit VALUE: a token count, `research`, `max` or `max-window`.
 
-	Raises ValueError with the allowed range when VALUE is no positive count, is below the provider minimum or above the model window.
+	`max` is the default window of the model; `max-window`, or a count above the default window, asks for more where the host allows
+	it. Raises ValueError with the allowed range when VALUE is no positive count, is below the provider minimum or above the window.
 	"""
 	text = str(value or "").strip().lower().replace(",", "").replace("_", "")
-	window = _model_window(model, config)
+	window = _model_window(model, config, provider)
+	wide = _wide(provider, model, config)
+	high = wide[1] if wide else window
 	low = min_context_limit(provider)
-	allowed = "allowed: %s to %s tokens, `research` or `max`" % (format(low, ","), format(window, ",") if window else "the model window")
+	allowed = "allowed: %s to %s tokens, `research`, `max` or `max-window`" % (format(low, ","), format(high, ",") if high else "the model window")
+	if text == "max-window":
+		if wide:
+			return wide[2], "manual override"
+		text = "max"
 	if text in ("research", "max"):
 		got = role_limit(provider, "research", config or {}, settings or {}, model) if text == "research" else None
 		if got is None:
@@ -203,8 +272,10 @@ def parse_context_limit(value, provider, model=None, config=None, settings=None)
 			return tokens, "model maximum"
 		return got["tokens"], "research limit"
 	tokens = safe_int(text, 0) if re.fullmatch(r"[0-9]+", text) else 0
-	if tokens <= 0 or tokens < low or (window and tokens > window):
+	if tokens <= 0 or tokens < low or (high and tokens > high):
 		raise ValueError("--context-limit %s: %s" % (value, allowed))
+	if wide and tokens > max(window, wide[2]):
+		return wide[2], "manual override, bounded from %s tokens" % format(tokens, ",")
 	return tokens, "manual override"
 
 
@@ -252,16 +323,20 @@ def _owner(provider):
 		return None
 
 
-def agent_context_ceiling(config, model=None):
-	"""Upper bound for estimated and manual per-agent caps: the model window - HOST_MARGIN, else no bound (a large number)."""
-	window = _model_window(model, config)
+def agent_context_ceiling(config, model=None, provider=None, asked=0):
+	"""Upper bound for estimated and manual per-agent caps: the model window - HOST_MARGIN, else no bound (a large number). ASKED, a
+	limit somebody named above the default window, is bounded by the wider window of the model instead."""
+	window = _model_window(model, config, provider)
+	wide = _wide(provider, model, config) if window and asked > window else None
+	if wide:
+		return wide[2]
 	return _cap(window, window) if window else 10 ** 9
 
 
 def brief_context_limit(text):
 	"""Recover an assigned limit from the generated CONTEXT line, leaving default limits unset."""
 	match = BRIEF_CONTEXT_LINE.search(text)
-	if match and match[2].startswith(("manual override", "estimate: ", "research limit", "model maximum")):
+	if match and match[2].startswith(("manual override", "estimate: ", "research limit", "model maximum", "largest window")):
 		tokens = safe_int(match[1].replace(",", ""), 0)
 		if tokens > 0:
 			return {"tokens": tokens, "reason": match[2]}
@@ -454,8 +529,9 @@ def estimate_usd(row, pricing_cfg=None):
 		return 0.0
 	day = price_day(row)
 	rates = _rates_on(row.get("model"), pricing_cfg, day)
-	if rates is None:
-		return 0.0
+	listed = {**(row.get("price_unlisted") or {}), **(row.get("price_other") or {})}	# the requests of the other models
+	if rates is None:	# only those with a price count; unpriced() names the rest
+		return sum((_extra_on(t, m, pricing_cfg, day) for m, t in listed.items() if m != row.get("model")), 0.0)
 	r_in, r_cr, r_cc, r_out = rates
 	usd = ((float(row.get("input") or 0) * r_in
 	         + float(row.get("cache_read") or 0) * r_cr
@@ -467,8 +543,7 @@ def estimate_usd(row, pricing_cfg=None):
 		extras = {row.get("model"): extras}
 	for model, extra in extras.items():
 		usd += _extra_on(extra, model, pricing_cfg, day)
-	other = {m: t for m, t in (row.get("price_other") or {}).items() if _rates_on(m, pricing_cfg, day) is not None}	# else the row's rates
-	for model, tokens in {**(row.get("price_unlisted") or {}), **other}.items():	# counted above at the row's model
+	for model, tokens in listed.items():	# counted above at the row's model; a model without a price adds nothing
 		usd += _extra_on(tokens, model, pricing_cfg, day) - _extra_on(tokens, row.get("model"), pricing_cfg, day)
 	return usd
 

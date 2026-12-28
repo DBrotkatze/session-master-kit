@@ -21,19 +21,6 @@ class Node(object):
         return re.sub(r"\s+", " ", "".join(self.chunks)).strip()
 
 
-    def child(self, tag: str) -> Optional["Node"]:
-        """First direct child with this tag, else None."""
-        for k in self.kids:
-            if k.tag == tag:
-                return k
-        return None
-
-    def ctext(self, tag: str) -> str:
-        """Text of the first direct child `tag` ('' when missing)."""
-        k = self.child(tag)
-        return k.text() if k is not None else ""
-
-
 def parse_xml_tree(raw: bytes) -> Node:
     """Root Node of the XML bytes RAW (line numbers kept); bytes that are not valid for the declared encoding are retried as
     Windows-1252. Raises expat.ExpatError when the document is not well-formed."""

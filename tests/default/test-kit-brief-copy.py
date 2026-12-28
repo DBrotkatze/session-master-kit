@@ -120,7 +120,7 @@ class BriefCopy(unittest.TestCase):
 		self.master("brief", "isolated", "--no-register", "--copy")
 		entry = self.records()["isolated"]
 		self.assertEqual(Path(entry["source"]), self.project)
-		self.assertEqual(Path(entry["path"]), self.state / "agents" / "isolated" / "copy")
+		self.assertEqual(Path(entry["path"]), self.project / ".smk" / "agents" / "isolated" / "copy")
 		self.assertTrue((Path(entry["path"]) / "project.txt").is_file())
 
 	def test_prewarm(self):
@@ -241,7 +241,7 @@ class BriefCopy(unittest.TestCase):
 		report.write_bytes(b"STATUS: HANDOFF\n")
 		self.master("merge-copies", job, "--no-test")
 		self.assertFalse(target.exists())
-		report.write_bytes(b"details\r\nSTATUS: DONE\r\n")
+		report.write_bytes(b"Hard rules read: docs/hard-rules.md\r\ndetails\r\nSTATUS: DONE\r\n")
 		self.master("merge-copies", job, "--dry-run")
 		self.assertFalse(target.exists())
 		self.master("agent-done", job)

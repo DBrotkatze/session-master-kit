@@ -381,9 +381,7 @@ def sync(con, path, db):
 	return data
 
 
-def _flush(fd):
-	"""Flush FD to the disk itself (platform_compat.flush_to_disk: F_FULLFSYNC on macOS, else fsync)."""
-	PC.flush_to_disk(fd)
+_flush = PC.flush_to_disk	# to the disk itself: F_FULLFSYNC on macOS, else fsync
 
 
 def _append(path, data, raw):
@@ -452,7 +450,7 @@ def rebuild(path, db, bad=""):
 	database; one that cannot be read stops the rebuild. BAD: the old one is damaged, keep a copy under this name."""
 	path = str(path)
 	os.makedirs(os.path.dirname(db), exist_ok=True)
-	tmp = "%s.new-%d" % (db, os.getpid())
+	tmp = db + ".new"	# one name (the ledger lock is held): what a killed rebuild left goes below
 	for name in filter(os.path.exists, (tmp, tmp + "-journal")):
 		os.remove(name)
 	try:
@@ -485,7 +483,8 @@ def _usable(db, path):
 			if not readonly:
 				if busy.is_damaged(db):
 					return None
-				raise KitError("Ledger database: %s cannot be read now (%s); nothing was changed, run the command again." % (db, ex)) from ex
+				raise KitError("Ledger database: %s cannot be read now (%s); nothing was changed, run the command again. If it stays so, delete "
+				               "that file: the next command rebuilds it from the text ledger (the file claims are lost)." % (db, ex)) from ex
 
 
 def _open_writer(path, db):

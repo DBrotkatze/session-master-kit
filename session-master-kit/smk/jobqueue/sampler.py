@@ -14,6 +14,7 @@ class Sampler:
 	def __init__(self, jobs=None, containers=None, proc="/proc", sys_root="/sys"):
 		self.jobs, self.containers, self.proc, self.sys = jobs, containers, proc, sys_root
 		self.names = {}	# container id -> name
+		self.works = {}	# run which only holds a place -> the container or "pgid:N" which does its work
 
 	def read(self, *parts):
 		try:
@@ -175,7 +176,8 @@ class Sampler:
 
 	def job_use(self):
 		"""{run: {"cpu_seconds_total", "io_bytes_total"}} of the runs without a result: the processes of the run's group and their
-		descendants (also those in a group of their own), and the cgroups of the containers that carry its name."""
+		descendants (also those in a group of their own), and the cgroups of the containers that carry its name. A run whose work is
+		named (works) counts that process group or container as well, and gives no use while it is not there."""
 		if not self.jobs or not os.path.exists(os.path.join(self.proc, "stat")):
 			return {}
 		groups, found = {}, {}
@@ -189,6 +191,10 @@ class Sampler:
 				found[run] = {"cpu_seconds_total": 0.0, "io_read_bytes_total": 0, "io_write_bytes_total": 0}
 		if not found:
 			return {}
+		missing = {run for run in self.works if run in found}
+		for run, name in self.works.items():
+			if run in found and name.startswith("pgid:") and name[5:].isdigit():
+				groups[int(name[5:])] = run
 		tick = os.sysconf("SC_CLK_TCK") if hasattr(os, "sysconf") else 100
 		stats = {}
 		for pid in self.listdir(self.proc):
@@ -196,6 +202,9 @@ class Sampler:
 				words = self.read(self.proc, pid, "stat").rpartition(")")[2].split()	# state ppid pgrp ... utime(11) stime cutime cstime
 				if len(words) > 14:
 					stats[pid] = words
+		for run in list(missing):
+			if any("pgid:" + words[2] == self.works[run] for words in stats.values()):
+				missing.discard(run)
 		for pid, words in stats.items():
 			above, seen = words, set()
 			run = groups.get(int(words[2]))
@@ -209,8 +218,8 @@ class Sampler:
 					if line.startswith(("read_bytes:", "write_bytes:")):
 						found[run]["io_%s_bytes_total" % line.split("_")[0]] += int(line.split()[1])
 		if self.containers:
-			self.container_use(found)
-		return found
+			missing -= self.container_use(found)
+		return {run: use for run, use in found.items() if run not in missing}
 
 	def scopes(self):
 		"""{container id: cgroup folder} of the containers that run."""
@@ -236,11 +245,17 @@ class Sampler:
 		if any(i not in self.names for i in scopes):	# the program is asked only when a new container appears
 			lines = self.output([self.containers, "ps", "--no-trunc", "--format", "{{.ID}} {{.Names}}"]).splitlines()
 			self.names = dict(line.split(None, 1) for line in lines if len(line.split()) > 1)
+		owners = {name: r for r, name in self.works.items() if r in found}
+		owners.update({r: r for r in found})
+		seen = set()
 		for number, folder in scopes.items():
 			name = self.names.get(number, "")
-			run = next((r for r in found if name == r or name.startswith((r + "-", r + "_"))), None)
-			if not run:
+			own = max((own for own in owners if name == own or name.startswith((own + "-", own + "_"))), key=len, default=None)
+			if own is None:
 				continue
+			run = owners[own]
+			if self.works.get(run) == own:
+				seen.add(run)
 			cpu = re.search(r"^usage_usec (\d+)", self.read(folder, "cpu.stat"), re.M)
 			if cpu:
 				found[run]["cpu_seconds_total"] += int(cpu.group(1)) / 1e6
@@ -248,3 +263,4 @@ class Sampler:
 			# operations are counted by the cgroup only: none for a job without a container
 			for field, name in (("rbytes", "io_read_bytes_total"), ("wbytes", "io_write_bytes_total"), ("rios", "io_reads_total"), ("wios", "io_writes_total")):
 				found[run][name] = found[run].get(name, 0) + sum(int(v) for v in re.findall(field + r"=(\d+)", io))
+		return seen

@@ -1,5 +1,7 @@
 """Hook protocol: payload detection and normalisation, the answers a hook gives, nudges, and the tool-name aliases."""
 import json
+import re
+import shlex
 
 from smk.providers.registry import DEFAULT_PROVIDER, _COMMAND_TOOLS, _FILE_TOOLS, _TOOL_ALIASES, provider, providers
 
@@ -67,6 +69,7 @@ def normalize_hook_payload(data):
 	"""Return (protocol, normalized_dict) with Claude-compatible keys (including session_id) and original provider fields;
 	a `tool_input` that is not a JSON object (null, string, list) becomes {} so every hook can call .get() on it."""
 	proto, norm = _normalize_hook_payload(data)
+	_one_reading(norm)
 	if "tool_input" in norm and not isinstance(norm["tool_input"], dict):
 		norm["tool_input"] = {}
 	return proto, norm
@@ -86,24 +89,6 @@ def audit_ids(data):
 	if not call and isinstance(data.get("toolCall"), dict):
 		call = data["toolCall"].get("id")
 	return session, data.get("agent_id") or data.get("agentId") or "", call
-
-
-def permission_reason(data):
-	"""Return the reason or reason type supplied with a permission event for local classification."""
-	reason = (data.get("permission_decision_reason") or data.get("permissionDecisionReason")
-	          or data.get("decision_reason") or data.get("reason"))
-	return reason.get("type") if isinstance(reason, dict) else reason
-
-
-def tool_failed(data):
-	"""Recognize explicit failure events and structured failure indicators."""
-	result = data.get("tool_response") or data.get("toolResult") or data.get("toolResponse") or data.get("tool_result")
-	if not isinstance(result, dict):
-		result = {}
-	code = result.get("exit_code", result.get("exitCode", data.get("exit_code")))
-	return (data.get("hook_event_name") == "PostToolUseFailure" or result.get("is_error") is True
-	        or result.get("isError") is True or result.get("resultType") == "failure"
-	        or result.get("success") is False or (type(code) is int and code != 0))
 
 
 def _normalize_hook_payload(data):
@@ -144,6 +129,50 @@ def _normalize_hook_payload(data):
 			norm["tool_input"] = inp
 		owner.normalize_extra(data, norm)
 	return proto, norm
+
+
+# key that the checks read -> the names that hosts give it, for the calls of a shell and for those of an edit tool
+_SHELL_KEYS = {"command": ("cmd", "CommandLine", "command_line")}
+_FILE_KEYS = {"file_path": ("path", "filePath", "Path", "file"), "content": ("file_text", "Content"), "old_string": ("old_str", "oldString"),
+              "new_string": ("new_str", "newString"), "replace_all": ("replaceAll",)}
+_FOLDER_KEYS = ("workdir", "cwd", "dir_path", "Cwd")
+_FILE_CALLS = ("Edit", "Write", "MultiEdit", "Read")
+
+
+def _command_text(command):
+	"""The shell text of COMMAND, which some hosts give as a list of words: the text itself for `sh -c TEXT`."""
+	if not isinstance(command, (list, tuple)):
+		return command
+	words = [str(word) for word in command]
+	if len(words) == 3 and re.fullmatch(r"(?:.*/)?(?:ba|z|da|k)?sh", words[0]) and re.fullmatch(r"-l?c", words[1]):
+		return words[2]
+	return shlex.join(words)
+
+
+def _one_reading(norm):
+	"""Give the call in the payload NORM the tool name and the argument names that every check reads, whatever its host calls them and
+	whichever wire format was detected. Values under the common names stay; fields of the host stay beside them."""
+	raw = norm.get("tool_name")
+	if not isinstance(raw, str) or not raw:
+		return
+	tool = canonical_tool_name(raw)
+	if tool not in ("Bash", *_FILE_CALLS):
+		return
+	if tool != raw:
+		norm["tool_name"] = tool
+		norm.setdefault("raw_tool_name", raw)
+	inp = norm.get("tool_input")
+	inp = dict(inp) if isinstance(inp, dict) else {}
+	for key, names in (_SHELL_KEYS if tool == "Bash" else _FILE_KEYS).items():
+		found = next((inp[name] for name in names if inp.get(name) not in (None, "")), None)
+		if found is not None and inp.get(key) in (None, ""):
+			inp[key] = found
+	if tool == "Bash":
+		inp["command"] = _command_text(inp.get("command") or "")
+	folder = next((inp[name] for name in _FOLDER_KEYS if inp.get(name)), None)
+	if folder:
+		inp.setdefault("cwd", folder)
+	norm["tool_input"] = inp
 
 
 def _emitter(protocol):

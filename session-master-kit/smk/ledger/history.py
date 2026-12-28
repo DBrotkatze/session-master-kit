@@ -19,6 +19,7 @@ from smk.ledger import views
 from smk.ledger import archive
 from smk.ledger import append
 from smk.ledger import chat
+from smk.ledger import merge
 open = PC.text_open  # text files are UTF-8 on every OS
 
 
@@ -116,6 +117,10 @@ def item_show(kind, n, full=False):
 	def say(line):
 		printed.append(len(line) + 1)
 		print(line)
+	if kind == "q" and places.ledger_mode():
+		links = merge.stored()
+		if int(n) in links:
+			say(merge.gone(int(n), merge.root(links, int(n))))
 	say(block.rstrip("\n"))
 	wait = dependencies.get(int(n))
 	if wait:

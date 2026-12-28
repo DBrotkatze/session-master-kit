@@ -405,7 +405,7 @@ def run(number, again=False):
 			break
 	if not results:
 		print("no test command: set copies.test or give --test with `batch add`")
-	_change(number, lambda r: r.update(changes=record["changes"], faults=found["faults"], tests=results, round=0, reviewed=False, counts={}))
+	_change(number, lambda r: r.update(changes=record["changes"], faults=found["faults"], tests=results, round=0, reviewed=False, counts={}, split=None, ordered=None))
 	_settle(number)
 	print("batch %s joined in %s: %d fault(s)" % (number, joint, len(_open(batch.read()["batches"][number]))))
 
@@ -594,6 +594,10 @@ def passed(number, full=None):
 		if missing or not record.get("reviewed") and "counts" not in record:
 			raise KitError("batch passed: no review recorded%s (`batch review %s`, then `batch review %s --done JOB=PLANTED/CAUGHT ...`)"
 			               % (" for " + ", ".join(missing) if missing else "", number, number))
+		weak = batch_review.blockers(number, record)
+		if weak:
+			raise KitError('batch passed: the review allows no pass: %s (review again and `batch review %s --done JOB=PLANTED/CAUGHT ...`; '
+			               'a miss that cannot matter: `--accept "JOB=the missed fault | why it is accepted"`)' % ("; ".join(weak), number))
 	if full:
 		ok, tail = _test(source, _folder(job), full, job)
 		if not ok:
@@ -642,6 +646,9 @@ def cli(verb, args):
 	if not args or not args[0].isdigit():
 		raise KitError(batch.USAGE)
 	number, rest = args[0], args[1:]
+	if verb == "review" and rest == ["--split"]:
+		with _busy_known(number):	# `run --again` must not replace the joint copy meanwhile
+			return batch_review.split(number, _batch(number, ("joined", "repair")))
 	if verb == "review" and not rest:
 		return batch_review.review(number, _batch(number, ("joined", "repair")))
 	if verb == "review" and rest[0] == "--done":

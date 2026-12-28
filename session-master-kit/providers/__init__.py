@@ -104,11 +104,11 @@ from smk.providers.transcripts import (  # noqa: F401
 	provider_of_format, provider_of_transcript, record_items, _records_newest_first, transcript_agent_id, transcript_read_paths,
 )
 from smk.providers.limits import (  # noqa: F401
-	AGENT_CAP, AGENT_CAP_ROOM, agent_context_ceiling, agent_host_args, agent_context_rows, agent_limits, brief_context_limit, BRIEF_CONTEXT_LINE,
+	AGENT_CAP, AGENT_CAP_ROOM, agent_context_ceiling, narrow_derived_limit, agent_host_args, agent_context_rows, agent_limits, brief_context_limit, BRIEF_CONTEXT_LINE,
 	context_limit_missing, context_limits, _CONTEXT_TUNING_MODULE, _context_tuning_module, estimate_usd, HOST_MARGIN, host_window,
 	context_bounds, ignored_limits, leftover_limit_keys, min_context_limit, MIN_CONTEXT_LIMIT, model_rates, parse_context_limit, record_guard_event,
 	write_1h_extra, write_1h_known, unlisted, price_extra_usd, add_price_extra, mark_unpriced, unpriced, usd_text,
-	requires_context_limit, resolve_provider_limits, ROLE_DEFAULT, role_limit, ROLES,
+	requires_context_limit, resolve_provider_limits, ROLE_DEFAULT, review_window, role_limit, ROLES,
 )
 from smk.providers.facade import attach as _attach  # noqa: E402
 from smk.providers.registry import KIT_DIR as _HERE  # noqa: E402,F401

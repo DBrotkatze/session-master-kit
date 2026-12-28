@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compiled-code cache of kit_loader.py (any OS, Python 3.8+, stdlib only), temporary projects only: cache folder outside the project
+"""Compiled-code cache of kit_loader.py (any OS, Python 3.12+, stdlib only), temporary projects only: cache folder outside the project
 and no __pycache__, second start from the cache, a changed source of the same size and time takes effect at once (module, part
 of master.py, plugin), damaged cache files, a folder that cannot be written and a failing write compile silently, plugins/ untouched,
 installer empties the cache, dry runs leave everything else unchanged, copies and the state folder search ignore the cache, the same
@@ -36,6 +36,7 @@ ok = tkit.ok
 def run(script, *args, project=PR, flags=("-I",)):
 	"""Run a kit script in PROJECT -> (exit code, stdout, stderr)."""
 	env = {k: v for k, v in os.environ.items() if not k.startswith(("MASTER_", "SESSION_MASTER", "CLAUDE"))}
+	env["SESSION_MASTER_WORK_ZONE"] = "off"	# the fixture writes in temp folders
 	env.update(CLAUDE_PROJECT_DIR=project, CLAUDE_MASTER_DIR=os.path.join(T, "state"), MASTER_NO_CAFFEINE="1", MASTER_NO_STATS="1",
 	           MASTER_NO_BUILD_CHECK="1", SESSION_MASTER_NO_TASK_LOOP="1", PYTHONIOENCODING="utf-8", HOME=os.path.join(T, "home"))
 	p = subprocess.run([sys.executable] + list(flags) + [script] + list(args), cwd=project, env=env, stdin=subprocess.DEVNULL,

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Regression checks for the core audit fixes (any OS, Python 3.8+, stdlib only), one check per finding, temporary project only:
+"""Regression checks for the core audit fixes (any OS, Python 3.12+, stdlib only), one check per finding, temporary project only:
 tolerant JSONL reading (ledger, token ledger), damaged ledger lines kept by archive-state, question/answer marker lines, view hash
 next to the ledger, thread lock, non-numeric ids, merge-copies after a reverted target and quoted markers, dashboard --stop on a
 foreign pid, feedback ledger merge on save and verify without a shell, write gate on Windows paths / cd / mentioned install
@@ -32,14 +32,6 @@ PY = sys.executable
 ok = tkit.ok
 
 
-def check(what, fn):
-	"""Run FN (returns a bool); an exception counts as a failed check."""
-	try:
-		ok(bool(fn()), what)
-	except Exception as ex:
-		ok(False, "%s (%s: %s)" % (what, type(ex).__name__, ex))
-
-
 PR = os.path.join(T, "proj")
 shutil.copytree(SRC, PR, ignore=shutil.ignore_patterns(".git", "__pycache__", ".DS_Store", ".state"))
 KIT = os.path.join(PR, "session-master-kit")
@@ -70,31 +62,7 @@ def run(*args, **kw):
 	return run_script(tkit.kit_path("master", folder=KIT), *args, **kw)
 
 
-def append(path, data):
-	"""Append DATA (bytes) to PATH."""
-	with open(path, "ab") as f:
-		f.write(data)
-
-
-def read(path):
-	"""Return the bytes of PATH (empty when it does not exist)."""
-	try:
-		with open(path, "rb") as f:
-			return f.read()
-	except FileNotFoundError:
-		return b""
-
-
 write = tkit.write
-
-
-def load(name, path, master=None):
-	"""Load the module at PATH under NAME; MASTER is set as its `M` before it runs."""
-	prev, sys.dont_write_bytecode = sys.dont_write_bytecode, True
-	try:
-		return tkit.load_path(name, path, attrs={"M": master} if master is not None else None)
-	finally:
-		sys.dont_write_bytecode = prev
 
 
 rc, out, err = run("claim", "t253")

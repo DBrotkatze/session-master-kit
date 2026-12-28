@@ -43,6 +43,9 @@ def _database_for(path):
 revisions.database_for = _database_for
 
 
+CARRY_WAIT = 30.0	# seconds
+
+
 def _carried_over(old, new):
 	"""Return the database to use. NEW absent and OLD, in the state folder, present: NEW is made once as a copy of OLD (SQLite's backup;
 	OLD stays as it is, a marker beside it records the copy), so the file claims are kept. OLD while NEW cannot be made, or in a dry run.
@@ -51,6 +54,12 @@ def _carried_over(old, new):
 		if new != old and folders.MAKE and not os.path.exists(old + ".carried") and os.path.isfile(old):
 			_mark_carried(old)
 		return new
+	try:
+		os.stat(old)
+	except FileNotFoundError:
+		return new
+	except OSError:	# there, perhaps: it is no empty start
+		return old
 	if not os.path.isfile(old) or os.path.exists(old + ".carried"):
 		return new
 	if not folders.MAKE:
@@ -61,8 +70,15 @@ def _carried_over(old, new):
 	except OSError:
 		return old
 	try:
-		with closing(sqlite3.connect(Path(old).absolute().as_uri() + "?mode=ro", uri=True)) as source, closing(sqlite3.connect(part)) as copy:
-			source.backup(copy)
+		with closing(sqlite3.connect(Path(old).absolute().as_uri() + "?mode=ro", uri=True, timeout=1)) as source, closing(sqlite3.connect(part)) as copy:
+			until = time.monotonic() + CARRY_WAIT
+
+			def waited(*_state):
+				"""Give up on a database that another program keeps locked: it stays in use, the next command tries again."""
+				if time.monotonic() > until:
+					raise TimeoutError("%s stays locked" % old)
+
+			source.backup(copy, pages=1024, progress=waited)
 			if copy.execute("PRAGMA quick_check(1)").fetchone()[0] != "ok":
 				raise sqlite3.DatabaseError("damaged")
 		try:

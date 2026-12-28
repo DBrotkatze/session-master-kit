@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Regression checks for the core audit fixes (any OS, Python 3.8+, stdlib only), one check per finding, temporary project only:
+"""Regression checks for the core audit fixes (any OS, Python 3.12+, stdlib only), one check per finding, temporary project only:
 strict ledger replay, damaged ledger lines kept by archive-state, question/answer marker lines, view hash
 next to the ledger, thread lock, non-numeric ids, merge-copies after a reverted target and quoted markers, dashboard --stop on a
 foreign pid, feedback ledger merge on save and verify without a shell, write gate on Windows paths / cd / mentioned install
@@ -195,7 +195,7 @@ cenv = dict(ENV, MASTER_NO_PLUGINS="1")
 
 def copy_job(job, target):
 	"""Make the copy JOB of TARGET; return its repo path."""
-	rc, out, err = run("copy", job, "--source", target, env=cenv)
+	rc, out, err = run("copy", job, "--source", target, "--dest", os.path.join(STATE, "copies", job, "repo"), env=cenv)
 	return os.path.join(STATE, "copies", job, "repo")
 
 

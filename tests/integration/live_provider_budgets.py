@@ -12,8 +12,8 @@ _with_budget = base._with_budget
 
 
 def test_allowance_states_follow_the_budget():
-	"""Budget 150000 leaves 8.7 % = low; 140000 leaves 2.1 % = exhausted; a huge budget = 100 % ok; no budget = no allowance."""
-	for budget, pct, status in ((150000, 8.7, "low"), (140000, 2.1, "exhausted"), (1000000000, 100.0, "ok")):
+	"""Budget 150000 leaves 8.7 % = ok; 140000 leaves 2.1 % = low; 139000 leaves 1.4 % = exhausted; a huge budget = 100 % ok; no budget = no allowance."""
+	for budget, pct, status in ((150000, 8.7, "ok"), (140000, 2.1, "low"), (139000, 1.4, "exhausted"), (1000000000, 100.0, "ok")):
 		with _with_budget(budget):
 			q = _row(F.fresh_snapshot())["quota"]
 		assert (q["remaining_pct"], q["status"]) == (pct, status), (budget, q["remaining_pct"], q["status"])

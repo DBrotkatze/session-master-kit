@@ -25,6 +25,7 @@ import stat
 import sys
 
 from smk import readers as READERS
+from smk.search import walked
 
 registry = READERS.Registry()
 DEFAULT_EXTS = READERS.DATA_EXTENSIONS
@@ -141,11 +142,11 @@ def source_selection(settings):
     return extensions, names, compile_patterns(settings, "include_regex")
 
 
-def inside_source(root, relative):
-    """Resolve an indexed path; reject a source that moved outside the project."""
+def inside_source(root, relative, fresh=False):
+    """Resolve an indexed path; reject a source that moved outside the project. FRESH: ask the disk, not what the round saw before."""
     path = os.path.join(root, relative)
     try:
-        real = os.path.realpath(path)
+        real = os.path.realpath(path) if fresh else walked.realpath(path)
         if (os.path.commonpath((root, real)) == root
                 and os.path.normcase(real) == os.path.normcase(os.path.abspath(path))):
             return path
@@ -161,7 +162,7 @@ def _is_link(path, rel, stats):
     found = stats.get(rel)
     if found is None:
         try:
-            found = os.lstat(path)
+            found = walked.lstat(path)
         except OSError:
             return False
         if stat.S_ISLNK(found.st_mode):
@@ -177,6 +178,7 @@ def walk_sources(root, roots, selection, excluded_dirs, excludes, lead="", stats
     extensions, names, includes = selection
     seen = set()
     root = os.path.realpath(root)
+    head = os.path.join(root, "")
     if extensions is None and not includes:
         return
     import smk_platform_compat as pc  # registered by the code-search loader
@@ -187,14 +189,16 @@ def walk_sources(root, roots, selection, excluded_dirs, excludes, lead="", stats
             if (".." in relative_base.split("/") or not inside_source(root, relative_base)
                     or excluded_dirs.intersection(relative_base.lower().split("/"))):
                 continue
-            for folder, dirs, files in os.walk(base):
-                prefix = os.path.relpath(folder, root).replace(os.sep, "/")
-                prefix = "" if prefix == "." else prefix + "/"
+            for folder, dirs, files in walked.walk(os.path.normpath(base)):	# a root `.` gives no `./` paths
+                prefix = os.path.relpath(folder, root) if not folder.startswith(head) else folder[len(head):]
+                prefix = "" if prefix == "." else prefix.replace(os.sep, "/") + "/"
                 dirs[:] = sorted(d for d in dirs if d.lower() not in excluded_dirs
                                  and not any(rx.search(lead + prefix + d + "/") for rx in excludes)
                                  and (not check_junctions or inside_source(root, prefix + d)))
                 for name in sorted(files):
-                    if extensions is not None and os.path.splitext(name)[1].lower() not in extensions and name.lower() not in names:
+                    dot = name.rfind(".")	# os.path.splitext of a plain name, without its cost
+                    ending = name[dot:].lower() if dot > 0 and (name[0] != "." or name[:dot].strip(".")) else ""
+                    if extensions is not None and ending not in extensions and name.lower() not in names:
                         continue
                     rel = prefix + name
                     if (rel in seen or any(rx.search(lead + rel) for rx in excludes)
@@ -217,7 +221,7 @@ def read_source(root, path, max_bytes):
     """Return the decoded text of PATH under ROOT, or None when it is excluded, outside ROOT, unreadable, larger than MAX_BYTES or binary."""
     if SOURCE_EXCLUDE.search(path):
         return None
-    source = inside_source(root, path)
+    source = inside_source(root, path, fresh=True)	# a link may have taken its place since the walk
     if source is None:
         return None
     try:

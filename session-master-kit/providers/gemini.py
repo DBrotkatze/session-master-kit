@@ -60,6 +60,7 @@ def _prices(today):
 class GeminiProvider(Provider):
 	"""The Antigravity (agy) provider of the Gemini models."""
 
+	CONTEXT_END_MARKS = ("input token count exceeds", "exceeds the maximum number of tokens")
 	NAME = "gemini"
 	LABEL = "Gemini / Antigravity"
 	HOOKS_FILE = ".agents/hooks.json"
@@ -116,7 +117,9 @@ class GeminiProvider(Provider):
 
 	TOOL_ALIASES = {
 		"run_command": "Bash",
+		"run_shell_command": "Bash",	# this and `replace`: names of an older program
 		"edit_file": "Edit",
+		"replace": "Edit",
 		"write_file": "Write",
 		"read_file": "Read",
 		"invoke_subagent": "Agent",
@@ -161,9 +164,9 @@ class GeminiProvider(Provider):
 		for window in quota.get("windows") or [quota]:
 			if any(window.get(k) in ("gemini-5h", "5h") for k in ("slot", "window")):
 				pct = window.get("remaining_pct")
-				if pct is not None and pct < 2:
+				if pct is not None and pct < 5:
 					reset = window.get("resets_at") or "unknown"
-					return f"Gemini 5h quota {pct:g}% remaining, launch refused below 2%. Reset time {reset}"
+					return f"Gemini 5h quota {pct:g}% remaining, launch refused below 5%. Reset time {reset}"
 		return ""
 
 	def agent_executable(self, program):

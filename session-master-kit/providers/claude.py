@@ -180,6 +180,7 @@ class ClaudeProvider(Provider):
 		return "" if ours else reason % (folder, files[0], "is not the kit's")
 	COMPACT_SETTING = "top-level autoCompactWindow = <hard + 34000> in .claude/settings.local.json (all models; `context-tune --apply-host`); sub-agents: `claude --autocompact` per run"
 	AGENT_COMPACT_FLAG = ("--autocompact", "{window}")
+	CONTEXT_END_MARKS = ("prompt is too long", "context_window_exceeded", "model_context_window_exceeded")
 	CACHE_TTL_KEYS = {"master": "promptCacheTtl", "agent": "subagentPromptCacheTtl"}
 	CACHE_TTL_NOTE = ("settings keys promptCacheTtl (master) and subagentPromptCacheTtl (sub-agents), Claude Code 2.1.242 or later; the variables "
 	                  "CLAUDE_CODE_PROMPT_CACHE_TTL, CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL and FORCE_PROMPT_CACHING_5M override them")
@@ -876,7 +877,7 @@ class ClaudeProvider(Provider):
 			return failure, ""
 		probe = self._probe_claude_usage(quota, state_dir=state_dir, config=config, now=now, force_refresh=force_refresh)
 		note = ""
-		native = self._probe_claude_native(quota, now=now) if probe is None else None
+		native = (self._probe_claude_native(quota, now=now) if force_refresh else self.quota_offline(quota, now)) if probe is None else None
 		if isinstance(native, dict):
 			if native.get("remaining_pct") is not None:
 				probe = native

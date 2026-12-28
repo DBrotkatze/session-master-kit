@@ -23,7 +23,7 @@ CODE_WRITE = {"file_path": "/p/src/Main.java", "old_string": "a", "new_string": 
 
 def clean_env(**extra):
 	env = {k: v for k, v in os.environ.items() if not k.startswith(("SESSION_MASTER", "SMK_", "CLAUDE", "CODEX"))}
-	return dict(env, **extra)
+	return dict(env, SESSION_MASTER_WORK_ZONE="off", **extra)	# the fixture writes in temp folders
 
 
 def copy_kit(to):

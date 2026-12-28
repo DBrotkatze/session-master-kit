@@ -253,7 +253,7 @@ class TestV1050Enhancements(base.TestV1050Enhancements):
 		# 1. Record Claude at 1% weekly remaining -> check must exit 2 (exhausted) and suggest healthy alternatives
 		# (alternatives come from enabled_providers; without that list only providers installed on the runner would be suggested)
 		with open(os.path.join(self.state, "general-settings.json"), "w", encoding="utf-8") as gf:
-			json.dump({"enabled_providers": ["claude", "gemini", "gpt"]}, gf)
+			json.dump({"enabled_providers": ["claude", "gemini", "gpt"], "quota_thresholds": {"warn_below_pct": 20, "block_below_pct": 5}}, gf)
 		r_set = self.run_kit("provider_quota.py", "set", "claude", "--remaining-pct", "1", "--window", "weekly")
 		self.assertEqual(r_set.returncode, 0, r_set.stderr + r_set.stdout)
 		r_chk = self.run_kit("provider_quota.py", "check", "claude", "--json")
@@ -1368,7 +1368,7 @@ class TestV1050Enhancements(base.TestV1050Enhancements):
 		self.assertEqual(gq["source"], "agy-usage")
 		self.assertEqual(gq["remaining_pct"], 4.91)
 		self.assertEqual(gq["window"], "weekly")
-		self.assertEqual(gq["status"], "exhausted")
+		self.assertEqual(gq["status"], "low")	# the default thresholds: warning at 5 %, exhausted at 2 %
 		self.assertEqual(len(gq["windows"]), 2)
 		self.assertTrue(gq["resets_at"])
 

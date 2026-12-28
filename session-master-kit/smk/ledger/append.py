@@ -13,8 +13,11 @@ from smk.ledger import store
 _REQUEST = re.compile(r"[0-9a-f]{32}")
 _SAVED_HERE = set()	# server request ids this process has checked: its own later writes are parts of the same command
 from smk.ledger import entries
+from smk.ledger.entries import entry_project, entry_label, scope_label
 from smk.ledger import format
 from smk.ledger import item_facts
+from smk.ledger import merge
+from smk.ledger import similar
 from smk.ledger import notices
 from smk.ledger import replay
 from smk.ledger import seen
@@ -75,6 +78,8 @@ def ledger_append(evs, new_kind=None, question_block=None, require_question=None
 		nid = store._with_ledger_lock(lambda: _do_append(w, operation))
 	if w.releases:
 		archive._finish_question_releases(w.releases, w.release_time)
+	if any(ev["kind"] == "q" and ev["event"] in similar.CHANGES and not ev.get("imported") for ev in evs):
+		similar.after_write([dict(ev, id=nid) if ev.get("id") is None and new_kind == "q" else ev for ev in evs])
 	return nid
 
 
@@ -156,6 +161,7 @@ def _do_append(w, operation=None):
 				w.before_add(match)
 			return match
 	_check_blocks(w)
+	merge.check_write(w.evs, w.old)
 	_prepare_answers_and_edits(w)
 	_check_turns(w)
 	_next_id(w)
@@ -390,7 +396,7 @@ def _compose(w):
 		extra.extend({"kind": "t", "id": t, "event": "wait", "action": "start", "reason": "question", "q": w.nid, "date": question["asked"]}
 		             for t in question.get("blocks") or ())
 	extra.extend({"kind": "t", "id": n, "event": "wait_release"} for n, wait in w.releases.items() if wait["announce"])
-	extra.extend(replay.topic_copies(w.old, w.evs))
+	extra.extend(item_facts.topic_copies(w.old, w.evs, replay.question_threads))
 	w.added = notices.for_events(w.old, w.evs)
 	extra.extend(w.added)
 	owners = store.project_ids(w.old)
@@ -408,6 +414,8 @@ def _compose(w):
 			d["doc_consolidation"] = dict(d["doc_consolidation"], master=w.actor)
 		if w.nid is not None and i == 0:
 			d["id"] = w.nid
+		if d["event"] == "split" and w.nid is not None:
+			d["new"] = w.nid
 		ref = (d["kind"], str(d["id"]))
 		key = d.get("project_id") or owners.get(ref, "home")
 		if host.up("PROJECTS") and not d.get("imported") and "project" in d and not d.get("project_id"):
@@ -488,29 +496,12 @@ def _picture_snapshot(d, old):
 		return None
 
 
-def entry_project(e):
-	"""Project label of a question/task entry (10.9.0); entries without a `- Project:` line belong to the default project."""
-	if host.up("PROJECTS"):
-		return entries.q_field(e, "Project ID") or "home"
-	return entries.q_field(e, "Project") or entries.task_project(None)
-
-
-def entry_label(e):
-	"""What `--project` is compared with: the listed name with a list of project names, else entry_project."""
-	lst = entries.project_names()
-	return lst.read(entries.q_field(e, "Project"), entries.q_field(e, "Project ID")) if lst else entry_project(e)
-
-
-def scope_label(e):
-	"""Like entry_label; without a list and a registry the stored label, "" for an entry without one."""
-	return entry_label(e) if entries.project_names() or host.up("PROJECTS") else entries.q_field(e, "Project")
-
-
 def q_find(n, opn):
 	"""Return the open question entry number N from OPN, or exit when it is not open."""
 	for e in opn:
 		if replay.q_num(e) == n:
 			return e
+	merge.refuse(n)
 	raise KitError(f"Q{n} is not open (see q-list)")
 
 

@@ -1,0 +1,51 @@
+"""How merged and split questions appear in the replayed threads, task waits and question blocks."""
+import re
+
+from smk.ledger import item_facts
+from smk.ledger import merge
+
+
+def _merged_threads(threads, events):
+	"""A merged question is closed and listed at the question it is read in now."""
+	links = merge.direct(events)
+	if not links:
+		return
+	when = {int(ev["id"]): ev.get("ts", "") for ev in events if ev.get("event") == "merge" and ev.get("kind") == "q"}
+	for source in links:
+		if source not in threads:
+			continue
+		into = merge.root(links, source)
+		threads[source].update(merged_into=into, turn="closed", status_at=when.get(source) or threads[source].get("status_at", ""))
+		if into in threads:
+			threads[into].setdefault("merged", []).append(source)
+
+
+def _follow_merge(waits, source, into):
+	"""Tasks which wait for the merged question wait for the one it was merged into."""
+	old, new = "Q%d" % source, "Q%d" % into
+	for tid, (refs, note, date) in list(waits.items()):
+		if old in refs:
+			waits[tid] = (list(dict.fromkeys(new if ref == old else ref for ref in refs)), note, date)
+
+
+def _link_lines(blocks, state, closed, threads):
+	"""Show the merge and split links in the question blocks; a merged question is closed."""
+	for n in list(blocks):
+		thread = threads.get(n)
+		if not thread:
+			continue
+		lines = []
+		if "split_from" in thread:
+			lines.append("- Split from: Q%d" % thread["split_from"])
+		if "split_into" in thread:
+			lines.append("- Split into: " + ", ".join("Q%d" % q for q in thread["split_into"]))
+		if "merged" in thread:
+			lines.append("- Merged questions: " + ", ".join("Q%d" % q for q in thread["merged"]))
+		if lines:
+			blocks[n] = item_facts._insert_after_status(blocks[n], lines)
+		if "merged_into" in thread:
+			status = "- Status: Closed (merged into Q%d)" % thread["merged_into"]
+			blocks[n] = re.sub(r"(?m)^- Status: .*$", lambda m: status, blocks[n], count=1)
+			if state[n] == "open":
+				state[n] = "closed"
+				closed.append(n)

@@ -1,15 +1,18 @@
 """The queue file as text, for the queue service: it reads and writes the file many times a minute, and most of its size is in jobs
 that no longer change. A text read or written before is not parsed again, and a job that did not change is not encoded again.
-The result is byte for byte that of json.loads and json.dumps."""
+The result is byte for byte that of json.loads and json.dumps. Beside the file each write notes which jobs are not finished
+(<file>.live), so that a process which waits for a job need not read the queue."""
 import hashlib
 import json
 import marshal
+import os
 
 from smk.base import platform_compat as PC
 
 _ON = [False]
 _READ = [None]	# (digest of the file's bytes, the parsed queue as marshal bytes)
 _JOBS = {}	# job id -> (digest of the job, its JSON text)
+FINAL = ("done", "failed", "cancelled")
 _PLAIN = (str, int, float, bool, type(None))
 
 
@@ -82,6 +85,43 @@ def written(name, state, text):
 	"""TEXT, made of STATE, is the file NAME now: not parsed again when a parse would give STATE."""
 	if _ON[0] and _plain(state):
 		_READ[0] = hashlib.sha1(text.encode("utf-8")).digest(), marshal.dumps(state, 2)	# version 2 shares no list, as a parse
+	_note_live(name, state)
+
+
+def mark(name):
+	"""What tells one content of the file NAME from the next: every write replaces it, and the last
+	value tells a write in place which kept size and time. None without the file."""
+	try:
+		st = os.stat(name)
+	except OSError:
+		return None
+	return [st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns]
+
+
+def _note_live(name, state):
+	"""Under the lock: note beside NAME, just written, which jobs of STATE are not finished. A failure is no failed write."""
+	try:
+		ids = [j.get("id") for j in state["jobs"] if j.get("state") not in FINAL]
+		text = json.dumps({"of": mark(name), "ids": ids})
+		PC.state_files().write_file(name + ".live", text, fsync=False, mode=0o600)
+	except (OSError, KeyError, TypeError, AttributeError):	# the waiter then reads the queue itself
+		pass
+
+
+def unfinished(name, number, seen=None):
+	"""The mark of the file NAME when job NUMBER is known to be unfinished in it without reading the file: it is the file of
+	mark SEEN, or its note says so. None: read the queue."""
+	now = mark(name)
+	if now is None or now == seen:
+		return now
+	try:
+		with open(name + ".live", encoding="utf-8") as f:
+			note = json.load(f)
+		if note["of"] == now and number in note["ids"]:
+			return now
+	except (OSError, ValueError, KeyError, TypeError):
+		pass
+	return None
 
 
 class Codec:

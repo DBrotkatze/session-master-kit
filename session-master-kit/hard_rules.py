@@ -198,7 +198,8 @@ def fixed_part(key, kind, root, handover):
 		return "", []
 	join = lambda name: os.path.normpath(os.path.join(root, os.path.expanduser(name)))
 	named = [join(n) for n in row.get("rules", ["AGENTS.md"])]
-	words = {"code" if kind in _CODE_KINDS else kind} | ({"test"} if kind == "test" else set())
+	kinds = re.split(r"[,\s]+", kind)
+	words = {"code" if k in _CODE_KINDS else k for k in kinds} | ({"test"} if "test" in kinds else set())
 	words.discard("master")
 	shared = [n for n in named if os.path.basename(n) != "AGENTS.md"] + [p for p, kinds, _f in found.values() if kinds is None]
 	project = [n for n in named if os.path.basename(n) == "AGENTS.md"]
@@ -208,8 +209,11 @@ def fixed_part(key, kind, root, handover):
 		try:
 			with open(claude, encoding="utf-8-sig", errors="replace") as f:
 				lines = f.read().splitlines(True)
+		except FileNotFoundError:	# no host file imports the project's instruction files: they are given here
+			lines = None
 		except OSError:
 			lines = []
+		given, lines = lines is None, lines or []
 		imports, fenced = {}, False	# line number -> file; a line which names no file is text
 		for number, line in enumerate(lines):
 			if line.lstrip().startswith(("```", "~~~")):
@@ -222,7 +226,7 @@ def fixed_part(key, kind, root, handover):
 			excludes = [claude, join("AGENTS.md")]
 			extra[claude] = "".join(l for number, l in enumerate(lines) if number not in imports)
 			project = [join("AGENTS.md")] + [p for p in imports.values() if p != join(handover)] + [claude]
-		else:
+		elif not given:
 			project = []
 	tagged = [p for p, kinds, _f in found.values() if kinds and words & kinds]
 	texts = []

@@ -70,16 +70,6 @@ def step(at):
 	return run(py="print(m._submod('recurring_nudges').loop_step(now=%r))" % at)[1]
 
 
-def tasks():
-	"""Return the open tasks as text."""
-	return run("t-list", "--full")[1]
-
-
-def count(source="recurring:daily"):
-	"""Number of open tasks of the ledger source."""
-	return tasks().count(source)
-
-
 
 def posts():
 	"""Return the inbox posts as text."""

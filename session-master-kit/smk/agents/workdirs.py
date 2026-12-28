@@ -10,8 +10,8 @@ from contextlib import contextmanager
 
 from smk.base.errors import KitError
 from smk.agents import status_files
-from smk.project import registry
-from smk.session import home
+from smk.project import folders, registry
+from smk.session import home, work_zone
 from smk.base.flat import submod as _submod
 
 
@@ -23,7 +23,7 @@ def own_folders(extra=()):
 	except Exception:
 		copies = []
 	registered = [r["folder"] for k, r in home.PROJECTS.rows.items() if k != "home"] if home.PROJECTS else []
-	return [f for f in [home.REPO, home.STATE, _work_root()] + registered + copies + list(extra) if isinstance(f, str) and f]
+	return [f for f in [home.REPO, home.STATE, *_work_roots()] + registered + copies + list(extra) if isinstance(f, str) and f]
 
 
 def project_folders(key):
@@ -57,18 +57,66 @@ def _agent_cache_dir():
 	return os.path.expanduser(d) if d else None
 
 
-def _work_root():
-	"""Absolute work-folder root (tooling.agent_cache_dir; $VARS and ~ expanded, relative = from the project), or None."""
+def _explicit_root():
+	"""The work-folder root that tooling.agent_cache_dir names (absolute; $VARS and ~ expanded, relative = from the project), or None."""
 	d = home.TOOLING.get("agent_cache_dir")
-	if not d:
-		return None
+	return _named_path(d) if d else None
+
+
+def _named_path(d):
+	"""The absolute path of a folder that the configuration names."""
 	d = os.path.expanduser(os.path.expandvars(str(d)))
 	return os.path.abspath(d if os.path.isabs(d) else os.path.join(home.REPO, d))
 
 
+def _project_root(key):
+	"""`.smk/agents` of the project KEY, not created."""
+	top = str(home.PROJECTS.folder(key) if home.PROJECTS and key else home.REPO)
+	return os.path.join(os.path.realpath(top), folders.TEMP, folders.AGENTS)
+
+
+def _keys():
+	"""The keys of all projects."""
+	return list(home.PROJECTS.rows) if home.PROJECTS else ["home"]
+
+
+def job_root(key="home"):
+	"""The work-folder root of a new job of project KEY: tooling.agent_cache_dir when it is configured, else .smk/agents of the project."""
+	return _explicit_root() or _project_root(key)
+
+
+def _work_root():
+	"""The work-folder root of the home project."""
+	return job_root("home")
+
+
+def removal_roots():
+	"""The roots in which the clean-up may delete the folder of a finished job; the folders of tooling.old_agent_dirs are none."""
+	old = {os.path.realpath(r) for r in work_zone.old_roots()}
+	return [r for r in dict.fromkeys([_explicit_root(), *map(_project_root, _keys())]) if r and os.path.realpath(r) not in old]
+
+
+def _work_roots():
+	"""Every folder that can hold work folders: of new jobs (each project) and of jobs started before (the state folder, tooling.old_agent_dirs),
+	which the clean-up leaves alone."""
+	return list(dict.fromkeys([*removal_roots(), os.path.join(home.STATE, "agents"), *work_zone.old_roots()]))
+
+
+def _root_of(path):
+	"""The root of removal_roots() strictly inside which PATH lies, links resolved, or None."""
+	path = os.path.realpath(path)
+	return next((r for r in removal_roots() if path.startswith(os.path.realpath(r).rstrip(os.sep) + os.sep)), None)
+
+
+def job_folder(job, key="home"):
+	"""The work folder of JOB: the one that exists in any root, else its place in the root of project KEY."""
+	new = job_root(key)
+	return next((d for d in (os.path.join(r, job) for r in [new, *_work_roots()]) if os.path.isdir(d)), os.path.join(new, job))
+
+
 def agents_folder():
-	"""The folder with one work folder per agent job: tooling.agent_cache_dir, else `agents` in the state folder."""
-	return _work_root() or os.path.join(home.STATE, "agents")
+	"""The folder with one work folder per new agent job of the home project."""
+	return _work_root()
 
 
 def in_own_work(path, job):
@@ -76,7 +124,7 @@ def in_own_work(path, job):
 	working copy, links resolved. A link in the place of such a folder does not count."""
 	if not job or job in (".", "..") or "/" in job or os.sep in job:
 		return False
-	for base in (agents_folder(), os.path.join(home.STATE, "copies")):
+	for base in (*_work_roots(), os.path.join(home.STATE, "copies")):
 		own = os.path.join(registry.canonical(base), os.path.normcase(job))
 		if registry.canonical(own) == own and registry.holder(os.path.dirname(registry.canonical(path)), {job: own}) == job:
 			return True
@@ -89,22 +137,26 @@ def check_job_name(job):
 		raise KitError(f"invalid job name {job!r}: no whitespace, no leading '-' or '{REMOVING}', no '/' and no '..'", code=2)
 
 
-def make_work_dir(job, override=None, skip=False):
-	"""Create (mkdir -p) and return the absolute work folder of agent JOB: OVERRIDE, else <work root>/JOB; None when SKIP or when
-	neither an override nor tooling.agent_cache_dir is set."""
+def make_work_dir(job, override=None, skip=False, key="home"):
+	"""Create (mkdir -p) and return the absolute work folder of agent JOB of project KEY: OVERRIDE, else job_folder(JOB, KEY); None when
+	SKIP."""
 	if skip:
 		return None
 	if override:
 		d = os.path.abspath(os.path.expanduser(os.path.expandvars(override)))
+		work_zone.require(d, "--work-dir", old_jobs=True)
 	else:
-		root = _work_root()
-		if not root:
-			return None
 		if not job or job in (".", "..") or os.sep in job or "/" in job:
 			raise KitError(f"work dir: job name {job!r} is not a plain folder name")
-		d = os.path.join(root, job)
-	if home.PROJECTS and home.PROJECTS.of(d) not in (None, "home"):
-		raise KitError("work folder inside added project")
+		d = job_folder(job, key)
+		if os.path.dirname(d) in map(_project_root, _keys()):
+			work_zone.require(d, "work folder")	# a link in the place of .smk, of .smk/agents or of the job's folder
+	owner = home.PROJECTS.of(d) if home.PROJECTS else None
+	if owner not in (None, "home") and not os.path.realpath(d).startswith(_project_root(owner) + os.sep):
+		raise KitError("work folder inside added project, outside its .smk/agents")
+	root = os.path.dirname(os.path.realpath(d))
+	if root in map(_project_root, _keys()):
+		folders.project_agents(os.path.dirname(os.path.dirname(root)))	# also hides .smk
 	os.makedirs(d, exist_ok=True)
 	return d
 
@@ -169,7 +221,7 @@ def remove_work_dir(path, root=None, job=None, guard=None):
 	from contextlib import ExitStack, nullcontext
 
 	copy_only = root is not None
-	root = root or _work_root()
+	root = root or _root_of(path or "") or _work_root()
 	if not root or not path:
 		return f"work dir kept (no configured root): {path}"
 	rr = os.path.realpath(root)
@@ -214,16 +266,16 @@ def keep_jobs(known_jobs=(), strict=False, all_folders=True):
 	"""9.6.0. Jobs whose work files must
 	survive any cleanup -> {job: [reasons]}:
 	  - every job named in an OPEN question of the questions file (dated names like foo-20261208, also inside paths; undated names of
-	    known jobs = status files and agent cache folders, as whole words);
+	    known jobs = status files and work folders, as whole words);
 	  - every job whose status file, live or archived (changed in the last TOOLING["keep_days"] days, default 14) says in its last 15 lines
 	    TOOLING["keep_patterns"] (default: NOT installed / ready to install / waiting).
 	STRICT: a failed read raises. ALL_FOLDERS False: a status folder that cannot be listed does not (for a caller that skips it)."""
 	files = status_files.status_globs(archive=True)
 	known = {os.path.splitext(os.path.basename(p))[0] for p in files}
 	known.update(known_jobs)
-	cd = _agent_cache_dir()
-	if cd and os.path.isdir(cd):
-		known |= {n for n in os.listdir(cd) if os.path.isdir(os.path.join(cd, n))}
+	for root in _work_roots():
+		if os.path.isdir(root):
+			known |= {n for n in os.listdir(root) if os.path.isdir(os.path.join(root, n))}
 	if strict and all_folders:	# the file searches above skip a folder that cannot be listed
 		for _, folder in status_files.status_dirs():
 			archive = os.path.join(folder, "archive")

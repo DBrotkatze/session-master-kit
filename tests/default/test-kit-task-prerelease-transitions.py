@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""DONE, PRE-RELEASE task state tests (any OS, Python 3.8+, stdlib only): t-prerelease, the Status text in the tasks view and
+"""DONE, PRE-RELEASE task state tests (any OS, Python 3.12+, stdlib only): t-prerelease, the Status text in the tasks view and
 t-list, the shared held-task helper, task loop and t-progress --next skipping, scoped and dry-run t-release, t-resume /
 t-status / t-done on a pre-release task, a legacy ledger without the event, dashboard card.
 Usage: python3 test-kit-task-prerelease-transitions.py KIT_PROJECT_ROOT"""

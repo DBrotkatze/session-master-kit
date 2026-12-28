@@ -127,7 +127,7 @@ try:
 
 	rws, pc = claude_rows()
 	master, agent, research = rws["master"], rws["agent"], rws["research"]
-	ok([r["role"] for r in pc["limits"]] == ["master", "agent", "research"] and "model_limits" not in pc and "master_soft" not in pc,
+	ok([r["role"] for r in pc["limits"]] == ["master", "agent", "research", "review"] and "model_limits" not in pc and "master_soft" not in pc,
 	   "one row per role, no per-model rows and no soft limit")
 	flags = {p["id"]: p["moves_compact_window"] for p in call(PORT, "GET", API + "/panels/providers")[1]["data"]["providers"]}
 	ok(flags["claude"] is True and not any(v for k, v in flags.items() if k != "claude"), "only a provider whose settings hold a window says that the master limit moves it: %s" % flags)

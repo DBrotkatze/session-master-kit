@@ -93,7 +93,8 @@ class BackgroundNotices(unittest.TestCase):
 		diagnostic = plugin.WARNING_PREFIX + "quota check failed"
 		action = "task loop: T7: all agents done -> close it"
 		modules = {"work_sweep": SimpleNamespace(loop_step=lambda: sweep),
-		           "maintenance": SimpleNamespace(loop_step=lambda: upkeep, master_model_step=lambda *args, **kwargs: None)}
+		           "maintenance": SimpleNamespace(loop_step=lambda: upkeep, master_model_step=lambda *args, **kwargs: None),
+		           "daily_check": SimpleNamespace(loop_step=lambda *args, **kwargs: None)}
 		with tempfile.TemporaryDirectory() as temp:
 			root = Path(temp)
 			api = Mock(project_dir=temp, state_dir=temp, state_path=lambda name: str(root / name))

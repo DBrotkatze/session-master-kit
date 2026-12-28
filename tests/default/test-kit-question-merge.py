@@ -1,0 +1,716 @@
+"""Merged, split and similar questions: ledger replay, waiting tasks, master commands and the dashboard API."""
+import json
+import os
+import shutil
+import sys
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from unittest.mock import patch
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import kit as tkit  # noqa: E402,F401  (shared test helper; a direct run gets folders of its own)
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import dashfix as F
+from dash_request import Client
+sys.path.pop(0)
+
+
+class QuestionMerge(unittest.TestCase):
+	"""Real ledger files, the master CLI and the in-memory dashboard handler."""
+
+	@classmethod
+	def setUpClass(cls):
+		"""Build the fixture project and an in-memory dashboard client for it."""
+		F.build()
+		isolated_env = patch.dict(os.environ, F.ENV)
+		isolated_env.start()
+		cls.addClassCleanup(isolated_env.stop)
+		cls.client = Client(F.KIT)
+		cls.ledger = cls.client.api.D.M._submod("ledger")
+
+	# ---- helpers
+	def send(self, method, path, body=None, status=200):
+		code, _, raw = self.client.request(method, "/api/v2" + path,
+			{"Content-Type": "application/json", "Origin": "http://127.0.0.1:8000"}, b"" if body is None else json.dumps(body).encode())
+		self.assertEqual(code, status, raw[:600])
+		return json.loads(raw)["data" if code < 400 else "error"]
+
+	def get(self, n):
+		return self.send("GET", f"/questions/{n}")
+
+	def ok(self, *args):
+		code, out = F.cli(*args)
+		self.assertEqual(code, 0, out)
+		return out
+
+	def refused(self, *args):
+		code, out = F.cli(*args)
+		self.assertNotEqual(code, 0, out)
+		return out
+
+	def add(self, title, text="Which one?", *more):
+		return int(self.ok("q-add", "--title", title, *more, text).split("added Q")[1].split(":")[0])
+
+	def task(self, title, project=None):
+		out = self.ok("t-add", "--title", title, "--category", "board", *(["--project", project] if project else []), title)
+		return int(out.split("T")[1].split()[0].strip(":."))
+
+	def wait_line(self, t):
+		return next((line for line in self.ok("t-show", t).splitlines() if line.startswith("- Ledger:")), "")
+
+	# ---- merge
+	def test_merge_keeps_both_and_moves_the_reader(self):
+		a, b = self.add("Keep one", "First question?"), self.add("Fold one", "Second question?")
+		out = self.ok("q-merge", a, b)
+		self.assertIn(f"Q{b} was merged into Q{a}.", out)
+		self.assertIn("repeat it in", out)	# its choice is still open
+		shown = self.ok("q-show", b)
+		self.assertIn(f"Q{b} was merged into Q{a}", shown)
+		self.assertIn(f"Closed (merged into Q{a})", shown)
+		self.assertIn("Second question?", shown)
+		self.assertIn(f"Merged questions: Q{b}", self.ok("q-show", a))
+		self.assertNotIn(f"\nQ{b} [", "\n" + self.ok("q-list"))
+		for cmd in (("q-reply", b, "hello"), ("q-write", b, "hello"), ("q-done", b, "a")):
+			self.assertIn(f"merged into Q{a}", self.refused(*cmd))
+
+	def test_note_to_the_master_about_an_open_choice(self):
+		a, b = self.add("Note target"), self.add("Note source")
+		self.ok("q-merge", a, b)
+		self.assertIn(f"repeat it in Q{a}", self.ok("inbox", "--all"))
+
+	def test_chain_and_circle(self):
+		a, b, c = self.add("Chain a"), self.add("Chain b"), self.add("Chain c")
+		self.ok("q-merge", b, c)
+		self.ok("q-merge", a, b)
+		self.assertIn(f"Closed (merged into Q{a})", self.ok("q-show", c))
+		self.assertIn(f"merged into Q{a}", self.refused("q-reply", c, "x"))
+		self.assertEqual(sorted(self.get(a)["merged"]), [b, c])
+		for pair in ((c, a), (b, a), (a, c), (a, a)):
+			self.refused("q-merge", *pair)
+
+	def test_other_project_is_refused(self):
+		a, b = self.add("Home one"), self.add("Elsewhere", "Which?", "--project", "otherproj")
+		for pair in ((a, b), (b, a)):
+			self.assertIn("different projects", self.refused("q-merge", *pair))
+		self.assertNotIn("merged", self.ok("q-show", b))
+
+	def test_question_without_a_project_takes_the_other(self):
+		a = self.add("Has a project", "Which?", "--project", "otherproj")
+		b = int(F.ask("No project chosen yet")[1].split("Q")[1].split()[0])
+		self.ok("q-merge", a, b)
+		self.assertEqual(self.get(b)["project"], self.get(a)["project"])
+
+	def test_waiting_tasks_follow(self):
+		t, u = self.task("Waits by block"), self.task("Waits by t-block")
+		a = self.add("Wait target")
+		b = self.add("Wait source", "Which?", "--blocks", str(t))
+		self.ok("t-block", u, "--on", f"Q{b}")
+		self.ok("q-merge", a, b)
+		self.assertIn("waiting: question", self.wait_line(t))
+		self.assertIn(f"Q{a}", self.ok("t-show", u))
+		self.assertIn(f"merged into Q{a}", self.refused("t-block", t, "--on", f"Q{b}"))
+		self.ok("q-answer", a, "yes")
+		self.ok("q-handled", a)
+		self.ok("q-done", a, "noted")
+		self.assertNotIn("waiting:", self.wait_line(t))
+		self.assertNotIn("Blocked by", self.ok("t-show", u))
+
+	def test_closed_target_with_waiting_task_is_refused(self):
+		t = self.task("Would wait for ever")
+		a = self.add("Closed target")
+		b = self.add("Blocking source", "Which?", "--blocks", str(t))
+		self.ok("q-done", a, "yes")
+		self.assertIn("reopen", self.refused("q-merge", a, b))
+
+	def test_two_writers_at_once(self):
+		a, b, c = self.add("Race a"), self.add("Race b"), self.add("Race c")
+		with ThreadPoolExecutor(2) as pool:
+			circle = list(pool.map(lambda pair: F.cli("q-merge", *pair)[0], [(a, b), (b, a)]))
+		self.assertEqual(sorted(code == 0 for code in circle), [False, True], circle)
+		open_one = a if circle[0] == 0 else b
+		d = self.add("Race d")
+		with ThreadPoolExecutor(2) as pool:
+			twice = list(pool.map(lambda pair: F.cli("q-merge", *pair)[0], [(c, open_one), (d, open_one)]))
+		self.assertEqual(sorted(code == 0 for code in twice), [False, True], twice)
+
+	def test_answer_arriving_during_a_merge(self):
+		a, b = self.add("Stale target"), self.add("Stale source")
+		old = {"other": b, "revision": self.get(a)["revision"], "other_revision": self.get(b)["revision"]}
+		self.send("POST", f"/questions/{b}/answer", {"answer": "late", "revision": old["other_revision"]})
+		self.send("POST", f"/questions/{a}/merge", old, 409)
+		with patch.dict(os.environ, SESSION_MASTER_DASHBOARD_WRITE="1"), self.assertRaisesRegex(Exception, "changed"):	# the author's own merge
+			self.ledger.ledger_append([{"kind": "q", "id": b, "event": "merge", "into": a, "_revisions": {a: old["revision"], b: old["other_revision"]}}])
+		self.assertNotIn("merged into", self.ok("q-show", b))
+
+	def between_check_and_write(self, change):
+		"""CHANGE runs when a write has passed its first checks and has not taken the ledger lock yet."""
+		from smk.ledger import append
+		save = append.ledger_append
+
+		def late(*args, **kwargs):
+			with patch.object(append, "ledger_append", save):
+				change()
+			return save(*args, **kwargs)
+		return patch.object(append, "ledger_append", late)
+
+	def test_answer_just_before_the_write_is_shown_first(self):
+		from smk.base.errors import KitError
+		a, b = self.add("Late target"), self.add("Late source")
+
+		def answer(text):
+			self.send("POST", f"/questions/{b}/answer", {"answer": text, "revision": self.get(b)["revision"]})
+		with self.between_check_and_write(lambda: answer("Take the green one")), \
+		     self.assertRaisesRegex(KitError, "(?s)Take the green one.*not shown to this session"):
+			self.ledger.q_merge(a, b)
+		self.ledger.q_merge(a, b)	# it was read with the refusal
+		self.assertIn(f"act on it in Q{a}", self.ok("inbox", "--all"))
+		b = self.add("Late source of a caller who is never shown messages")
+		with patch.dict(os.environ, SESSION_MASTER_DASHBOARD_WRITE="1"), \
+		     self.between_check_and_write(lambda: answer("Take the red one")), self.assertRaisesRegex(KitError, "changed"):
+			self.ledger.q_merge(a, b)
+		self.assertNotIn("merged_into", self.get(b))
+
+	def test_waits_are_read_again_at_the_write(self):
+		from smk.base.errors import KitError
+		t = self.task("Waits through a merge")
+		a, b, c = self.add("Closes meanwhile"), self.add("Asks for the task", "Which?", "--blocks", str(t)), self.add("Stays open")
+		with self.between_check_and_write(lambda: self.ok("q-done", a, "yes")), self.assertRaisesRegex(KitError, "reopen"):
+			self.ledger.q_merge(a, b)
+		self.assertIn("waiting: question", self.wait_line(t))
+		self.assertTrue(self.get(b)["open"])
+		with self.between_check_and_write(lambda: self.ok("q-merge", b, self.add("Another"))):
+			self.ledger.q_merge(c, b)
+		self.assertIn("waiting: question", self.wait_line(t))
+		self.ok("q-done", c, "yes")
+		self.assertNotIn("waiting:", self.wait_line(t))
+
+	def test_choices_of_a_merged_question(self):
+		a, b = self.add("Choices target"), self.add("Choices source", "Which?\n(a) Red\n(b) Green", "--default", "a")
+		self.ok("q-answer", b, "a")
+		self.ok("q-show", b)
+		self.ok("q-merge", a, b)
+		self.assertEqual(self.get(b)["choices"], ["(a) Red", "(b) Green"])	# answered before the merge
+		whole = self.add("Choices to copy", "Which?\n(a) Red\n(b) Green")
+		n = self.send("POST", f"/questions/{whole}/split", {"text": "Another matter", "revision": self.get(whole)["revision"]})["question_id"]
+		self.ok("q-show", n)
+		self.ok("q-merge", a, n)	# its choices are those of the question it was split from
+		self.assertEqual(self.get(n)["choices"], [])
+
+	def test_merged_questions_are_not_archived(self):
+		a, b = self.add("Old target"), self.add("Old source")
+		self.ok("q-merge", a, b)
+		self.ok("q-done", a, "yes")
+		self.ok("archive-state", "--only", "ledger", "--older-than", "0")
+		self.assertIn(f"Closed (merged into Q{a})", self.ok("q-show", b))
+		self.assertEqual(self.get(a)["merged"], [b])
+
+	# ---- API
+	def test_api_merge(self):
+		a, b = self.add("Api target"), self.add("Api source")
+		self.add("Api elsewhere", "Which?", "--project", "otherproj")
+		found = [row["id"] for row in self.send("GET", f"/questions/search?q=Api&for={a}&keywords=1")["items"]]
+		self.assertEqual(found, [b])
+		self.send("POST", f"/questions/{a}/merge", {"other": b, "revision": self.get(a)["revision"], "other_revision": self.get(b)["revision"]})
+		target, source = self.get(a), self.get(b)
+		self.assertEqual((target["merged"], source["merged_into"], source["open"], source["options"]), ([b], a, False, []))
+		self.send("POST", f"/questions/{b}/answer", {"answer": "x", "revision": source["revision"]}, 409)
+
+	# ---- split
+	def test_split(self):
+		t = self.task("Split task")
+		a = self.add("Whole", "Both things?", "--task", str(t))
+		out = self.ok("q-split", a, "--newlines", "The second thing\\nin detail")
+		n = int(out.split(" split from")[0].split("Q")[-1])
+		new, old = self.get(n), self.get(a)
+		self.assertEqual((new["title"], new["split_from"], old["split_into"]), ("The second thing", a, [n]))
+		self.assertEqual([m["parts"][0]["text"] for m in new["messages"]][0], "Both things?")
+		self.assertIn("The second thing", new["messages"][-1]["parts"][-1]["text"])
+		self.assertIn(f"Split from: Q{a}", self.ok("q-show", n))
+		self.assertIn(f"Split into: Q{n}", self.ok("q-show", a))
+		self.assertTrue(old["open"])
+		self.assertIn(str(t), self.ok("q-show", a))
+
+	def test_api_split(self):
+		a = self.add("Api whole", "Both?")
+		rev = self.get(a)["revision"]
+		self.send("POST", f"/questions/{a}/split", {"text": "", "revision": rev}, 422)
+		self.send("POST", f"/questions/{a}/split", {"text": "New part", "title": "Own title", "revision": rev})
+		n = self.get(a)["split_into"][0]
+		new = self.get(n)
+		self.assertEqual((new["title"], new["chat"], new["split_from"]), ("Own title", True, a))
+		self.send("POST", f"/questions/{a}/split", {"text": "Stale", "revision": rev - 1}, 409)
+
+	def test_split_conversation(self):
+		a = self.add("Material", "First?", "--topic", "Materials", "--new-topic")
+		self.ok("q-answer", a, "Middle")
+		self.ok("q-reply", a, "Last")
+		old = self.get(a)
+		self.assertEqual([m["text"] for m in old["messages"]], ["First?", "Middle", "Last"])
+		reply = self.send("POST", f"/questions/{a}/split", {"text": "New draft", "revision": old["revision"]})
+		child = self.get(reply["question_id"])
+		self.assertEqual(child["topic"], "Materials")
+		self.assertEqual(child["exchange_count"], 1)
+		self.assertEqual([(m["side"], m["time"], m["text"], m["from"], m["copied"]) for m in child["messages"][:-1]],
+		                 [(m["side"], m["time"], m["text"], a, True) for m in old["messages"]])
+		last = child["messages"][-1]
+		self.assertEqual((last["side"], last["text"], last.get("copied", False)), ("author", "New draft", False))
+		self.assertEqual(self.get(a)["messages"], old["messages"])
+
+	def test_split_after_merge(self):
+		a, b = self.add("Main thread", "Mine?"), self.add("Tab only", "Theirs?")
+		self.ok("q-merge", a, b)
+		self.assertIn(f"merged into Q{a}", self.refused("q-split", b, "Wrong tab"))
+		self.ok("q-split", a, "Next?")
+		child, = self.get(a)["split_into"]
+		self.ok("q-split", child, "Final?")
+		last, = self.get(child)["split_into"]
+		self.assertEqual([(m["text"], m.get("from")) for m in self.get(last)["messages"]],
+		                 [("Mine?", a), ("Next?", child), ("Final?", None)])
+		self.assertEqual(self.get(a)["merged"], [b])
+
+	def test_split_media(self):
+		from base64 import b64decode
+		picture = Path(F.PROJ, "sample.gif")
+		picture.write_bytes(b64decode("R0lGODlhAQABAAAAACwAAAAAAQABAAA="))
+		Path(F.PROJ, "details.md").write_text("Brief notes", encoding="utf-8")
+		a = self.add("Reference", "Read details.md", "--picture", str(picture))
+		self.ok("q-split", a, "Separate notes")
+		child, = self.get(a)["split_into"]
+		self.ok("q-merge", child, a)
+		for n in (a, child):
+			q = self.get(n)
+			p, = q["pictures"] + q["earlier_pictures"]
+			self.assertEqual(p["name"], picture.name)
+			for url, content in ((f"pictures/{p['index']}", picture.read_bytes()), ("file?reference=details.md", b"Brief notes")):
+				code, _, raw = self.client.request("GET", f"/api/v2/questions/{n}/{url}")
+				self.assertEqual((code, raw), (200, content))
+
+	def test_tab_order(self):
+		a, b, c, d = [self.add("Tab " + s) for s in "ABCD"]
+		for target, source in ((a, d), (b, c), (a, b)):
+			self.ok("q-merge", target, source)
+		self.assertEqual(self.get(a)["merged"], [d, c, b])
+		self.assertEqual(self.get(c)["merged_into"], a)
+
+	def test_search_history(self):
+		a, b = self.add("Current"), self.add("Prior", "Tamarind?")
+		self.ok("q-merge", a, b)
+		for query in (f"Q{b}", "Tamarind"):
+			url = f"/questions/search?q={query}&keywords=1"
+			found = {r["id"]: r for r in self.send("GET", url)["items"]}
+			self.assertEqual(found[b]["merged_into"], a)
+			self.assertNotIn(b, [r["id"] for r in self.send("GET", url + f"&for={a}")["items"]])
+		self.assertIn(f"into={a}", self.ok("q-history", b))
+
+	def test_pending_author(self):
+		a, b = self.add("Receiving"), self.add("Pending")
+		self.ok("q-answer", b, "Consider the estimate")
+		self.ok("q-show", b)
+		self.assertFalse(self.get(b)["answer_handled"])
+		self.ok("q-merge", a, b)
+		self.assertIn(f"act on it in Q{a}", self.ok("inbox", "--all"))
+		self.ok("q-handled", b, "Considered")
+		self.assertTrue(self.get(b)["messages"][-1]["handled"])
+
+	def test_retry(self):
+		a = self.add("Retry split")
+		with patch.dict(F.ENV, SMK_REQUEST_ID="a" * 32):
+			self.ok("q-split", a, "Only once")
+			child, = self.get(a)["split_into"]
+			tkit.drop_ledger_database(state=F.STATE)
+			self.ok("q-split", a, "Only once")
+		self.assertEqual(self.get(a)["split_into"], [child])
+		self.assertEqual(self.get(child)["split_from"], a)
+
+	def test_stale_target(self):
+		a, b = self.add("Changed"), self.add("Untouched")
+		body = {"other": b, "revision": self.get(a)["revision"], "other_revision": self.get(b)["revision"]}
+		self.ok("q-answer", a, "Changed my mind")
+		from smk.dashboard import actions_questions
+		with patch.object(actions_questions, "_question_write") as writer:
+			self.send("POST", f"/questions/{a}/merge", body, 409)
+			writer.assert_not_called()
+		self.assertTrue(self.get(b)["open"])
+
+	def test_unknown_and_batch_numbers(self):
+		a, missing = self.add("Known"), 99999999
+		for args in (("q-merge", a, missing), ("q-merge", missing, a), ("q-split", missing, "Text"),
+		             ("q-merge", a, f"{a},{missing}"), ("q-merge", a, a, missing)):
+			self.refused(*args)
+		self.assertNotIn("merged_into", self.get(a))
+		self.assertNotIn("merged", self.get(a))
+
+	def test_cross_project_api(self):
+		a = self.add("Local only")
+		b = self.add("Far away", "Where?", "--project", "otherproj")
+		body = {"other": b, "revision": self.get(a)["revision"], "other_revision": self.get(b)["revision"]}
+		self.send("POST", f"/questions/{a}/merge", body, 422)
+		self.assertTrue(self.get(b)["open"])
+		self.assertNotIn("merged", self.get(a))
+
+	def test_read_and_bookmark(self):
+		a, b = self.add("Read here"), self.add("Bookmarked there")
+		self.ok("q-read", a)
+		self.send("PATCH", f"/questions/{b}/bookmark", {"bookmarked": True})
+		self.ok("q-merge", a, b)
+		kept, tab = self.get(a), self.get(b)
+		self.assertEqual((kept["read"], kept["bookmarked"]), (True, False))
+		self.assertEqual((tab["read"], tab["bookmarked"]), (None, True))
+		self.send("PATCH", f"/questions/{b}/bookmark", {"bookmarked": False})
+		self.assertFalse(self.get(b)["bookmarked"])
+
+	def test_closed_source_and_receipt(self):
+		a, b = self.add("Live"), self.add("Already closed")
+		self.ok("q-answer", b, "Yes")
+		self.ok("q-handled", b, "Recorded")
+		self.ok("q-done", b, "Finished")
+		old = self.get(b)
+		self.assertEqual(old["turn"], "closed")
+		out = self.ok("q-merge", a, b)
+		self.assertNotIn("act on it", out)
+		self.assertNotIn("repeat it", out)
+		self.assertEqual(self.get(b)["messages"], old["messages"])
+		self.assertTrue(self.get(a)["open"])
+		self.refused("q-reopen", b, "Again?")
+
+	def test_decision_export(self):
+		a = self.add("Unrelated topic")
+		b = self.add("Exported", "Publish?", "--topic", "Editorial", "--new-topic")
+		info = self.send("POST", f"/questions/{b}/export", {"auto": "on", "revision": self.get(b)["revision"]})
+		path = Path(F.PROJ, info["decision_export"]["path"])
+		self.ok("q-answer", b, "Publish in June")
+		self.ok("q-show", b)
+		self.ok("q-merge", a, b)
+		self.assertEqual(self.get(b)["topic"], "Editorial")
+		self.assertEqual(self.get(a)["topic"], "")
+		self.assertEqual(path.read_text(encoding="utf-8").count("> Publish in June"), 1)
+
+	def test_linked_tasks(self):
+		t, u = self.task("Original link"), self.task("Added link")
+		a = self.add("Recipient")
+		b = self.add("Two links", "Ready?", "--task", str(t))
+		self.ok("t-link", u, "--q", b)
+		self.ok("q-split", b, "Other idea")
+		child, = self.get(b)["split_into"]
+		self.assertEqual(self.get(child)["linked_tasks"], [])
+		self.ok("q-merge", a, b)
+		self.assertEqual({r["id"] for r in self.get(b)["linked_tasks"]}, {t, u})
+		before = self.get(b)["messages"]
+		self.ok("t-done", u, "Delivered the result")
+		self.assertIn("Delivered the result", self.get(a)["messages"][-1]["text"])
+		self.assertEqual(self.get(b)["messages"], before)
+
+	def test_script_buttons(self):
+		Path(F.PROJ, "local.sh").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+		a, b = self.add("No buttons"), self.add("Actions")
+		self.ok("q-action", b, "--action", "Inspect", "local.sh")
+		self.assertTrue(self.get(b)["scripts_active"])
+		self.ok("q-merge", a, b)
+		tab = self.get(b)
+		self.assertEqual([s["label"] for s in tab["scripts"]], ["Inspect"])
+		self.assertFalse(tab["scripts_active"])
+		self.assertEqual(self.get(a)["scripts"], [])
+
+	def test_imported_source(self):
+		a = self.add("Current ledger")
+		b = max(self.ledger.question_snapshot()[3]) + 1
+		self.ledger.ledger_append([{"kind": "q", "id": b, "event": "add", "imported": True, "asked": "2020-04-01",
+		                            "title": "Original", "text": "Earlier?", "raw": f"### Q{b} | Original\n- Question: Earlier?\n- Status: open\n"}])
+		self.ok("q-merge", a, b)
+		old = self.get(b)
+		self.assertEqual(old["merged_into"], a)
+		self.assertEqual([(m["text"], m["time"]) for m in old["messages"]], [("Earlier?", "2020-04-01")])
+
+	def test_busy_merge(self):
+		import sqlite3
+		from contextlib import closing
+		from smk.base.errors import KitError
+		from smk.ledger import database, store
+		a, b = self.add("Locked"), self.add("No partial merge")
+		path = Path(F.ENV["MASTER_LEDGER_FILE"])
+		before = path.read_bytes()
+		with closing(sqlite3.connect(store._database_for(str(path)))) as other, patch.object(database, "BUSY_MS", 0):
+			other.execute("BEGIN IMMEDIATE")
+			with self.assertRaisesRegex(KitError, "busy"):
+				self.ledger.q_merge(a, b)
+		self.assertEqual(path.read_bytes(), before)
+		self.assertTrue(self.get(b)["open"])
+
+	def test_interrupted_split(self):
+		from smk.ledger import database
+		a = self.add("Recover")
+		path = Path(F.ENV["MASTER_LEDGER_FILE"])
+		before = path.read_bytes()
+		# The text line has reached disk, but the index transaction has not committed.
+		with patch.object(database, "_apply", side_effect=SystemExit("interrupted")):
+			with self.assertRaisesRegex(SystemExit, "interrupted"):
+				self.ledger.q_split(a, "Recovered draft")
+		self.assertEqual(len(path.read_bytes()[len(before):].splitlines()), 1)
+		child, = self.get(a)["split_into"]
+		self.assertEqual(self.get(child)["split_from"], a)
+		self.ok("q-read", a)
+		self.assertEqual(self.get(a)["split_into"], [child])
+		self.assertEqual(self.get(child)["messages"][-1]["text"], "Recovered draft")
+
+	def test_rebuild(self):
+		from smk.ledger import database, store
+		a, b = self.add("Retained"), self.add("Apricot")
+		t = self.task("Dependent")
+		self.ok("t-block", t, "--on", f"Q{b}")
+		self.ok("q-merge", a, b)
+		self.ok("q-split", a, "Apricot notes")
+		child, = self.get(a)["split_into"]
+
+		def snapshot():
+			return ([self.get(n) for n in (a, b, child)], self.ok("t-show", t),
+			        self.send("GET", "/questions/search?q=Apricot&keywords=1")["items"])
+
+		before = snapshot()
+		path = F.ENV["MASTER_LEDGER_FILE"]
+		db = store._database_for(path)
+		tkit.drop_ledger_database(ledger=path)
+		self.assertFalse(Path(db).exists())
+		database.rebuild(path, db)
+		self.assertEqual(snapshot(), before)
+
+	def test_split_requires_revision(self):
+		a = self.add("Unsynchronised")
+		self.send("POST", f"/questions/{a}/split", {"text": "Missing revision"}, 400)
+		self.assertNotIn("split_into", self.get(a))
+
+	def test_merged_controls(self):
+		a, b = self.add("Keep"), self.add("Read only")
+		self.ok("q-merge", a, b)
+		tab = self.get(b)
+		self.assertEqual((tab["can_edit_title"], tab["can_set_project"]), (False, False))
+
+	def test_choice_buttons(self):
+		a, b = self.add("Keep open"), self.add("Pick", "Which?\n(a) Red\n(b) Green")
+		choices = self.get(b)["options"]
+		self.assertEqual(len(choices), 2)
+		self.ok("q-merge", a, b)
+		tab = self.get(b)
+		self.assertEqual((tab["options"], tab["choices"]), ([], choices))
+
+	def test_late_wait(self):
+		from smk.base.errors import KitError
+		from smk.ledger import append
+		t = self.task("Late dependency")
+		a, b = self.add("Already done"), self.add("Still needed")
+		self.ok("q-done", a, "Done")
+		save = append.ledger_append
+
+		def arrive(*args, **kwargs):
+			self.ok("t-block", t, "--on", f"Q{b}")
+			return save(*args, **kwargs)
+
+		with patch.object(append, "ledger_append", arrive), self.assertRaises(KitError):
+			self.ledger.q_merge(a, b)
+		self.assertTrue(self.get(b)["open"])
+		self.assertEqual(self.get(b)["blocking_tasks"], [t])
+
+	def test_late_author_message(self):
+		from smk.base.errors import KitError
+		from smk.ledger import append
+		a, b = self.add("Target"), self.add("Awaiting response")
+		rev = self.get(b)["revision"]
+		save = append.ledger_append
+
+		def arrive(*args, **kwargs):
+			self.send("POST", f"/questions/{b}/answer", {"answer": "New information", "revision": rev})
+			return save(*args, **kwargs)
+
+		with patch.object(append, "ledger_append", arrive), self.assertRaises(KitError):
+			self.ledger.q_merge(a, b)
+		source = self.get(b)
+		self.assertNotIn("merged_into", source)
+		self.assertEqual(source["messages"][-1]["text"], "New information")
+
+	def test_open_dialog_links(self):
+		"""A second page needs a change on the open row to know that its links are stale."""
+		a, b = self.add("Still open"), self.add("Joined elsewhere")
+
+		def row():
+			return next(q for q in self.send("GET", "/questions")["open"] if q["id"] == a)
+
+		before = row()
+		self.ok("q-merge", a, b)
+		merged = row()
+		self.ok("q-split", a, "New branch")
+		split = row()
+		self.assertEqual((merged != before, split != merged), (True, True))
+
+	def test_dashboard_retry(self):
+		a = self.add("Page retry")
+		url = f"/api/v2/questions/{a}/split"
+		headers = {"Content-Type": "application/json", "Origin": "http://127.0.0.1:8000", "X-SMK-Request-Id": "b" * 32}
+		body = json.dumps({"text": "Once", "revision": self.get(a)["revision"]}).encode()
+		code, _, raw = self.client.request("POST", url, headers, body)
+		self.assertEqual(code, 200, raw)
+		child = json.loads(raw)["data"]["question_id"]
+		code, _, replayed = self.client.request("POST", url, dict(headers, **{"X-SMK-Request-Age": "1"}), body)
+		self.assertEqual(code, 200, replayed)
+		self.assertEqual(json.loads(replayed)["data"]["question_id"], child)
+		self.assertEqual(self.get(a)["split_into"], [child])
+
+	def test_search_passages(self):
+		from smk.dashboard import embedding_queue, embedding_sources
+		a, b = self.add("Curator", "Earlier prompt"), self.add("Gallery", "Tab text")
+		cursor, _ = embedding_queue._changes(None)
+		self.ok("q-merge", a, b)
+		self.ok("q-split", a, "--title", "Branch", "Later draft")
+		child, = self.get(a)["split_into"]
+		self.assertIn(child, embedding_queue._changes(cursor)[1])
+		self.assertIn("Tab text", "\n".join(embedding_sources.question_texts({b})))
+		passages = "\n".join(embedding_sources.question_texts({child}))
+		self.assertIn("Earlier prompt", passages)
+		self.assertIn("Later draft", passages)
+
+	def test_a_copied_answer_frees_no_task(self):
+		t = self.task("Needs its own answer")
+		a = self.add("Answered whole")
+		self.ok("q-answer", a, "yes")
+		self.ok("q-show", a)
+		self.ok("q-split", a, "And the other part?")
+		n, = self.get(a)["split_into"]
+		self.ok("t-block", t, "--on", f"Q{n}")
+		self.ok("q-done", n, "not needed")
+		self.assertIn(f"Blocked by: Q{n}", self.ok("t-show", t))
+		self.ok("q-reopen", n, "Which part?")
+		self.ok("q-answer", n, "the second")
+		self.ok("q-handled", n)
+		self.ok("q-done", n, "noted")
+		self.assertNotIn("Blocked by", self.ok("t-show", t))
+
+	def test_split_takes_the_pictures_shown_now(self):
+		from base64 import b64decode
+		old, new = Path(F.PROJ, "split-old.gif"), Path(F.PROJ, "split-new.gif")
+		for path in (old, new):
+			path.write_bytes(b64decode("R0lGODlhAQABAAAAACwAAAAAAQABAAA="))
+		a = self.add("Pictures to split", "Old prompt?", "--picture", str(old))
+		self.ok("q-edit", a, "--picture", str(new))
+
+		def shown(n):
+			q = self.get(n)
+			return [p["name"] for p in q["pictures"] + q["earlier_pictures"]]
+		self.assertEqual(shown(a), [new.name])
+		self.ok("q-split", a, "New master prompt?")
+		by_author = self.send("POST", f"/questions/{a}/split", {"text": "New author prompt", "revision": self.get(a)["revision"]})["question_id"]
+		by_master = self.get(a)["split_into"][0]
+		self.assertEqual((shown(by_master), shown(by_author)), ([new.name], [new.name]))
+		self.assertEqual((self.get(by_master)["question"], self.get(by_author)["question"]), ("New master prompt?", "New author prompt"))
+
+	def test_the_page_tells_when_the_master_got_no_message(self):
+		from smk.dashboard import actions_questions
+		a, b = self.add("Inbox target"), self.add("Inbox source")
+		run = actions_questions.subprocess.run
+
+		def offline(command, *args, **kwargs):
+			at = command.index("-c") + 1
+			broken = "import master\ndef broken(*a, **k): raise OSError('offline')\nmaster.post = broken\n"
+			return run([*command[:at], command[at].replace("import master\n", broken, 1), *command[at + 1:]], *args, **kwargs)
+		with patch.object(actions_questions.subprocess, "run", offline):
+			made = self.send("POST", f"/questions/{a}/split", {"text": "Unheard", "revision": self.get(a)["revision"]})
+			merged = self.send("POST", f"/questions/{a}/merge", {"other": b, "revision": self.get(a)["revision"], "other_revision": self.get(b)["revision"]})
+		for n, data in ((self.get(a)["split_into"][0], made), (b, merged)):
+			self.assertEqual(data, {"question_id": n, "message": f"Q{n} saved. Inbox notification unavailable. Do not resend."})
+
+	# ---- similar
+	def drain(self):
+		"""What the dashboard's worker does after a write."""
+		self.ledger.drain_similar()
+
+	def similar(self, n):
+		self.drain()
+		return [row["id"] for row in self.get(n).get("similar", [])]
+
+	def test_similar_by_words_and_master_entries(self):
+		a = self.add("Zebra crossing paint", "Which zebra crossing paint?")
+		b = self.add("Paint for the zebra crossing", "Zebra crossing paint again?")
+		c = self.add("Lunar telescope", "Buy a telescope?")
+		far = self.add("Zebra crossing paint elsewhere", "Which zebra crossing paint?", "--project", "otherproj")
+		self.assertEqual(self.similar(a), [b])
+		self.assertEqual(self.similar(c), [])
+		self.assertNotIn(far, self.similar(b))
+		self.ok("q-similar", a, c, "one order")
+		self.drain()
+		rows = self.get(a)["similar"]
+		self.assertEqual([(r["id"], r["reason"]) for r in rows], [(c, "one order"), (b, "")])
+		self.assertIn(f"Q{c}", self.ok("q-similar", a))
+		self.ok("q-similar", a, c, "--remove")
+		self.assertEqual(self.similar(a), [b])
+		self.ok("q-merge", a, b)
+		self.assertEqual(self.similar(a), [])
+
+	def test_opening_a_question_computes_nothing(self):
+		a = self.add("Quiet reading", "Read only?")
+		path = Path(F.STATE, "question-similar.json")
+		self.drain()
+		before = path.read_bytes(), path.stat().st_mtime_ns
+		self.get(a)
+		self.assertEqual(before, (path.read_bytes(), path.stat().st_mtime_ns))
+
+	def test_a_write_only_notes_and_the_lists_equal_a_full_run(self):
+		path = Path(F.STATE, "question-similar.json")
+		self.drain()
+		path.unlink(missing_ok=True)
+		a = self.add("Harbour crane colour", "Which harbour crane colour?")
+		b = self.add("Colour of the harbour crane", "Harbour crane colour again?")
+		c = self.add("Harbour crane height", "How high is the harbour crane?")
+		self.ok("q-show", a)
+		self.ok("q-write", a, "Which colour has the harbour crane now?", "--replace")
+		self.assertFalse(path.exists(), "a write made the lists itself")
+		self.drain()
+		made = json.loads(path.read_text(encoding="utf-8"))
+		every = {int(n) for n in self.ledger.question_snapshot()[3]}
+		path.unlink()
+		self.ledger.api.refresh_similar(every)
+		full = json.loads(path.read_text(encoding="utf-8"))
+		for n in map(str, (a, b, c)):
+			self.assertEqual(made[n], full[n])
+		self.assertTrue(made[str(a)]["items"])
+		d = self.add("Harbour crane driver", "Who drives the harbour crane?")
+		self.assertIn(f"Q{d} ", self.ok("q-similar", a))	# the command makes the noted lists itself
+
+	def test_the_dashboard_worker_makes_the_noted_lists(self):
+		from threading import Event
+		from smk.dashboard import embedding_queue, question_search
+		self.drain()
+		a = self.add("Orchard ladder rental", "Rent the orchard ladder?")
+		b = self.add("Rental of an orchard ladder", "Orchard ladder rental again?")
+		stop, wake = Event(), Event()
+		with patch.object(wake, "wait", side_effect=lambda _delay: stop.set()), \
+		     patch.object(embedding_queue, "page_open", return_value=True), \
+		     patch.object(question_search, "embedding_plan", return_value=(None, False, False)):
+			embedding_queue._run(stop, wake)
+		self.assertIn(b, [row["id"] for row in self.get(a)["similar"]])
+
+	def test_similar_numbers_stay_noted_when_the_lists_fail(self):
+		from smk.ledger import similar
+		self.drain()
+		a = self.add("Signal flag supplier", "Who supplies signal flags?")
+		b = self.add("Supplier of the signal flag", "Signal flag supplier again?")
+		with patch.object(similar, "refresh", side_effect=OSError("disk full")):
+			self.assertRaises(OSError, self.drain)
+		self.assertIn(b, self.similar(a))
+
+	def test_similar_with_embeddings(self):
+		a = self.add("Vehicle upkeep", "Who repairs it?")
+		b = self.add("Automobile mechanic", "Whom do we call?")
+		self.assertNotIn(b, self.similar(a))	# no shared words
+		from smk.dashboard import embedding_sources, question_search
+		close = ("Vehicle upkeep", "Automobile mechanic")
+
+		def vectors(_key, texts, _deadline):
+			return "model", [[1.0, 0.0] if any(word in text for word in close) else [0.0, 1.0] for text in texts]
+		with patch.object(question_search, "local_vectors", side_effect=vectors):
+			embedding_sources.similar_questions("key", [a])
+		self.assertIn(b, self.similar(a))
+		self.assertIn(a, self.similar(b))
+		with patch.object(question_search, "local_vectors", return_value=None):
+			embedding_sources.similar_questions("key", [a])	# no local model: the list stays
+		self.assertIn(b, self.similar(a))
+
+
+if __name__ == "__main__":
+	unittest.main(argv=sys.argv[:1])

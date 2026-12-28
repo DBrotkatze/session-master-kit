@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Dashboard port choice (any OS, Python 3.8+, stdlib only): without --port try the last bound port before searching from the start port; an explicit
+"""Dashboard port choice (any OS, Python 3.12+, stdlib only): without --port try the last bound port before searching from the start port; an explicit
 taken port is one stderr line and a non-zero exit, a running dashboard of the same kit is announced and not started twice (dashboard.py and
 kit_cli.py), `--stop` stops only that dashboard, a restart keeps the port, a stale pid file is ignored. The start port is injected
 (SESSION_MASTER_DASHBOARD_START_PORT) so no check touches port 8765; every run has its own kit copy and state folder.

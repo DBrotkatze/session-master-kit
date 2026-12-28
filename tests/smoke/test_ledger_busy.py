@@ -92,11 +92,13 @@ class LedgerBusy(unittest.TestCase):
         self.assertEqual(seen, ["database is locked"])
         self.assertEqual(self.saved(), [1, 2])
 
-    def test_other_database_errors_stay(self):
+    def test_other_database_errors_are_named(self):
         broken = sqlite3.OperationalError("disk I/O error")
-        with patch.object(self.D, "_apply", side_effect=broken), self.assertRaises(sqlite3.OperationalError):
+        with patch.object(self.D, "_apply", side_effect=broken), self.assertRaises(self.KitError) as raised:
             self.publish("second")
-        self.assertEqual(len(Path(self.path).read_bytes().splitlines()), 2)	# the file keeps it, the next write imports it
+        self.assertIn("cannot be written (disk I/O error); nothing was saved", str(raised.exception))
+        self.assertEqual(len(Path(self.path).read_bytes().splitlines()), 1)	# the appended line is cut back
+        self.assertEqual(self.publish("second")["n"], 2)
 
     def busy_after_append(self):
         """A write whose line is in the file when SQLite answers busy; returns the message."""

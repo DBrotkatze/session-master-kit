@@ -67,41 +67,11 @@ CONF = {"log_max_mb": 0.001, "log_keep": 3, "temp_days": 2, "state_days": 30}
 ok = tkit.ok
 
 
-def put(path, text="x"):
-	"""Write TEXT to PATH (folders are made) and return PATH."""
-	os.makedirs(os.path.dirname(path), exist_ok=True)
-	with open(path, "w", encoding="utf-8", newline="") as f:
-		f.write(text if isinstance(text, str) else json.dumps(text))
-	return path
-
-
-def folder(name, root=TMP):
-	"""Make a folder NAME in ROOT with one file and return its path."""
-	put(os.path.join(root, name, "sub", "file.txt"), "data")
-	return os.path.join(root, name)
-
-
 def child(code, *args, **kw):
 	"""Start a Python helper process that ends with the test."""
 	c = subprocess.Popen([sys.executable, "-I", "-c", code] + list(args), stdin=subprocess.DEVNULL, **kw)
 	CHILDREN.append(c)
 	return c
-
-
-def snapshot(root):
-	"""Return {path: (mode, change times, content or link target)} of everything below ROOT, without the cache of compiled code."""
-	out = {}
-	for dp, dn, fn in os.walk(root):
-		dn[:] = [n for n in dn if n != "pycache"]
-		for n in dn + fn:
-			p = os.path.join(dp, n)
-			st = os.lstat(p)
-			try:
-				body = os.readlink(p) if os.path.islink(p) else open(p, "rb").read() if stat.S_ISREG(st.st_mode) else None
-			except PermissionError:	# Windows: locked by a helper process
-				body = "locked"
-			out[p] = (st.st_mode, st.st_mtime_ns, 0 if WIN else st.st_ctime_ns, body)
-	return out
 
 
 def can_link():

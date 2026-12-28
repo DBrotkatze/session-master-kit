@@ -143,6 +143,22 @@ def quota_snapshot(provider):
 	return submod("provider_quota").probe_provider_quota(provider, home.STATE, home.CONFIG, force_refresh=refresh)
 
 
+def review_provider():
+	"""-> the provider reviews go to (`reviews.prefer_codex`), while it can run and has allowance left; else None."""
+	reviews = home.CONFIG.get("reviews")
+	if not isinstance(reviews, dict) or reviews.get("prefer_codex") is not True:
+		return None
+	provider = home.P.get_provider("gpt")
+	if not provider.agent_executable("codex"):
+		return None
+	try:
+		check_quota(provider.NAME)
+	except ValueError as ex:
+		print("# review: Codex not preferred: %s" % ex, file=sys.stderr)
+		return None
+	return provider.NAME
+
+
 def check_quota(provider):
 	"""Use the same live, cached and manual quota signals as the dashboard."""
 	quota = quota_snapshot(provider)

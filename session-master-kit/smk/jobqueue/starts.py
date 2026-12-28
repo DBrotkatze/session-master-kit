@@ -6,7 +6,6 @@ expect, when (the conditions), passed (what stays accepted), held (its own hold)
 said no: not again before that time), told (what the master was woken for). A reminder is a row of kind "next": it has no room, provider or approval, only conditions and a text."""
 import hashlib
 import json
-import hashlib
 import os
 import re
 import shutil
@@ -21,6 +20,7 @@ from smk.base.errors import KitError
 from smk.base.flat import submod
 from smk.jobqueue import plan
 from smk.jobqueue import store
+from smk.agents import registry
 from smk.session import agent_asks
 from smk.session import disk_guard
 from smk.session import home
@@ -40,6 +40,13 @@ KIT_SENDERS = ("agent-report", "dashboard", "maintenance", "master-hooks", "ques
 STOP = chain._STOP
 _ANSWER = re.compile(r"\(?([a-z])\)?(?:[ \t.:]+(.*))?", re.S | re.I)
 _NAMED = re.compile(r"[`\"']((?:/)[^`\"'\n]+)[`\"']|(?<![\w.~:/$}>*-])(/[\w.@+-]+(?:/[\w.@+-]+)+)(/?[*?<{\[$]?)")
+_FILE = re.compile(r"[`\"']([^`\"'\n]+)[`\"']|(?<![\w.~:/\\$}>*-])((?:[A-Za-z]:[\\/]|/|\.[\\/])?[\w.@+-]+(?:[\\/][\w.@+-]+)+|[\w.@+-]*\.\w+)([\\/]?[*?<{\[$]?)")
+_CLAUSE = re.compile(r"\n|(?<=[.;])\s+|\s+but\s+|,?\s+(?:and|then)\s+(?=read\b)|,\s+(?=(?:do not|don't|never|must not|only read)\b)", re.I)
+_READ_ONLY = re.compile(r"\bread[- ]only\b|\bonly read\b|\b(?:do not|don't|never|must not) (?:change|edit|write|touch|modify)\b", re.I)
+_READ = re.compile(r"\W*(?:\d+\W+)?read\b", re.I)
+# a verb, not a part of a file name
+_CHANGE = re.compile(r"(?:(?<![\w./\\-])|(?<=\bread/))(?:chang|fix|edit|writ|add|append|updat|extend|repair|creat|correct|complet|renam|remov|delet|replac)\w*(?![\w-]*[./\\-]\w)", re.I)
+POSTED = " [the job posted to the master: it counts as done when the posts are read]"
 _WELL = {}	# (job, run id) -> the line of a run that ended well
 
 
@@ -85,7 +92,7 @@ class Facts:
 
 	def __init__(self, state, now=None):
 		self.state, self.now = state, now or time.time()
-		self._posts = self._values = None
+		self._posts = self._unread = self._values = self._threads = None
 
 	def values(self):
 		if self._values is None:
@@ -94,10 +101,23 @@ class Facts:
 			self._values = revisions.load(places.ledger_path()).values
 		return self._values
 
+	def threads(self):
+		"""The question threads, for what only they tell: whether a closed question was answered."""
+		if self._threads is None:
+			submod("ledger")
+			from smk.ledger import replay, store as ledger_store
+			self._threads = replay.question_threads(ledger_store.ledger_events(False))
+		return self._threads
+
 	def posts(self):
 		if self._posts is None:
-			self._posts = inbox.read_inbox(wait=2)[0]
+			self._posts, read = inbox.read_inbox(wait=2)
+			self._unread = [p for p in self._posts[read:] if not p.get("handled")]
 		return self._posts
+
+	def unread(self):
+		self.posts()
+		return self._unread
 
 	def entry(self, job):
 		return next((e for e in agent_asks.rows() if e.get("agent") == job), None)
@@ -116,10 +136,11 @@ def condition(ref, row, facts):
 		return _task(ref, facts)
 	if re.fullmatch(r"Q\d+(=[a-z])?", ref):
 		return _question(ref, row, facts)
-	if word == "job":
-		return _job(int(arg), row, facts)
-	if word == "agent":
-		return _agent(arg, row, facts)
+	if word in ("job", "agent"):
+		verdict, text = _job(int(arg), row, facts) if word == "job" else _agent(arg, row, facts)
+		if text.endswith(POSTED) and ref in row["start"]["passed"] and row["start"]["passed"][ref] == _run_of(ref, facts):
+			return "ok", ""
+		return verdict, text
 	if word == "date":
 		from smk.base import timefmt
 		stamp = timefmt.parse_local(arg)
@@ -153,6 +174,11 @@ def _question(ref, row, facts):
 	question = values.get(number)
 	if not question:
 		return "never", "%s is not in the ledger" % number
+	if question.get("turn") == "closed":
+		submod("ledger")
+		from smk.ledger import item_facts
+		if item_facts.unanswered(facts.threads(), int(number[1:])):
+			return "never", "%s was closed without an answer" % number
 	answer, prompt = None, ""
 	for i in range(question.get("last", 0), 0, -1):
 		turn = values.get("%s/%d" % (number, i)) or {}
@@ -180,6 +206,23 @@ def _question(ref, row, facts):
 	if any(other in r["start"]["when"] for r in facts.state["jobs"] if r["kind"] in KINDS and r["id"] != row["id"] and "start" in r):
 		return "drop", "%s was answered with (%s)" % (number, choice)
 	return "never", "%s was answered with (%s), not (%s)" % (number, choice, want)
+
+
+def _run_of(ref, facts):
+	"""The id of the newest run of the agent that the condition REF (agent JOB, job N) names, when it has ended, or None."""
+	word, _, arg = ref.partition(" ")
+	other = store.job(facts.state, int(arg)) if word == "job" else None
+	entry = facts.entry(((other or {}).get("start") or {}).get("job") if word == "job" else arg)
+	return entry.get("run_id") or entry.get("added") if entry and not running(entry) else None
+
+
+def accepts(ref, row, facts):
+	"""What a release of ROW notes for its condition REF, which then holds: the present answer when it has a remark; the run of an
+	agent that ended well but whose posts are not read yet. None: a release does not change this condition."""
+	verdict, text = condition(ref, row, facts)
+	if verdict == "ask":
+		return answer_now(ref, facts)
+	return _run_of(ref, facts) if verdict == "failed" and text.endswith(POSTED) else None
 
 
 def answer_now(ref, facts):
@@ -220,7 +263,7 @@ def _job(number, row, facts):
 		return "never", "job %d was cancelled" % number
 	if other["kind"] == "agent" and "start" in other:
 		verdict, text = _agent(other["start"]["job"], row, facts)
-		if verdict == "ok" and other["state"] != "done":	# an earlier run of the same name does not count
+		if other["state"] != "done" and (verdict == "ok" or text.endswith(POSTED) and not str(other["why"]).endswith(POSTED)):	# another run of the same name does not count
 			verdict, text = "failed", "waits for job %d, which failed" % number
 		return verdict, text and ("job %d: %s" % (number, text) if not text.startswith("waits for job") else text)
 	return ("ok", "") if other["state"] == "done" else ("never", "job %d failed" % number)
@@ -251,25 +294,28 @@ def running(entry):
 
 
 def verdict_of(entry, facts):
-	"""(ended well, line) of an ended run by the rule of the chains: exit 0, STATUS: DONE, `QUESTIONS: none`, no post to the master."""
+	"""(ended well, line) of an ended run by the rule of the chains: exit 0, STATUS: DONE, `QUESTIONS: none`; and every post of it to
+	the master is read."""
 	job, key = entry["agent"], (entry["agent"], entry.get("run_id"))
 	if key in _WELL:
 		return True, _WELL[key]
 	rc = entry.get("worker_rc") if entry.get("worker_exit") or not entry.get("worker_pid") else 1
 	ok, line = chain.job_result(job, rc or 0, float("inf"))
-	if ok and any(p.get("from") == job and agent_asks.of_run(entry, p) for p in facts.posts() + _archived(job)):
-		ok, line = False, line + " [the job posted to the master]"
+	if ok and any(p.get("from") == job and agent_asks.of_run(entry, p) for p in facts.unread()):
+		ok, line = False, line + POSTED
 	if ok and entry.get("run_id"):
 		_WELL[key] = line
 	return ok, line
 
 
-def _archived(job):
-	folder, sf, found = os.path.join(os.path.dirname(master_lock.INBOX), "archive"), PC.state_files(), []
-	names = sorted(os.listdir(folder)) if os.path.isdir(folder) else []
-	for name in names:
-		if name.startswith("master-inbox-") and name.endswith(".jsonl"):
-			found += [p for _, p, _ in sf.read_jsonl(os.path.join(folder, name), sf.is_object, errors="replace") if p and p.get("from") == job]
+def read_by_now(state, facts):
+	"""The numbers of the agent rows that failed only because a post to the master was not read, when all of them are read now."""
+	found = []
+	for row in state["jobs"]:
+		if row["kind"] == "agent" and "start" in row and row["state"] == "failed" and row["state_dir"] == home.STATE and str(row["why"]).endswith(POSTED):
+			entry = facts.entry(row["start"]["job"])
+			if entry and owns(row, entry) and verdict_of(entry, facts)[0]:
+				found.append(row["id"])
 	return found
 
 
@@ -304,6 +350,35 @@ def named_files(text, work, job):
 		top = "/" + path.strip("/").split("/")[0]
 		if "/" in path.strip("/") and os.path.isdir(top) and not home.under(path, work) and os.path.basename(path) != job + ".md":
 			found.append(path)
+	return list(dict.fromkeys(found))
+
+
+def writable_files(text, root, work, job):
+	"""The files that a brief names for a change: absolute paths (also of Windows) and paths from the working folder ROOT, without folders,
+	patterns, the job's own work folder and its status file. A clause that says read-only, "do not change" or only "read" gives none;
+	one that reads files and then changes others gives the others."""
+	found = []
+	for clause in _CLAUSE.split(text):
+		if _READ_ONLY.search(clause):
+			continue
+		if _READ.match(clause):
+			change = _CHANGE.search(clause)
+			if not change:
+				continue
+			rest = clause[change.start():]
+			if _FILE.search(rest) and not re.match(r"\w+\s+(?:it|them)\b", rest):	# "read A and edit B": only B
+				clause = rest
+		for m in _FILE.finditer(clause):
+			path = (m[1] or m[2]).rstrip(".,;:")
+			if not path or re.search(r"[*?<>{}\[\]$|]", path) or m[3] and m[3].strip("/\\"):
+				continue
+			if not os.path.isabs(path):
+				path = os.path.normpath(os.path.join(root, path))
+				if not home.under(path, root) or not os.path.isfile(path) and not (re.search(r"[/\\]", m[1] or m[2]) and os.path.isdir(os.path.dirname(path))):
+					continue	# a word, a command or a path of another folder
+			path = os.path.normpath(path)
+			if os.path.isdir(os.path.dirname(path)) and not os.path.isdir(path) and not home.under(path, work) and os.path.basename(path) != job + ".md":
+				found.append(path)
 	return list(dict.fromkeys(found))
 
 
@@ -537,8 +612,10 @@ def second_copy(row):
 
 
 def newest_run(job):
-	"""The run id of the newest registry entry of JOB, or None."""
-	return next((e.get("run_id") for e in agent_asks.rows() if e.get("agent") == job), None)
+	"""The run id of the newest registry entry of JOB; None without one and for a registration that was never started,
+	whose start keeps its id."""
+	entry = next((e for e in agent_asks.rows() if e.get("agent") == job), None)
+	return None if registry.unstarted_run(entry) else (entry or {}).get("run_id")
 
 
 def stopped(row, state, lock):
@@ -673,8 +750,9 @@ def stopped_by(entry):
 	try:
 		state = store.load()
 		numbers = followers(state, entry["agent"])
-		if numbers and not verdict_of(dict(entry, worker_exit=True, worker_rc=entry.get("worker_rc") or 0), Facts(state))[0]:
-			return "\n  stopped in the queue: " + ", ".join(map(str, numbers))
+		well, line = verdict_of(dict(entry, worker_exit=True, worker_rc=entry.get("worker_rc") or 0), Facts(state)) if numbers else (True, "")
+		if not well:
+			return ("\n  wait in the queue until its posts are read: " if line.endswith(POSTED) else "\n  stopped in the queue: ") + ", ".join(map(str, numbers))
 	except Exception:
 		pass
 	return ""

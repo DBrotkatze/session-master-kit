@@ -234,9 +234,9 @@ def ledger_field_cmd(cmd, args):
 	kind, event, pos, flags, req, tail = LEDGER_FIELD_CMDS[cmd]
 	usage = f"usage: master.py {cmd} N {tail}"
 	args = list(args)
-	if not args or not args[0].lstrip("QqTt").isdigit():
+	if not args or not args[0].lstrip("Tt").isdigit():
 		raise KitError(usage + "\n  missing or wrong: N (a number)", code=2)
-	n = int(args.pop(0).lstrip("QqTt"))
+	n = int(args.pop(0).lstrip("Tt"))
 	fields = {}
 	if pos:
 		if not args or args[0] not in pos:

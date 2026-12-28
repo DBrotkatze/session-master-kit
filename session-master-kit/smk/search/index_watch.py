@@ -36,7 +36,7 @@ import time
 
 from smk.base.errors import KitError
 from smk.session import identity
-from smk.search import moved, paths
+from smk.search import moved, paths, walked
 from smk.base import platform_compat as PC
 try:
     import smk_kit_loader as _KL
@@ -179,6 +179,7 @@ def cmd_batch(a):
     for key in a.keys:
         os.environ["SESSION_MASTER_PROJECT_ID"] = key
         ok = []
+        walked.begin()	# the code and the documentation index of a project see each folder once
         for script in SCRIPTS:
             name = script[:-3].replace("-", "_")
             try:
@@ -190,6 +191,7 @@ def cmd_batch(a):
                 ok.append(script)
             except (Exception, SystemExit):
                 pass
+        walked.end()
         print("done", key, *ok, file=out, flush=True)
 
 

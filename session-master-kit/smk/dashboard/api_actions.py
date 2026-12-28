@@ -16,6 +16,7 @@ from smk.dashboard import api_reads
 from smk.dashboard import command_apply
 from smk.dashboard import hook_apply
 from smk.dashboard import tool_notice
+from smk.dashboard import backup_notice
 from smk.dashboard import kit_update
 from smk.dashboard import provider_limits
 from smk.dashboard import question_search
@@ -177,12 +178,28 @@ def patch_question_title(ctx, body, qid, handler=None):
 	return api_core._result(*actions_questions._question_write("title", q["id"], title, revision=body["revision"]))
 
 
+def ledger_ready(q):
+	"""Merging and splitting need the ledger and a question which is neither archived nor merged."""
+	return q["can_set_project"]
+
+
 def post_question_action(_ctx, body, qid, action):
 	"""Check the visible turn here and again under the ledger lock in the writer."""
 	q = api_reads.get_question(None, None, qid)
 	rev = body.get("revision", q["revision"])
 	if type(rev) is not int or rev != q["revision"]:
 		raise api_core.ApiError(409, "conflict", "Question changed. Read the latest messages before sending.")
+	if q.get("merged_into"):
+		raise api_core.ApiError(409, "conflict", f"Q{q['id']} was merged into Q{q['merged_into']}: write there.")
+	if action == "merge" and ledger_ready(q):
+		if set(body) != {"other", "revision", "other_revision"} or any(type(body[k]) is not int or body[k] <= 0 for k in body):
+			raise api_core.ApiError(400, "bad_request", "Provide the question to merge and the revisions of both")
+		return api_core._result(*actions_questions._question_write("merge", body["other"], link={"open": q["id"], "revisions": [rev, body["other_revision"]]}))
+	if action == "split" and ledger_ready(q):
+		if set(body) - {"text", "title"} != {"revision"} or not isinstance(body.get("text"), str) or "title" in body and not isinstance(body["title"], str):
+			raise api_core.ApiError(400, "bad_request", "Provide text, optionally a title, and the current revision")
+		return api_core._result(*actions_questions._question_write("split", None, body["text"], revision=rev,
+		                        link={"source": q["id"], "title": body.get("title")}))
 	if action == "project" and q["can_set_project"]:
 		if set(body) != {"project", "revision"} or not isinstance(body["project"], str):
 			raise api_core.ApiError(400, "bad_request", "Provide a project and the current revision")
@@ -270,7 +287,7 @@ def delete_quota(_ctx, _body, provider):
 
 
 def post_context_limits(_ctx, body, provider):
-	"""Set the context limits of a provider; body {"limits": {"master" | "agent" | "research": tokens | "recommended" | "max" | null}}."""
+	"""Set the context limits of a provider; body {"limits": {"master" | "agent" | "research" | "review": tokens | "recommended" | "max" | null}}."""
 	_known_provider(provider)
 	return api_core._result(*provider_limits._save_role_limits(provider, body.get("limits")))
 
@@ -423,6 +440,8 @@ def _tool_fix(ctx, body, handler, keys, run):
 
 def _fix_of(name):
 	"""The module whose fixed list holds NAME; a name in neither list is refused by the tool hints."""
+	if name == backup_notice.NAME:
+		return backup_notice
 	return command_apply if name in command_apply.COMMANDS else tool_notice
 
 

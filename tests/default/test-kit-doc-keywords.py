@@ -32,24 +32,27 @@ class Rule(unittest.TestCase):
 		root = kit.temp_dir()
 		cases = [
 			("md", GOOD, None),
-			("md", "# T\n\nkeywords: a, b, c\n", None),
-			("md", "---\nx: 1\n# no title\n---\n# T\nKeywords: a,b,c\n", None),
-			("md", "```\n# in code\n```\n# T\nKeywords: a,b,c\n", None),
-			("md", "T\n===\nKeywords: a,b,c\n", None),
-			("md", "\ufeff# T\nKeywords: a,b,c\n", None),
-			("md", "# T\nbody\nKeywords: a,b,c\n", (1, "no Keywords line under the title")),
+			("md", "# T\n\nkeywords: a, b, c, d, e\n", None),
+			("md", "---\nx: 1\n# no title\n---\n# T\nKeywords: a,b,c,d,e\n", None),
+			("md", "```\n# in code\n```\n# T\nKeywords: a,b,c,d,e\n", None),
+			("md", "T\n===\nKeywords: a,b,c,d,e\n", None),
+			("md", "\ufeff# T\nKeywords: a,b,c,d,e\n", None),
+			("md", "# T\nbody\nKeywords: a,b,c,d,e\n", (1, "no Keywords line under the title")),
 			("md", "text\n", (1, "no Keywords line (and no title to put it under)")),
 			("md", "", (1, "no Keywords line (and no title to put it under)")),
 			("md", "# T\nKeywords: , \n", (2, "empty Keywords line")),
 			("md", "# T\nKeywords: a, b\n", (2, "Keywords line has 2 terms; write 5 to 10")),
-			("md", "# T\nKeywords: " + ",".join("abcdefghijklmno") + "\n", None),
+			("md", "# T\nKeywords: " + ",".join("abcdefghij") + "\n", None),
+			("md", "# T\nKeywords: a,b,c,d\n", (2, "Keywords line has 4 terms; write 5 to 10")),
+			("md", "# T\nKeywords: a,b,c,d,e,f,g\n", None),
+			("md", "# T\nKeywords: " + ",".join("abcdefghijk") + "\n", (2, "Keywords line has 11 terms; write 5 to 10")),
 			("md", "# T\nKeywords: " + ",".join("abcdefghijklmnop") + "\n", (2, "Keywords line has 16 terms; write 5 to 10")),
-			("txt", "Keywords: a,b,c\n", None),
-			("txt", "Title\nKeywords: a,b,c\n", None),
-			("txt", "Title\n\nKeywords: a,b,c\n", (1, "no Keywords line in the first two lines")),
+			("txt", "Keywords: a,b,c,d,e\n", None),
+			("txt", "Title\nKeywords: a,b,c,d,e\n", None),
+			("txt", "Title\n\nKeywords: a,b,c,d,e\n", (1, "no Keywords line in the first two lines")),
 			("txt", "Keywords: a\n", (1, "Keywords line has 1 term; write 5 to 10")),
-			("md", "````\n```\n# T\nKeywords: a,b,c\n```\n````\n# Real\n", (7, "no Keywords line under the title")),
-			("md", "# " + "x" * (1 << 17) + "\nKeywords: a,b,c\n", (1, "no Keywords line under the title")),
+			("md", "````\n```\n# T\nKeywords: a,b,c,d,e\n```\n````\n# Real\n", (7, "no Keywords line under the title")),
+			("md", "# " + "x" * (1 << 17) + "\nKeywords: a,b,c,d,e\n", (1, "no Keywords line under the title")),
 		]
 		for i, (kind, text, want) in enumerate(cases):
 			with self.subTest(text=text[:60]):
@@ -223,7 +226,7 @@ class Loop(unittest.TestCase):
 		self.assertEqual(len(self.posts), 3)	# the daily reminder
 		for rel in ("aaa-old.md", "bad.md", "new.md"):
 			write(self.p.proj, "docs/" + rel, GOOD)
-		write(self.p.proj, "docs/notes.txt", "Keywords: a, b, c\n")
+		write(self.p.proj, "docs/notes.txt", "Keywords: a, b, c, d, e\n")
 		self.step(86400)
 		self.assertEqual((self.led.open, len(self.posts), self.led.log), ({}, 3, ["add", "set", "done"]))
 
@@ -273,7 +276,7 @@ class MasterLoop(unittest.TestCase):
 		self.assertIn("Keywords lines: 3 documents", loop())
 		for rel in ("bad.md", "third.md"):
 			write(p.proj, "docs/" + rel, GOOD)
-		write(p.proj, "docs/notes.txt", "Keywords: a, b, c\n")
+		write(p.proj, "docs/notes.txt", "Keywords: a, b, c, d, e\n")
 		write(other, "docs/far.md", GOOD)
 		self.assertNotIn("Keywords lines", loop())
 

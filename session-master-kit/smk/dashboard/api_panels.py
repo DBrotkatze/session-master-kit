@@ -9,7 +9,7 @@ from urllib.parse import parse_qs, unquote
 from smk.base import timefmt
 from smk.dashboard import api_core
 from smk.dashboard import hook_notice
-from smk.dashboard import tool_notice
+from smk.dashboard import backup_notice, tool_notice
 from smk.dashboard import questions
 from smk.dashboard import question_search
 from smk.dashboard import render
@@ -43,6 +43,7 @@ def _panel_context(snap, _args):
 	ctx["session_optimization"] = {"warning": advice["warning"], "fence_token": lock["fence_token"]} if advice else None
 	ctx["hook_warnings"] = hook_notice.warnings(master)
 	ctx["tool_hints"] = tool_notice.hints()
+	ctx["exclude_warning"] = backup_notice.warning()
 	return {"master": master, "context": ctx}
 
 

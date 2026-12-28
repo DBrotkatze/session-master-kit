@@ -2,6 +2,7 @@
 import json
 import sys
 
+from smk.upkeep import backup_index, disk_use
 from smk.base import signals, timefmt
 from smk.agents import demos
 from smk.agents import workdirs
@@ -284,6 +285,21 @@ def cmd_unlock_files(name, args):
 def cmd_file_locks(name, args):
 	"""file-locks: the advisory file claims."""
 	file_locks.file_locks_list()
+
+
+def cmd_disk_use(name, args):
+	"""disk-use [--json]: true disk use of .smk per project and job."""
+	disk_use.disk_use("--json" in args)
+
+
+def cmd_outside(name, args):
+	"""outside: the work files that lie outside .smk, by size."""
+	disk_use.outside()
+
+
+def cmd_exclude_check(name, args):
+	"""exclude-check: is .smk out of the backup, the file index and the editors; exit 1 when something is open."""
+	sys.exit(backup_index.exclude_check())
 
 
 def cmd_keep_list(name, args):

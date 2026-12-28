@@ -4,19 +4,11 @@ import importlib.util
 import io
 import json
 import os
-import re
 import runpy
 import sys
 
 KIT_DIR = globals().get("KIT_DIR") or sys.modules["smk_kit_loader"].KIT_DIR	# the hook script sets the kit folder before this module runs
 KIT = KIT_DIR
-
-
-def patch_paths(command):
-	"""Return the distinct file paths an apply_patch COMMAND adds, updates, deletes or moves to, in order of appearance."""
-	# A move has two targets. Hunk content always has a leading diff marker.
-	return list(dict.fromkeys(re.findall(r"(?m)^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)$",
-	                                     command.replace("\r\n", "\n"))))
 
 
 def main():

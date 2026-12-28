@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Task loop end-to-end tests with real processes (macOS and Linux, Python 3.8+, stdlib only). Each test builds a temp project with
+"""Task loop end-to-end tests with real processes (macOS and Linux, Python 3.12+, stdlib only). Each test builds a temp project with
 a copy of session-master-kit/ and the task_progress plugin, and stands in for agent sessions with long-lived runner processes whose
 command name is `claude` (the kit finds the session as the nearest `claude` ancestor). The runners call the real
 `python3 -I session-master-kit/master.py claim / prompt-hook / stop-hook / post / task-loop start|stop|status`, so the background

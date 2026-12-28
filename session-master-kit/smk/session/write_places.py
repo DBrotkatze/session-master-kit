@@ -9,7 +9,6 @@ hours, kept in the state folder). Paths outside every project are not checked. A
 import collections
 import contextlib
 import fnmatch
-import fnmatch
 import functools
 import glob
 import io
@@ -121,6 +120,15 @@ def permits(now=None):
 	rows = rows.get("rows") if isinstance(rows, dict) else None
 	now = time.time() if now is None else now
 	return [r for r in (rows if isinstance(rows, list) else ()) if isinstance(r, dict) and isinstance(r.get("until"), (int, float)) and r["until"] > now]
+
+
+def permits_path(path):
+	"""True when a valid permit of the master covers PATH."""
+	key, root = _owner(path)
+	if not key:
+		return False
+	parts = _parts(path, root)[1]
+	return any(r.get("project") == key and _permitted(parts, _split(str(r.get("path")))) for r in permits())
 
 
 def refused(path):
@@ -354,13 +362,16 @@ def _expansions(piece, word):
 	return bool(brace), bool(variable or pattern), bool(re.search(r"[*?\[]|^[~=]", bare))
 
 
-def _simple_commands(text):
+def _simple_commands(text, bodies=None, piped=None):
 	"""[(words without quotes, targets of redirects, whether a variable is set)] of TEXT when it is made of simple commands, pipes, lists,
 	redirects and here-documents only; None for anything else, such as brackets, `$(...)`, a brace list, `$~name`, a `$` or an unquoted here-document
-	line that goes on in the next line, or a variable or pattern that can become an option of find, rg, git, sed or nice."""
+	line that goes on in the next line, or a variable or pattern that can become an option of find, rg, git, sed or nice. The list BODIES
+	receives (number of the command, start and end of the text, whether its end word is quoted) of every here-document, the set PIPED the numbers of
+	the commands whose output the next one reads."""
 	if re.search(r"\$[#+=~^]*(?:\w*|[@*#?!$-])\\\n", text):	# a name that goes on in the next line
 		return None
 	out, words, targets, documents, at, redirect, assigned, loose = [], [], [], [], 0, "", False, False
+	piped = set() if piped is None else piped
 	while at < len(text):
 		found = _PIECE.match(text, at)
 		if not found:
@@ -378,7 +389,7 @@ def _simple_commands(text):
 			folder = words[:1] == ["git"] and _before_subcommand(words) == ["-C"] and _ONE_WORD.fullmatch(piece)	# `git -C "$DIR"`: the value of -C
 			loose = loose or open_word and not folder or glob and words[:1] == ["printf"]	# a file name can be its format
 			if redirect.startswith("<<") and redirect != "<<<":
-				documents.append((word, redirect == "<<-", any(c in piece for c in "'\"\\")))
+				documents.append((word, redirect == "<<-", any(c in piece for c in "'\"\\"), len(out)))
 			elif redirect:
 				targets += [word] if ">" in redirect else []
 			elif not words and re.match(r"\w+\+?=", piece):
@@ -393,12 +404,16 @@ def _simple_commands(text):
 				out.append((words, targets, assigned))
 			elif assigned:
 				out.append(([":"], [], True))
+			if piece in ("|", "|&"):
+				piped.add(len(out) - 1)
 			words, targets, assigned, loose = [], [], False, False
 			if piece == "\n":
-				for word, tabs, quoted in documents:
+				for word, tabs, quoted, owner in documents:
 					end = re.compile(r"^%s%s(?:\n|\Z)" % (r"\t*" if tabs else "", re.escape(word)), re.M).search(text, at)
 					if not end or not quoted and re.search(r"\\\n|`|\$[(\[{](?!\w+\})|\$" + _INDEXED, text[at:end.start()]):
 						return None
+					if bodies is not None:
+						bodies.append((owner, at, end.start(), quoted))
 					at = end.end()
 				documents = []
 	if redirect or documents or loose and words and words[0] in _OPTION_RUNNERS:
@@ -753,11 +768,63 @@ def _data_file(word, folders):
 	return True
 
 
+_DOCUMENT = re.compile(r"\.(?:md|rst|txt|log|csv|tsv)$", re.I)	# a file that no program runs unless a command names it
+
+
+# words that open or close a block, and commands after which another command of the line can do something else or write to another place
+_BLOCKS = ("{", "}", "if", "then", "elif", "else", "fi", "while", "until", "for", "foreach", "select", "repeat", "do", "done", "end", "case", "esac", "function",
+           "time", "!", "coproc", "exec", "alias", "hash", "enable", "disable", "eval", "source", ".", "trap", "emulate", "setopt", "unsetopt", "shopt",
+           "set", "export", "typeset", "declare", "local", "readonly", "autoload", "zmodload", "bindkey", "builtin", "command")
+
+
+def _one_by_one(commands):
+	"""True when each of COMMANDS does what its own words say: no block, no variable that stays set, no command that changes the shell."""
+	return not any(words[0] in _BLOCKS or assigned and words == [":"] for words, _, assigned in commands if words)
+
+
+def _without_notes(command, cwd):
+	"""The shell COMMAND, started in CWD, without the text of each here-document that `cat` stores in a document, when no other command of the
+	line can run that file: none but plain reads names it, and none takes its words or its input from another one or from a pattern, or has a
+	word that only the running shell knows."""
+	bodies, piped = [], set()
+	try:
+		commands = _simple_commands(command + "\n", bodies, piped)
+	except ValueError:
+		return command
+	if commands is None or not bodies or not _one_by_one(commands):
+		return command
+	folders, notes = _folders(commands, cwd), {owner for owner, *_ in bodies}
+	for owner, _, _, quoted in bodies:
+		words, targets, _ = commands[owner]
+		if not quoted or owner in piped or words != ["cat"] or not targets or not all(_DOCUMENT.search(t) and _data_file(t, folders) for t in targets):
+			return command
+	names = set()	# of the notes and of the files that plain reads write, which may hold a note's text
+	outside, read = command, []	# READ: words that may name a note
+	for _, start, end, _ in reversed(bodies):
+		outside = outside[:start] + outside[end:]
+	for number, (words, targets, _) in enumerate(commands):
+		if number in notes or words and _harmless(words, folders):
+			if not all(t == "/dev/null" or _DOCUMENT.search(t) for t in targets):
+				return command
+			read += words + targets
+			names |= {os.path.basename(t).casefold() for t in targets if t != "/dev/null"}
+		elif number - 1 in piped or any(os.path.basename(w) in ("xargs", "find", "parallel") for w in words) or re.search(r"[$`*?\[]", " ".join(words + targets)):
+			return command
+	text, read = _QUOTING.sub("", outside).casefold(), "\n".join(read).casefold()
+	if re.search(r"<\s*\S*[$*?\[]", text) or any(text.count(n) != read.count(n) for n in names):
+		return command
+	return outside
+
+
 def unread(command, cwd):
 	"""The shell COMMAND, started in CWD, without the text of its here-documents when it is sure that the line only stores or reads them: every
-	here-document has a quoted end word, every program is of _STORES and every file written is a _data_file(). Else COMMAND as it is."""
+	here-document has a quoted end word, every program is of _STORES and every file written is a _data_file(), or they are notes that no other
+	command runs (_without_notes). Else COMMAND as it is."""
 	if "<<" not in command or not all(found[1] for found in _HEREDOC.finditer(command)):
 		return command
+	short = _without_notes(command, cwd)
+	if short != command:
+		return short
 	try:
 		commands = _simple_commands(_DATE.sub("DATE", command) + "\n")
 	except ValueError:
@@ -795,6 +862,71 @@ def quiet_patterns(text):
 def unless_read(text):
 	"""The pipeline TEXT, nothing when it is a short_read(): a program that is only named there does not run."""
 	return "" if short_read(text.strip()) else text
+
+
+_SHORT_SET = re.compile(r"""[ \t]*([A-Z]{1,2})=(["']?)(~?[\w./][\w./+-]*)\2[ \t]*(?:;|&&|\n)\s*""")
+_SETS = re.compile(r"\b(?:read|for|select|unset|export|local|typeset|declare|integer|float|readonly|let|set|vared|getopts|mapfile|readarray|eval)\b|printf\s+-v")	# commands that set a variable by its bare name
+
+
+def _filled(command):
+	"""The shell COMMAND with the values of the short upper-case variables that it sets at its start to a plain path. COMMAND as it is when it
+	uses one of them in another way than `$NAME` and `${NAME}`, or may set it again."""
+	at, values = 0, {}
+	while found := _SHORT_SET.match(command, at):
+		if found[1] in values or found[3][0] == "~" and (found[2] or not found[3].startswith("~/")):
+			return command
+		at, values[found[1]] = found.end(), os.path.expanduser(found[3])
+	names, rest = "|".join(values), command[at:]
+	if (not names or re.search(r"(?<![\w$])(?:%s)(?:\[[^\]]*\])?\+?=|\$(?:%s)[\[:(]|\$(?!\{(?:%s)\})(?:\{[^}]*|[^\w\s]+)(?<!\w)(?:%s)(?!\w)|\$\{(?:%s)\}[\[:(]" % ((names,) * 5), rest)
+	    or _SETS.search(rest) and re.search(r"(?<![\w$])(?:%s)(?!\w)" % names, rest)):
+		return command
+	return re.sub(r"\$(?:\{(%s)\}|(%s)(?!\w))" % (names, names), lambda found: values[found[1] or found[2]], rest)
+
+
+_FED_READS = ("cat", "head", "tail", "grep", "egrep", "fgrep", "wc", "ls", "stat", "du", "basename", "dirname", "echo")	# whatever options they are given
+_COUNTS = re.compile(r"-[0r]+|-[nLP]\d+")
+
+
+def _harmless(words, folders):
+	"""True when the command WORDS, in one of FOLDERS, runs and writes nothing, whatever its words name: a plain read other than a command of
+	master.py, a program that only prints or changes its input, or `xargs` in front of such a read."""
+	name, rest = words[0], words[1:]
+	if name in ("cd", "pushd", "popd"):	# the commands behind it need the folder
+		return False
+	if name in ("echo", "true", "date", "sleep", "tr", "nl", "du", "basename", "dirname"):
+		return True
+	if name == "printf":
+		return bool(rest) and bool(_TEXT_FORMAT.fullmatch(rest[0])) and not rest[0].startswith(("-", "+"))
+	if name in _SAFE_OPTIONS:
+		return not any(w.startswith("-") and not _SAFE_OPTIONS[name].fullmatch(w) or re.search(r"^[$*?\[]", w) for w in rest)
+	if name == "uniq":	# a second file is written
+		return all(re.fullmatch(r"-[cdiu]+", w) for w in rest)
+	if name == "xargs":
+		while rest and (_COUNTS.fullmatch(rest[0]) or rest[0] in ("-n", "-L", "-P") and rest[1:] and rest[1].isdecimal()):
+			rest = rest[2 if rest[0] in ("-n", "-L", "-P") else 1:]
+		return rest[:1] != [] and rest[0] in _FED_READS
+	return _plain_read(words, folders) and not (name in ("python", "python3", "nice") and any(os.path.basename(w) == "master.py" for w in words))
+
+
+def may_run(command, cwd):
+	"""What the shell COMMAND, started in CWD, may run or change: COMMAND without what is surely data, that is the text of a here-document that
+	it only stores and every pipeline that only reads or prints. The checks for a name (names_code, permits_itself, names_file) look here:
+	a name in a search pattern, a note or a printed text runs nothing. Whatever is not sure stays."""
+	command = unread(_filled(command), cwd)
+	try:
+		commands = _simple_commands(command + "\n")
+	except ValueError:
+		return command
+	if commands is None or not _one_by_one(commands):
+		return command
+	folders = _folders(commands, cwd)
+
+	def kept(text):
+		"""The pipeline TEXT, nothing when all its programs are _harmless() and it writes no file."""
+		parts = _simple_commands(text.strip() + "\n")
+		sure = parts and all(words and not assigned and _harmless(words, folders) and all(t == "/dev/null" for t in targets) for words, targets, assigned in parts)
+		return " true " if sure and "<<" not in text else text
+	return changed_pipelines(command, kept)
 
 
 def changed_pipelines(command, change):
@@ -1195,6 +1327,36 @@ def shell_writes(commands):
 		if command.name == "ln" and any(re.match(r"-[a-zA-Z]*s|--symbolic", w) for w in words):
 			links += [(os.path.normpath(w.path), os.path.normpath(os.path.join(os.path.dirname(w.path), w.source))) for w in found if w.path and w.source]
 	return out
+
+
+def unsure_writes(commands):
+	"""True when one of COMMANDS (shell_commands.read) writes to a place that the text does not tell, or runs a text that another program reads
+	as code: what only prints or searches a text, and Python code without a call that writes, is sure."""
+	def full(word, cwd):
+		return shell_commands.joined(cwd, word) if word and shell_commands.UNKNOWN not in word else None
+
+	for command in commands:
+		words = [w for word in command.words for w in _choices(word)]
+		whole, command.words = command.words, words
+		found = _command_writes(command, lambda word: full(word, command.cwd)) if words and not command.remote else []
+		command.words = whole
+		if not all(w.path for w in found) or not all(full(w, command.cwd) for w in command.writes):
+			return True
+		if command.name in _LAST and words and not command.remote:	# a copy to an unknown place has no Write at all
+			operands, options = _options(words[1:], _VALUE.get(command.name, "") + ("" if command.name == "rsync" else "tS"))
+			folder = options.get("t") or options.get("target-directory") or (operands[-1] if len(operands) > 1 else "")
+			if folder and not full(folder, command.cwd):
+				return True
+		if command.extended and not command.given and command.name in (*_ALL, *_LAST, *_IN_PLACE, *_INTO, "dd"):
+			return True
+		texts = [command.code] if command.code else [command.text, *map(shell_commands.plain, words[1:])] if command.name not in (*_TEXT_ONLY, *_PURE_READS) else []
+		if any(_WRITING.search(text) for text in texts if text):
+			return True
+	return False
+
+
+# a text that writes when a program runs it: shell, Python, Perl, awk
+_WRITING = re.compile(r"(?:^|[;&|\s])(?:cp|mv|rsync|tee|ln|install|dd|touch|rm)\s|>>?|open\(.*?['\"][rbt]*[wax+][bt+]*['\"]|\bwrite_(?:text|bytes)\(|\bshutil\.|\bos\.(?:re|sym|link)")
 
 
 def comparable(path):

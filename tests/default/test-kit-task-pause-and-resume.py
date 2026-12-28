@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""PAUSED task state tests (any OS, Python 3.8+, stdlib only): t-pause / t-resume (single and by project label), the tasks view, t-list
+"""PAUSED task state tests (any OS, Python 3.12+, stdlib only): t-pause / t-resume (single and by project label), the tasks view, t-list
 ordering and --paused, t-status / t-done on a paused task, t-history, old ledgers without pause events, task loop and t-progress --next
 skipping paused tasks, dashboard card rendering. Usage: python3 test-kit-task-pause-and-resume.py KIT_PROJECT_ROOT"""
 import atexit

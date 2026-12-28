@@ -56,7 +56,7 @@ class Project:
 		os.makedirs(os.path.join(self.P, ".claude"), exist_ok=True)
 		self.ledger = os.path.join(self.docs, "ledger.jsonl")
 		self.kit = os.path.join(self.P, "session-master-kit")
-		self.env = dict(CLEAN, INVENTED_API_KEY=ENV, CLAUDE_PROJECT_DIR=self.P, CLAUDE_MASTER_DIR=self.state,
+		self.env = dict(CLEAN, SESSION_MASTER_WORK_ZONE="off", INVENTED_API_KEY=ENV, CLAUDE_PROJECT_DIR=self.P, CLAUDE_MASTER_DIR=self.state,
 		                SESSION_MASTER_DIR=self.state, CLAUDE_SESSION_PID=str(os.getppid()), MASTER_NO_CAFFEINE="1", MASTER_NO_STATS="1",
 		                MASTER_TEST_LOAD="1", MASTER_NO_BUILD_CHECK="1", AFTER_DEMO_BUSY="[]", SESSION_MASTER_NO_SERVICES="1", SESSION_MASTER_SERVER="off",
 		                MASTER_QUESTIONS_FILE=os.path.join(self.docs, "q.md"), MASTER_TASKS_FILE=os.path.join(self.docs, "t.md"),

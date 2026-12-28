@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Claim, post, plugin-command and push-counter tests (any OS, Python 3.8+, stdlib only): the session title shown for an older
+"""Claim, post, plugin-command and push-counter tests (any OS, Python 3.12+, stdlib only): the session title shown for an older
 master at claim, no self-message hint after post by the master, handover skills naming plugin commands only when the plugin is
 installed, the "provided by plugin" notice for known plugin commands, and push-record / push-check with the daily limit.
 Usage: python3 test-kit-claim-push.py KIT_PROJECT_ROOT"""

@@ -128,10 +128,10 @@ class Hook(unittest.TestCase):
 		                "find %s -name '*config.json' -exec sed -i s/a/b/ {} +" % d, "find . -name '*config.json' -delete",
 		                "python3 -m json.tool " + f,	# without -I a module of the folder is run
 		                "cat $(echo %s)" % f, "X=1 cat " + f, "rg --pre sh x " + f, "python3 -m json.tool x.json " + f,
-		                "python3 -m json.tool %s out" % f, "python3 x.py " + f, "perl -m json.tool " + f, "cat %s; rm x" % f,
+		                "python3 -m json.tool %s out" % f, "python3 x.py " + f, "perl -m json.tool " + f, "cat %s; rm %s" % (f, f),
 		                "sed -i s/a/b/ $PWD/" + f, "cat a > " + f):
 			self.assertIn("git setting", str(self.reason(command, agent_id="a1")), command)
-		for command in ("sed -n 1p " + f, "cat " + f, "head -3 %s | tail -1" % f, "grep git %s 2>/dev/null" % f, "jq .git " + f, "wc -l %s; ls %s" % (f, f),
+		for command in ("sed -n 1p " + f, "cat " + f, "head -3 %s | tail -1" % f, "grep git %s 2>/dev/null" % f, "jq .git " + f, "wc -l %s; ls %s" % (f, f), "cat %s; rm x" % f,
 		                "stat " + f, "diff %s /tmp/x" % f, "python3 -I -m json.tool " + f, "python3 -B -I -m json.tool %s" % f,
 		                "cd %s && cat %s" % (d, name), "python3 -I session-master-kit/code-search.py q " + name,
 		                "sed -i s/a/b/ /nowhere/copy/session-master-kit/%s" % name, "cd /nowhere && sed -i s/a/b/ " + name,

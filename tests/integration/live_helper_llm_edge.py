@@ -45,7 +45,7 @@ class Edge(base.Edge):
 		_Fake.mode = "err500"
 		with self.assertRaises(H.HelperError) as cm:
 			H._http("POST", "/api/chat", c, {}, 2)
-		self.assertIn("500 boom", str(cm.exception))
+		self.assertEqual("500 http error", str(cm.exception))	# no server text, it may echo the prompt
 		_Fake.mode = "text"
 		with self.assertRaises(H.HelperError) as cm:
 			H._http("POST", "/api/chat", c, {}, 2)

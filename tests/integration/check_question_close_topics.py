@@ -44,7 +44,7 @@ async function uiRun() {
     return [find('Still asked'), find('Now waiting'), find('Now closed')]; })()`);
   for (const [n, what, close] of [[ids[0], 'an open question', true], [ids[1], 'a waiting question', true], [ids[2], 'a closed question', false]]) {
     await dialog(n);
-    await expect(`the dialog of ${what} has one Send button`, `const b = buttons().filter(t => t !== 'Close question'); return b.join() === 'Send' ? '' : b;`);
+    await expect(`the dialog of ${what} has one Send button`, `const b = buttons().filter(t => t !== 'Close question' && t !== 'Split'); return b.join() === 'Send' ? '' : b;`);
     await expect(`the dialog of ${what} ${close ? 'offers' : 'hides'} Close`, `return buttons().includes('Close question') === ${close} ? '' : buttons();`);
     await expect(`the dialog of ${what} has no Continuous`, `return /continuous/i.test(dlg.innerText) ? 'Continuous shown' : '';`);
     await shut();

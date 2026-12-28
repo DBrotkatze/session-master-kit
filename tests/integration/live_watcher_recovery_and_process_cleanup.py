@@ -19,15 +19,6 @@ write = base.write
 
 class AfterDemo(unittest.TestCase):
 	"""The watcher that runs commands after a demo."""
-	def _wait_gone(self, pid, secs=15):
-		"""Wait until process PID ends."""
-		pc = base.tkit.load("platform_compat")
-		end = time.time() + secs
-		while time.time() < end:
-			if pc.pid_alive(pid) is False:
-				return True
-			time.sleep(0.2)
-		return False
 
 	def test_m2_cleared_command_does_not_run(self):
 		"""A command cleared while the watcher waits is not run (real watcher process)."""

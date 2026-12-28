@@ -354,11 +354,11 @@ class Dependencies(unittest.TestCase):
 		with patch("time.time", return_value=1893455999):
 			before = task_waits.dependency(233, self.replay("unknown")[1][233]["remaining"], "review")
 		self.assertIn(timefmt.format_local(1893456000, offset=True), before["retry_when"])
-		self.assertIn("Q222 is answered or closed", before["retry_when"])
+		self.assertIn("Q222 is answered", before["retry_when"])
 		self.assertNotIn("retry_at", before)
 		with patch("time.time", return_value=1893456000):
 			after = task_waits.dependency(233, self.replay("unknown")[1][233]["remaining"], "review")
-		self.assertEqual(after["retry_when"], "Q222 is answered or closed")
+		self.assertEqual(after["retry_when"], "Q222 is answered")
 		self.events.append(dict(kind="q", id=222, event="answer"))
 		with patch("time.time", return_value=1893456001):
 			self.assertFalse(self.replay("unknown")[1])

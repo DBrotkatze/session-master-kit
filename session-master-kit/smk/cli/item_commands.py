@@ -245,6 +245,53 @@ def cmd_q_write(name, args):
 	_submod("ledger").after_message(n, text, tasks)
 
 
+def cmd_q_merge(name, args):
+	"""q-merge OPEN MERGED: question MERGED is read and written in OPEN from now on."""
+	if len(args) != 2 or not all(re.fullmatch(r"[Qq]?[1-9][0-9]*", a) for a in args):
+		sys.exit("usage: master.py q-merge OPEN MERGED")
+	_submod("ledger").q_merge(*(checks.item_number(a) for a in args))
+
+
+def cmd_q_split(name, args):
+	"""q-split N [--title T] "TEXT": a new question with the conversation of question N and TEXT as its newest message."""
+	usage = 'usage: master.py q-split N [--title T] [--newlines] [--] "TEXT"'
+	if not args or not re.fullmatch(r"[Qq]?[1-9][0-9]*", args[0]):
+		sys.exit(usage)
+	n = checks.item_number(args.pop(0))
+	args, literal = _split_literal(args)
+	title = options._opt(args, "--title")
+	text = _message_text(args, literal)
+	if not text.strip() or any(x.startswith("--") for x in args):
+		sys.exit(usage)
+	_refuse_stray(args, literal)
+	_check_message(text, args + literal)
+	_submod("ledger").q_split(n, text, title)
+
+
+def cmd_q_similar(name, args):
+	"""q-similar N [M "REASON" | M --remove]: the questions offered for a merge with N."""
+	usage = 'usage: master.py q-similar N [M "REASON" | M --remove]'
+	remove = "--remove" in args
+	if remove:
+		args.remove("--remove")
+	numbers = args[:2]
+	if not numbers or not all(re.fullmatch(r"[Qq]?[1-9][0-9]*", a) for a in numbers):
+		sys.exit(usage)
+	reason = " ".join(args[2:]).strip()
+	if (len(numbers) == 2) != bool(reason or remove) or (reason and remove) or len(reason) > 200:
+		sys.exit(usage)
+	n = checks.item_number(numbers[0])
+	ledger = _submod("ledger")
+	if len(numbers) == 2:
+		return ledger.q_name_similar(n, checks.item_number(numbers[1]), reason)
+	ledger.drain_similar()
+	rows = ledger.similar_questions(n)
+	for row in rows:
+		print(f"Q{row['id']} {row['title']}" + (f" (master: {row['reason']})" if row["reason"] else ""))
+	if not rows:
+		print(f"Q{n}: no similar questions")
+
+
 def cmd_q_read(name, args):
 	"""q-read N [--undo]: mark the latest master message of a question read or unread."""
 	if not args or not re.fullmatch(r"[Qq]?[1-9][0-9]*", args[0]) or args[1:] not in ([], ["--undo"]):
@@ -351,10 +398,10 @@ def cmd_history(name, args):
 
 def cmd_reopen(name, args):
 	"""q-reopen N [options] ["DETAILS"] | t-reopen N [--reason R] [--note TEXT]: reopen a closed item."""
-	if not args or not args[0].lstrip("QqTt").isdigit():
-		return table.NO_MATCH
 	k = name[0]
-	n = int(args.pop(0).lstrip("QqTt"))
+	if not args or not args[0].lstrip(k + k.upper()).isdigit():
+		return table.NO_MATCH
+	n = int(args.pop(0).lstrip(k + k.upper()))
 	reason, note = options._opt(args, "--reason"), options._opt(args, "--note")	# 10.2.0
 	pictures = options._picture_args(args, 'usage: master.py q-reopen N [--picture PATH ...] ["DETAILS"]') if k == "q" else []
 	if k == "q" and pictures and not args:
@@ -418,8 +465,11 @@ def cmd_state_rebuild(name, args):
 	_submod("ledger")
 	from smk.upkeep import facts
 	from smk.session import home
-	names = facts.rebuild(home.STATE, args[1])
-	print("state-rebuild: %s" % ("wrote %s into %s" % (", ".join(names), args[1]) if names else "the ledger holds no facts; nothing written"))
+	from smk.session import work_zone
+	folder = os.path.abspath(os.path.expanduser(args[1]))
+	work_zone.require(folder, "state-rebuild --to", inside_projects=True)
+	names = facts.rebuild(home.STATE, folder)
+	print("state-rebuild: %s" % ("wrote %s into %s" % (", ".join(names), folder) if names else "the ledger holds no facts; nothing written"))
 	print("state-rebuild: the ledger holds no messages; the inbox is not rebuilt and starts empty in that folder")
 
 
@@ -605,6 +655,8 @@ def cmd_t_pause(name, args):
 	unassigned = "--unassigned" in args
 	args = [x for x in args if x != "--unassigned"]
 	project = options._opt(args, "--project")
+	if args and re.fullmatch(r"[Qq][0-9]+,?", args[0]):
+		sys.exit(f"{name}: {args[0]} names a question, not a task. Nothing was changed.\n{usage}")
 	if unassigned:
 		if project is not None or (args and (name == "t-resume" or re.fullmatch(numbered, args[0]))):
 			sys.exit(usage + "\n  --unassigned replaces N and --project")

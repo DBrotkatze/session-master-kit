@@ -12,6 +12,7 @@ import sys
 
 from smk.base import flat
 from smk.base import side_files
+from smk.base.errors import KitError
 from smk.base import platform_compat as PC
 from smk.copies.merge import _lines as _merge_lines, _too_costly, merge_file
 from smk.project import folders
@@ -126,6 +127,11 @@ def _file_patches(data):
 		yield old, new, mode, hunks
 
 
+def is_link(path):
+	"""True for a symlink or a Windows directory junction."""
+	return os.path.islink(path) or os.path.isjunction(path)
+
+
 def _target_file(target, rel):
 	parts = rel.split("/")
 	if any(p in ("", ".", "..") or p.lower() == ".git" for p in parts) or any(c in rel for c in '\\:\x00"'):
@@ -133,7 +139,7 @@ def _target_file(target, rel):
 	path = target
 	for part in parts:
 		path = path / part
-		if path.is_symlink():
+		if is_link(path):
 			raise PatchError("symlink in target path: %s" % rel)
 	return path
 
@@ -209,8 +215,11 @@ def is_applied(target, name):
 	return not again
 
 
-def _plan(target, patches):
-	"""Build the original and resulting file states without modifying the target."""
+def _plan(target, patches, join=None):
+	"""Build the original and resulting file states without modifying the target.
+
+	With JOIN (joining.Join) a change whose hunks do not fit is merged three-way from the patch's start version; its conflicts are
+	collected in JOIN instead of raised."""
 	original, result, sources = {}, {}, {}
 	for patch in patches:
 		try:
@@ -222,10 +231,10 @@ def _plan(target, patches):
 				current = result[rel]
 				if current is None and new and hunks and hunks[0][0] == 0 and not hunks[0][1]:
 					old = None	# `@@ -0,0` for a file that does not exist
-				if (current is None) != (old is None):
-					raise PatchError("%s: expected %s file" % (rel, "a new" if old is None else "an existing"))
 				try:
 					data = None
+					if (current is None) != (old is None):
+						raise PatchError("%s: expected %s file" % (rel, "a new" if old is None else "an existing"))
 					if old and new and current != original[rel] and original[rel]:
 						style = flat.submod("copies")._keep_both_style(rel, str(target))
 						if style:
@@ -234,9 +243,20 @@ def _plan(target, patches):
 						data = _apply(current[0] if current else b"", hunks)
 					if new is None and data:
 						raise PatchError("deletion leaves content")
+					if new is None:
+						data = None
 				except PatchError as ex:
-					raise PatchError("%s: %s" % (rel, ex)) from ex
-				result[rel] = (data, mode if mode is not None else current[1] if current else 0o644) if new else None
+					start = join.start(patch, rel, old) if join else None
+					text = str(ex) if str(ex).startswith(rel + ":") else "%s: %s" % (rel, ex)
+					if start is None:
+						raise PatchError(text) from ex
+					try:
+						data = join.three_way(patch, rel, old, new, start, current[0] if current else None, hunks)
+					except PatchError as again:
+						raise PatchError("%s: %s" % (rel, again)) from again
+				if join:
+					join.note_names(patch, rel, current[0] if current else b"", data)
+				result[rel] = None if data is None else (data, mode if mode is not None else current[1] if current else 0o644)
 				sources[rel] = patch
 		except (OSError, ValueError) as ex:
 			raise PatchError("%s: %s" % (patch, ex)) from ex
@@ -295,9 +315,12 @@ def _install(target, original, result, sources):
 				else:
 					for parent in reversed([p for p in path.parents if not os.path.lexists(p)]):
 						parent.mkdir()	# refuses a folder or link that another writer put there meanwhile
-					PC.replace_atomic(stage / rel, path)
+					if original[rel] is not None:
+						PC.replace_atomic(stage / rel, path)
+					elif not PC.place_new(stage / rel, path):
+						raise PatchError("%s appeared while installing patches" % rel)
 				written.append(rel)
-		except (OSError, PatchError) as ex:
+		except (OSError, PatchError, KeyboardInterrupt) as ex:
 			if not written:
 				raise
 			keep = any(original[rel] is not None for rel in changed)	# another writer can have changed a written file since: nothing is put back
@@ -305,19 +328,66 @@ def _install(target, original, result, sources):
 				"the originals are kept in %s" % backup if keep else "these are new, there are no originals")) from ex
 	finally:
 		if not keep:
-			shutil.rmtree(folder)
+			shutil.rmtree(folder, ignore_errors=True)	# exFAT on macOS: companion files vanish with their entry
 		os.remove(note)
 	return len(changed)
 
 
 def _compile_check(result, sources, original):
-	"""The compile check of _install without a file: for --dry-run, which writes nothing."""
+	"""The compile check of _install without a file: for --dry-run, which writes nothing, and for --into."""
 	for rel, state in result.items():
 		if state is not None and rel.endswith(".py") and state != original[rel]:
 			try:
 				compile(state[0], rel, "exec", dont_inherit=True)
 			except (SyntaxError, ValueError) as ex:
 				raise PatchError("%s: py_compile failed for %s\n%s" % (sources[rel], rel, ex)) from ex
+
+
+def _write_into(newdir, result, original):
+	"""Write the changed files into the copy NEWDIR (conflicted files with their markers)."""
+	changed = [rel for rel in result if original[rel] != result[rel]]
+	for rel in changed:
+		path = _target_file(newdir, rel)
+		if result[rel] is None:
+			path.unlink()
+			continue
+		path.parent.mkdir(parents=True, exist_ok=True)
+		if path.exists():
+			path.unlink()	# a clone or link of the target keeps its own content
+		path.write_bytes(result[rel][0])
+		path.chmod(result[rel][1])
+	return len(changed)
+
+
+def _into_problems(join, result, sources, original):
+	"""The files of --into which do not compile and have no conflict markers: written for the joiner, never reported as passed."""
+	conflicted, out = {c["path"] for c in join.conflicts}, []
+	for rel in sorted(set(result) - conflicted):
+		try:
+			_compile_check({rel: result[rel]}, sources, original)
+		except PatchError as ex:
+			out.append(str(ex))
+	return out
+
+
+def _checks(target, join, result, original):
+	"""The report lines after a three-way merge: files which do not parse and removed names which are still used."""
+	from smk.copies import joining
+	if not join.threeway and not join.conflicts:
+		return []
+	changed = {rel: state and state[0] for rel, state in result.items() if state != original[rel]}
+	conflicted = {c["path"] for c in join.conflicts}
+	merged = {rel: changed[rel] for rel, _p in join.threeway if changed.get(rel) is not None and rel not in conflicted}
+	return joining.parse_problems(merged) + joining.still_used(join.names, target, changed)
+
+
+def _record_conflicts(newdir, join, result):
+	from smk.copies import merge_memory
+	files = {}
+	for c in join.conflicts:
+		if not c["reason"] and result.get(c["path"]):
+			files.setdefault(c["path"], (result[c["path"]][0], []))[1].append(c)
+	merge_memory.pending_save(newdir, join.project, files)
 
 
 def cli(_name, args):
@@ -327,24 +397,83 @@ def cli(_name, args):
 	parser.add_argument("patches", nargs="+")
 	parser.add_argument("--forbid", action="append", default=[])
 	parser.add_argument("--dry-run", action="store_true")
+	parser.add_argument("--no-memory", action="store_true", help="do not use remembered solutions")
+	parser.add_argument("--into", type=Path, help="write everything, conflicts with markers, into this new folder")
+	parser.add_argument("--export", type=Path, help="with --into: write the conflicts into this file (setting copies.merge_export)")
 	options = parser.parse_args(args)
 	target = options.target.resolve()
 	try:
 		if not target.is_dir():
 			raise PatchError("target is not a directory: %s" % target)
-		from smk.copies import copies
+		from smk.copies import copies, joining
+		if options.into and options.dry_run:
+			raise PatchError("--into writes; it cannot be combined with --dry-run")
+		if options.export and not (options.into and joining.export_enabled(target)):
+			raise PatchError("--export needs --into and the setting copies.merge_export (off by default)")
+		from smk.session import work_zone
+		if not options.dry_run:
+			work_zone.require(str((options.into or target).resolve()), "merge-patches" + (" --into" if options.into else ""), inside_projects=not options.into)
+		if options.export:
+			work_zone.require(str(options.export.resolve()), "merge-patches --export")
+			if os.path.lexists(options.export):
+				raise PatchError("%s exists already; --export makes a new file" % options.export)
+		join = joining.Join(target, into=bool(options.into), memory=not options.no_memory, record=not options.dry_run)
+		broken = []
 		try:
 			with contextlib.nullcontext() if options.dry_run else copies.target_lock(target):
-				original, result, sources = _plan(target, options.patches)
+				original, result, sources = _plan(target, options.patches, join)
 				_check_terms(original, result, options.forbid)
-				if options.dry_run:
+				notes = _checks(target, join, result, original)
+				if options.into:
+					broken = _into_problems(join, result, sources, original)
+					joining.copy_folder(target, options.into)
+					try:
+						count = _write_into(options.into.resolve(), result, original)
+						_record_conflicts(options.into, join, result)
+						if options.export:
+							joining.export(options.export, join, options.patches)
+					except BaseException:
+						shutil.rmtree(options.into, ignore_errors=True)	# made by this run
+						raise
+				elif join.conflicts:
+					print("\n".join(join.report() + notes), file=sys.stderr)
+					raise PatchError("%d conflict(s), nothing written; --into NEWDIR writes them with markers for one joining agent"
+					                 % len(join.conflicts))
+				elif options.dry_run:
 					_compile_check(result, sources, original)
 					count = sum(original[rel] != result[rel] for rel in result)
 				else:
 					count = _install(target, original, result, sources)
 		except copies.MergeStop as ex:
 			raise PatchError(str(ex)) from ex
-	except (OSError, ValueError) as ex:
+	except (OSError, ValueError, KitError) as ex:
 		parser.exit(1, "merge-patches: %s\n" % ex)
+	for rel, patch in join.threeway:
+		print("three-way: %s (patch %s)" % (rel, patch))
+	for ident, rel, line in join.remembered:
+		print("remembered %s %s:%d" % (ident, rel, line))
+	if join.threeway or join.remembered:
+		print("three-way: %d file merge(s) without conflict, %d conflict(s) solved from memory" % (len(join.threeway), len(join.remembered)))
+	if notes:
+		print("\n".join(notes))
+	if not options.dry_run:
+		final = options.into.resolve() if options.into else target
+
+		def read(rel):
+			path = _target_file(final, rel)
+			return path.read_bytes() if path.is_file() else None
+		lost = joining.lost_lines(options.patches, read, join.marked)
+		if lost:
+			print("\n".join(lost))
+	if join.conflicts:
+		if broken:
+			print("\n".join(broken))
+		print("\n".join(join.report(written=True)))
+		print("merged %d patch(es) into %s, %d changed file(s), %d CONFLICT(S) left; solve them, test, then "
+		      "`master.py merge-memory learn %s RESULT`" % (len(options.patches), options.into, count, len(join.conflicts), options.into))
+		parser.exit(1)
+	if broken:
+		parser.exit(1, "%s\nmerged %d patch(es) into %s, %d changed file(s), %d file(s) do not compile\n" % (
+			"\n".join(broken), len(options.patches), options.into, count, len(broken)))
 	print("%s %d patch(es), %d changed file(s); Python compile and forbidden-term checks passed" % (
 		"dry run, nothing written: would merge" if options.dry_run else "merged", len(options.patches), count))

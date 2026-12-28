@@ -99,11 +99,16 @@ def _dispatch_event(event, **fields):
 	__getattr__("plugin_event")(event, **fields)
 
 
+def _agent_next(job, project, work, since):
+	from smk.upkeep import next_version
+	return next_version.at_agent_done(job, project, work, since)
+
+
 signals.register(event=_dispatch_event, show=lambda *a, **k: __getattr__("plugin_print")(*a, **k),
                  nudge_rows=_nudge_rows, task_progress_api=_task_progress_api,
                  lines=lambda *a, **k: __getattr__("plugin_lines")(*a, **k), commands=lambda: __getattr__("BUILTIN_COMMANDS"),
                  hook=lambda name: _run_hook(name), complete=lambda name: _submod("work_sweep").complete(name), totals=_token_totals_lines,
-                 services=_services)	# looked up at call time: a replaced name reaches every caller
+                 agent_next=_agent_next, services=_services)	# looked up at call time: a replaced name reaches every caller
 _me = sys.modules.get(__name__)
 if _me is not None and vars(_me) is globals():  # run as a script or registered by its loader; a loader that uses spec() attaches the facade after exec_module
 	attach_facade(_me, eager=__name__ != "__main__")

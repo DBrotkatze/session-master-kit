@@ -334,6 +334,7 @@ class Machine:
 	def op_sample(self, req):
 		if self.sampler is None:	# Sampler of sampler.py, sent before this source
 			self.sampler = globals()["Sampler"](self.jobs, req.get("containers"))
+		self.sampler.works = req.get("works") or {}
 		return {"sample": self.sampler.take()}
 
 	def op_probe(self, req):

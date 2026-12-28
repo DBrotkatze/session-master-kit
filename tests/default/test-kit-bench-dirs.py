@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Benchmark output folder tests (any OS, Python 3.8+, stdlib only): benchmark/offline.py writes its fact-sheet cache and results and
+"""Benchmark output folder tests (any OS, Python 3.12+, stdlib only): benchmark/offline.py writes its fact-sheet cache and results and
 benchmark/live_ab.py its results into the per-user bench folder ($SESSION_MASTER_BENCH_DIR, $XDG_CACHE_HOME, ~/.cache), never into
 the kit checkout; --out and --cache-dir still win; .gitignore ignores output inside the checkout.
 Usage: python3 test-kit-bench-dirs.py KIT_PROJECT_ROOT"""

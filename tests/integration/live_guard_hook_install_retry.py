@@ -48,11 +48,6 @@ def write(path, text):
 	return path
 
 
-def jl(*records):
-	"""Return the JSON lines of RECORDS."""
-	return "".join(json.dumps(r) + "\n" for r in records)
-
-
 # 6. the guard hook retries while an install replaces the kit
 kit = os.path.join(TMP, "proj", "session-master-kit")
 tkit.copy_kit(kit, KIT, skip=("__pycache__", ".state", "*.pyc", ))

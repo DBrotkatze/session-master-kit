@@ -6,7 +6,6 @@ import os
 import re
 import shlex
 import signal
-import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -247,19 +246,20 @@ class Worker(threading.Thread):
 			self.feed = metrics.Feed(metrics.Store(store.metrics_path()), self.machine, settings)
 		self.feed.cfg = settings
 		row, error = None, self.look.get("error")
+		here = [j for j in store.load()["jobs"] if j["machine"] == self.machine and j["state"] == "running" and "start" not in j]
+		works = {j["run"]: j["works"] for j in here if j.get("works")}	# the work of a held place, run outside the job
 		if self.look.get("ok"):
 			try:
 				self.link.open()
-				row = self.link.call("sample", containers=self.runner.get("containers"))["sample"]
+				row = self.link.call("sample", containers=self.runner.get("containers"), works=works)["sample"]
 			except OSError as ex:
 				self.link.close()
 				error = str(ex)
 		if row is None:
 			found = self.feed.lost(error, time.time())
 		else:
-			here = [j for j in store.load()["jobs"] if j["machine"] == self.machine and j["state"] == "running" and "start" not in j]
 			context = {"running": [[j["run"], "job %d %s" % (j["id"], j["title"])] for j in here], "waiting": list(self.waiting),
-			           "held": [j["run"] for j in here if store.reservation(j)]}	# their work runs outside: no hang alarm
+			           "held": [j["run"] for j in here if store.reservation(j) and not j.get("works")]}	# work nobody named: no hang alarm
 			found = self.feed.take(row, context, now=time.time())
 		for line in found:
 			print("%s %s: %s" % (timefmt.format_local(), self.machine, line), flush=True)
@@ -419,6 +419,7 @@ class Worker(threading.Thread):
 				self.link.call("kill", run=run)
 				removed = self.remove(run) and removed
 		self.link.call("prune", 120, days=self.cfg["cache_days"])
+		store.drop_blobs()
 		self.swept = time.time() if removed else 0.0	# one that still ends is removed at the next look
 
 	def background(self, job):
@@ -445,7 +446,7 @@ class Worker(threading.Thread):
 			if not store.update(lambda s: _while_copying(s, number, run, send)):
 				return
 			sent = True
-			self.link.call("start", 600, run=run, files=files, links=links, argv=job["argv"],
+			self.link.call("start", 600, run=run, files=files, links=links, argv=store.command(job),
 			               env=dict(self.runner.get("env") or {}), marks=job.get("marks") or {},
 			               minutes=job["minutes"], cwd=None if job["tree"] or self.runner.get("ssh") else job["cwd"],
 			               log_cap=int(self.cfg["log_mb"] * 1048576), grace=agent_job.GRACE if "start" in job else 5,
@@ -670,7 +671,7 @@ def serve():
 	except ValueError:
 		owner = None
 	store.write("service.json", {"pid": os.getpid(), "project": home.PROJECT, "owner": owner, "since": timefmt.format_local(),
-	                              "version": home.kit_version(), "start": PC.lock_process_start(os.getpid())})
+	                              "version": home.kit_version(), "blobs": True, "start": PC.lock_process_start(os.getpid())})
 	queue_text.keep()
 	retire_old()
 	for row in store.elsewhere():

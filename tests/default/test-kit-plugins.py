@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Session-master kit 9.10.0 plugin tests, any OS (Python 3.8+, stdlib only): discovery and load order, broken / incompatible /
+"""Session-master kit 9.10.0 plugin tests, any OS (Python 3.12+, stdlib only): discovery and load order, broken / incompatible /
 disabled / not-enabled plugins, command registration and name clashes, claim/status lines, lifecycle events with read-only payloads,
 brief pitfalls, hook decisions (deny wins), config sections, state paths, `plugins` and `plugins --check`, the example plugins.
 Usage: python3 test-kit-plugins.py KIT_FOLDER_OR_ZIP"""

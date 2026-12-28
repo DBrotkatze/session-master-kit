@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Dashboard audit fixes D4-D8, D10, D14-D16, D19, D24, D25, D32-D37 in an isolated fixture project (any OS, Python 3.8+, stdlib only).
+"""Dashboard audit fixes D4-D8, D10, D14-D16, D19, D24, D25, D32-D37 in an isolated fixture project (any OS, Python 3.12+, stdlib only).
 
 One check per finding; each check fails on the code before the fix. D4 runs in live-dashboard-concurrent-settings-and-progress, D5 uses two
 processes that open an old database, D6 goes over HTTP. Usage: python3 test-kit-dash-settings-panel-errors-and-snapshots.py KIT_PROJECT_ROOT"""
@@ -38,6 +38,8 @@ def load(path, name):
 
 F.build()
 os.environ.update(F.ENV)
+ok(not os.path.exists(os.path.join(F.STATE, "plugins", "task_progress", "task-loop-spawned.json")),
+   "no detached task loop runs beside the fixture: it writes state and ledger files every 60 s")
 sys.path.insert(0, F.KIT)
 PLUG = os.path.join(F.KIT, "plugins")
 TMP = tempfile.mkdtemp(prefix="kitt255-")

@@ -53,14 +53,14 @@ def _question_writer(ticket, *, auto_export=False):
 		raise KitError(f"\n{ticket}:busy") from ex
 
 
-def _question_write(action, n=None, text="", project=None, revision=None, topic=None, decision=None, bookmarked=None, read=None, auto=None, bookmark_new=False):
+def _question_write(action, n=None, text="", project=None, revision=None, topic=None, decision=None, bookmarked=None, read=None, auto=None, bookmark_new=False, link=None):
 	"""Send data on stdin to the guarded ledger writer in the same environment as other dashboard actions."""
 	from smk.dashboard import api_core
 	env, _ = actions_core._master_env()
 	ticket = os.urandom(16).hex()
 	payload = [ticket, action, n, text, project, revision]
-	if topic is not None or decision is not None or bookmarked is not None or read is not None or auto is not None or bookmark_new:
-		payload.append({"topic": topic, "decision": decision, "bookmarked": bookmarked, "read": read, "auto": auto, "bookmark_new": bookmark_new})
+	if topic is not None or decision is not None or bookmarked is not None or read is not None or auto is not None or bookmark_new or link:
+		payload.append({"topic": topic, "decision": decision, "bookmarked": bookmarked, "read": read, "auto": auto, "bookmark_new": bookmark_new, **(link or {})})
 	script = (
 		"import json, sys\n"
 		"sys.path.insert(0, sys.argv[1])\n"
@@ -73,7 +73,7 @@ def _question_write(action, n=None, text="", project=None, revision=None, topic=
 		"    from smk.base.flat import submod\n"
 		"    from smk.ledger import api as ledger\n"
 		"    if action == 'answer': ledger.q_answer(n, text, revision=revision, dashboard=True)\n"
-		"    elif action == 'close-prompt': ledger.q_answer(n, text, revision=revision, track=False)\n"
+		"    elif action == 'close-prompt': ledger.q_answer(n, text, revision=revision, track=False, closure='author')\n"
 		"    elif action == 'review':\n"
 		"        ledger.q_review(n, revision=revision, dashboard=True, **options['decision'])\n"
 		"    elif action == 'bookmark':\n"
@@ -88,6 +88,8 @@ def _question_write(action, n=None, text="", project=None, revision=None, topic=
 		"    elif action == 'read':\n"
 		"        ledger.set_question_read(n, options['read'], revision)\n"
 		"        print(json.dumps({'question_id': n, 'read': options['read']}))\n"
+		"    elif action == 'merge': ledger.q_merge(options['open'], n, {options['open']: options['revisions'][0], n: options['revisions'][1]}, dashboard=True)\n"
+		"    elif action == 'split': ledger.q_split(options['source'], text, options['title'], revision, author=True)\n"
 		"    elif action == 'export':\n"
 		"        topics, auto = submod('question_topics'), options.get('auto')\n"
 		"        try: print(json.dumps(topics.export(n, revision) if auto is None else topics.set_auto(n, auto == 'on', revision)))\n"
@@ -133,6 +135,8 @@ def _question_write(action, n=None, text="", project=None, revision=None, topic=
 		return True, {"question_id": n, "message": f"Q{n} closed."}
 	if action in ("answer", "review"):
 		return True, {"question_id": n, "message": proc.stdout.strip()}
+	if action in ("merge", "split"):
+		return True, {"question_id": n, "message": f"Q{n} saved" if action == "split" else f"Q{n} merged"}
 	if action in ("export", "bookmark", "task-bookmark", "read"):
 		return True, json.loads(proc.stdout.splitlines()[-1])
 	return True, {"question_id": n, "message": f"Q{n} saved"}

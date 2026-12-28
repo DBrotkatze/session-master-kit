@@ -98,6 +98,8 @@ from smk.ledger.chat import (
 	reply_hint, pending_questions, chat_write, question_bookmarks, set_question_bookmark, set_task_bookmark, set_question_read, set_question_title, _item_event_saved, _project_arg,
 	question_snapshot, _validate_pictures, _event_pictures, q_asked_dates, _qt_paths
 )
+from smk.ledger.merge import (direct as merged_questions, merge as q_merge, split as q_split, refuse as refuse_merged, gone as merged_message, refusal as merge_refusal)  # noqa: E402
+from smk.ledger.similar import name as q_name_similar, shown as similar_questions, drain as drain_similar  # noqa: E402
 from smk.ledger.history import (
 	item_history, item_show, conversations, q_picture_entries, _picture_names, _display_task_block
 )

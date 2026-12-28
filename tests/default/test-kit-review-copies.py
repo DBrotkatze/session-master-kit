@@ -11,9 +11,11 @@ sys.path.pop(0)
 
 ROOT = Path(sys.argv.pop(1)).resolve() if len(sys.argv) > 1 and not sys.argv[1].startswith("-") else Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "session-master-kit"))
+tkit.load("master")	# as in a running kit: merge-patches asks the work zone, which loads the providers
 from smk.base import platform_compat as PC, side_files  # noqa: E402
 from smk.copies import copies as C, patches as P  # noqa: E402
 from smk.project import names  # noqa: E402
+from smk.session import home  # noqa: E402
 
 ROOTED = hasattr(os, "geteuid") and os.geteuid() == 0
 NO_MODES = os.name == "nt" or ROOTED
@@ -24,8 +26,10 @@ class Base(unittest.TestCase):
 		self.d = Path(tempfile.mkdtemp(prefix="kit review ")).resolve()
 		self.addCleanup(self._remove)
 		env = patch.dict(os.environ, SESSION_MASTER_DIR=str(self.d / "state"), SESSION_MASTER_STATE_ROOT=str(self.d / "states"))
-		env.start()
-		self.addCleanup(env.stop)
+		zone = patch.dict(home.CONFIG, work_zone={"enabled": False})	# the target folders lie outside .smk
+		for p in (env, zone):
+			p.start()
+			self.addCleanup(p.stop)
 		C.M = NS(PROJECTS=None, PROJECT=str(self.d), STATE=str(self.d / "state"), CONFIG={}, status_rel=lambda k: "status",
 		         read_procs=lambda: [], default_status=lambda *a, **k: "status/job.md")
 		self.t, self.a = self.d / "target", self.d / "copy"
@@ -285,13 +289,13 @@ class Patches(Base):
 
 	def test_a_failed_write_of_new_files_names_no_originals(self):
 		"""There are none: the message says so and no folder is left."""
-		patch_file, replace = self.new_files(), PC.replace_atomic
+		patch_file, place = self.new_files(), PC.place_new
 
-		def full(src, dst, *a, **k):
+		def full(src, dst):
 			if str(dst) == str(self.t / "two"):
 				raise OSError(28, "No space left on device")
-			return replace(src, dst, *a, **k)
-		with patch.object(PC, "replace_atomic", full):
+			return place(src, dst)
+		with patch.object(PC, "place_new", full):
 			code, out = self.install(patch_file)
 		self.assertEqual((code, (self.t / "one").read_text(), (self.t / "two").exists()), (1, "one\n", False), out)
 		self.assertIn("already changed: one; these are new, there are no originals", out)
@@ -412,7 +416,7 @@ class Names(Base):
 		"""A second add waits, so that both entries stay."""
 		self.cfg.write_text("{}")
 		sf, held = PC.state_files(), []
-		load, write = names.config_mod.load_config, sf.write_file
+		load, write = names.config_mod.json5_load, sf.write_file
 
 		def locked():
 			try:
@@ -429,9 +433,9 @@ class Names(Base):
 			if str(path) == str(self.cfg):
 				locked()
 			write(path, *a, **k)
-		with patch.object(sf, "write_file", writing), patch.object(names.config_mod, "load_config", reading):
+		with patch.object(sf, "write_file", writing), patch.object(names.config_mod, "json5_load", reading):
 			names.add(str(self.d), str(self.kit), "Outer")
-		self.assertEqual(held, [True, True])
+		self.assertTrue(len(held) >= 2 and all(held), held)	# every read and the write
 
 
 if __name__ == "__main__":

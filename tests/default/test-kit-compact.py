@@ -451,12 +451,12 @@ class TuneCommand(Project):
 			json.dump({}, f)
 		rc, out, err = self.run_k("master.py", "context-tune", "--apply-claude", "--only", "output-style,windows")
 		self.assertEqual(rc, 0, err)
-		self.assertEqual(jload(local), {"autoCompactWindow": 184000, "outputStyle": "Concise"})	# "windows": the one window of all models
+		self.assertEqual(jload(local), {"autoCompactWindow": 184000, "outputStyle": "Concise", "promptCacheTtl": "1h", "subagentPromptCacheTtl": "1h"})	# "windows": the one window of all models
 		for bad in (["--apply-claude", "--only", "nothing"], ["--apply-claude", "--only", ","], ["--only", "builtin-mcp"]):
 			rc, out, err = self.run_k("master.py", "context-tune", *bad)
 			self.assertEqual(rc, 2, bad)
 			self.assertIn("--only needs --apply-claude", err)
-		self.assertEqual(jload(local), {"autoCompactWindow": 184000, "outputStyle": "Concise"})
+		self.assertEqual(jload(local), {"autoCompactWindow": 184000, "outputStyle": "Concise", "promptCacheTtl": "1h", "subagentPromptCacheTtl": "1h"})
 
 
 class HookTuningOffByDefault(Project):

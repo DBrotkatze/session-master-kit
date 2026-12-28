@@ -97,7 +97,6 @@ STATE_ALIASES = {
 _DUR_TOKEN_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(days|day|d|hours|hour|hrs|hr|h|minutes|minute|mins|min|m|seconds|second|secs|sec|s)(?![a-zA-Z])", re.IGNORECASE)
 _INLINE_EST_RE = re.compile(r"(?:\[\s*est\s*[:=]\s*([^\]]+)\]|(?<!\w)est\s*[:=]\s*([0-9][0-9a-zA-Z.]*))", re.IGNORECASE)
 _INLINE_IMP_RE = re.compile(r"(?:\[\s*(?:imp|importance|priority)\s*[:=]\s*([^\]]+)\]|(?<!\w)(?:imp|importance|priority)\s*[:=]\s*([a-zA-Z0-9]+))", re.IGNORECASE)
-_ADDED_TASK_RE = re.compile(r"^added T([1-9][0-9]*):", re.IGNORECASE | re.MULTILINE)
 
 
 def normalize_importance(raw):
@@ -584,15 +583,6 @@ def _worker(entries, actor, numbers, titles):
 	return None
 
 
-def _status_final_line(project_dir, path, states="DONE|FAILED|PARTIAL"):
-	"""The latest STATUS when it names one of STATES."""
-	if not path or not isinstance(path, (str, os.PathLike)):
-		return None
-	p = path if os.path.isabs(path) else os.path.join(project_dir, path)
-	line = _pc().latest_agent_status(p, decorated=True)
-	return line if line and re.match(r"^STATUS: (%s)\b" % states, line) else None
-
-
 def _num(val, default=None):
 	"""VAL as a finite float, else DEFAULT: a corrupt number in a state file never crashes the loop."""
 	if isinstance(val, bool):
@@ -969,13 +959,6 @@ def _completion_checks(agents, project_dir, master, now, quiet):
 		if ended or _completion_text(e, project_dir, ends_with_report):
 			nudges[job] = _Line(f"{job} may be done: read its output, agent-done.", job=job)
 	return nudges
-
-
-def _reported_hold(entry, project_dir):
-	"""A stopped or blocked worker is neither a running worker nor evidence of success."""
-	facts = _facts(entry, project_dir)
-	if facts["state"] in ("BLOCKED", "STOPPED", "CANCELLED", "PAUSED", "IDLE"):
-		return facts["line"] or facts["state"]
 
 
 def current_progress(rows, master, agents=None):
@@ -2495,11 +2478,6 @@ def register(api):
 			return "hung"
 		return state if state in ("alive", "dead") else "unknown"
 
-	def _loop_running():
-		"""The loop pid record when its process is alive (and not hung), else None."""
-		rec = _loop_record()
-		return rec if rec and _loop_state(rec) == "alive" else None
-
 	def _current_loop(M, fence):
 		"""The loop record when a loop for FENCE runs (alive, or not checkable right now), else None. A loop left from an older
 		fence (a re-claim) exits by itself on its next fence check (within 5 s) and releases the lease; the new loop waits for
@@ -2884,6 +2862,13 @@ def register(api):
 			api.log("task loop: " + failure)
 			error = error or failure
 		if skip not in ("paused", "task loop disabled"):
+			phase("daily check")
+			try:
+				said = M._submod("daily_check").loop_step(now, owner=lock)
+				if said:
+					api.log("task loop: " + said)
+			except Exception as ex:
+				api.log("task loop: daily check failed (%s)" % _short_error(ex))
 			phase("recurring reminders")
 			try:
 				recurring = (M._submod("recurring_nudges").loop_step(now, owner=lock)	# opt-in task_loop.recurring: one dated task per due entry

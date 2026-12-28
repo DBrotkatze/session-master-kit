@@ -31,12 +31,13 @@ NOT_NOW = 75	# exit code of the wrapper: nothing has begun, the row waits again
 GRACE = 60	# seconds between "end" and "kill": a killed launcher leaves its agent running
 SPARED = "cancel: nothing was ended, because the queue cannot be certain that any process of agent %s is this job's; if one still runs, end it by hand"
 ENDED = "cancel: the launcher of agent %s, which the queue started itself, was ended; if a process of the agent still runs, end it by hand"
-USAGE = """usage: master.py queue agent JOB BRIEF --task N [--kind K] [--length short|long] [--provider P,..] [--model M] [--model-reason T] [--context-limit N] [--effort E]
+USAGE = """usage: master.py queue agent JOB BRIEF --task N [--kind K] [--length short|long] [--provider P,..] [--model M] [--model-reason T] [--context-limit N|max-window] [--context-reason T] [--effort E]
                              [--limit MIN] [--follow-up] [--priority N] [--when LIST] [--base DIR] [--expect PATH,..] [--project KEY]
        master.py queue next "TEXT" --when LIST [--task N]
        LIST, all of them: T5, Q8, Q8=a, agent JOB, job N, date ISO, version X.Y.Z, file PATH, patch FILE in DIR
 """
-_LAUNCHER = ("kind", "length", "model", "model-reason", "context-limit", "effort", "limit")	# passed on as they are
+_LAUNCHER = ("kind", "length", "model", "model-reason", "context-limit", "context-reason", "effort", "limit")	# passed on as they are
+_OLD_REASON = "named when the job was queued, before a reason was asked for"
 _VALUES = _LAUNCHER + ("task", "provider", "priority", "when", "base", "expect", "project")
 
 
@@ -145,7 +146,8 @@ def hand_in(args):
 	start = {"job": job, "brief": brief, "sha": starts.sha_of(brief), "providers": list(dict.fromkeys(providers)), "follow_up": follow,
 	         "options": {k: opt[k] for k in _LAUNCHER if k in opt}, "fence": lock["fence_token"], "root": root,
 	         "expect": [os.path.abspath(os.path.expanduser(p)) for p in opt.get("expect", "").split(",") if p.strip()],
-	         "when": starts.parse_when(opt["when"]) if "when" in opt else [], "run_seen": (entry or {}).get("run_id")}
+	         "when": starts.parse_when(opt["when"]) if "when" in opt else [], "run_seen": starts.newest_run(job),
+	         "reason_asked": True}	# a row without it is of a kit which asked for no --context-reason
 	if start["sha"] is None:
 		raise ValueError("the brief cannot be read: " + brief)
 	missing = [p for p in starts.missing_files(start) if p not in start["expect"]]
@@ -171,6 +173,28 @@ def hand_in(args):
 		print("  expected later: " + path)
 	_note_service()
 	return 0
+
+
+def queue_repeat(job, brief, tasks, provider, model, project, root):
+	"""Queue the part JOB of a review that overran, for the launcher of that review; return "" or why it was not queued."""
+	try:
+		lock = starts.live_lock()
+		if not lock:
+			raise ValueError("no live master session")
+		cfg = _ready()
+		if not tasks:
+			raise ValueError("the review has no task")
+		start = {"job": job, "brief": os.path.abspath(brief), "sha": starts.sha_of(brief), "providers": [provider], "follow_up": False,
+		         "options": dict({"kind": "review"}, **({"model": model} if model else {})), "fence": lock["fence_token"], "root": root,
+		         "expect": [], "when": [], "run_seen": None}
+		row = _row("agent", job, tasks[0], start, 0, project if home.PROJECTS else None)
+		code, text = _checked(row, provider, cfg)
+		if code not in (0, 4):
+			raise ValueError("the launcher refuses the start: %s" % text)
+		_hand_in(row, None)
+	except (ValueError, KitError, OSError) as ex:
+		return str(ex).splitlines()[0]
+	return ""
 
 
 def _provider(name):
@@ -232,8 +256,8 @@ def release(what):
 		if start["base"]:
 			files = starts.tree_files(start["base"])
 			new["base_id"] = _base_id(files)
-	new["passed"] = dict(start["passed"], **{ref: starts.answer_now(ref, facts) for ref in start["when"]
-	                                         if starts.condition(ref, row, facts)[0] == "ask"})
+	accepted = {ref: starts.accepts(ref, row, facts) for ref in start["when"]}
+	new["passed"] = dict(start["passed"], **{ref: value for ref, value in accepted.items() if value is not None})
 
 	def change_one(state):
 		j = store.job(state, number)
@@ -339,12 +363,18 @@ def run_agent(number):
 	brief = _approved_copy(number, row["start"])
 	if not brief:
 		return not_now("the brief %s changed" % row["start"]["brief"])
-	copied = dict(row, start=dict(row["start"], brief=brief))	# what the launcher gets
+	options = dict(row["start"]["options"])
+	if "review" in options.get("kind", "").split(",") and "context-limit" in options:	# queued by a kit which asked for no reason
+		options.setdefault("context-reason", _OLD_REASON)
+	copied = dict(row, start=dict(row["start"], brief=brief, options=options))	# what the launcher gets
 	provider, whys = None, []
 	for name in row["start"]["providers"]:
 		why = look["provider"](name, row["start"]["options"].get("kind"))
 		if not why:
 			code, why = _checked(copied, name, cfg)
+			if code not in (0, 4) and "--context-reason" in why and not (row["start"].get("reason_asked") or "context-reason" in options):
+				options["context-reason"] = _OLD_REASON	# only the launcher knows a review named by the brief, the record or the earlier run
+				code, why = _checked(copied, name, cfg)
 			if code == 0:
 				provider = name
 				break
@@ -360,7 +390,8 @@ def run_agent(number):
 		whys.append(why)
 	if not provider:
 		return not_now("; ".join(whys))
-	env, run_id, offer = _environment(row, look["lock"]), os.urandom(12).hex(), None
+	env, offer = _environment(row, look["lock"]), None
+	run_id = registry.unstarted_run(facts.entry(row["start"]["job"])) or os.urandom(12).hex()
 	if cfg["launchers"].get(provider):
 		run_id, offer = None, run_id
 		env[RUN_ENV] = offer
@@ -539,9 +570,10 @@ class Starter:
 		"""The decision for the waiting rows (see starts.decide), or None when there is none."""
 		state = store.load()
 		rows = [j for j in state["jobs"] if j["state"] == "waiting" and "start" in j]
-		if not rows:
-			return None
 		cfg, facts = store.agent_settings(), starts.Facts(state)
+		read = starts.read_by_now(state, facts)
+		if not rows:
+			return {"start": None, "remind": [], "drop": {}, "tell": {}, "why": {}, "passed": {}, "read": read} if read else None
 		if not enabled:
 			store.write("agents.json", {"at": facts.now, "why": {j["id"]: starts.SWITCHED_OFF for j in rows}})
 			return None
@@ -550,7 +582,7 @@ class Starter:
 			if post:
 				starts.hold_all("the word stop in post %d of %s" % (post["inbox_id"], post.get("from")))
 		look = starts.look_now(state, cfg, facts)
-		out = starts.decide(state, facts, cfg, look)
+		out = dict(starts.decide(state, facts, cfg, look), read=read)
 		self.blind = self.blind or facts.now if look["blind"] else None
 		self.told = self.told and self.blind is not None
 		if self.blind is not None and not self.told and facts.now - self.blind >= starts.BLIND_SECONDS:
@@ -566,6 +598,10 @@ class Starter:
 			row = store.job(state, number)
 			return row if row and row["state"] == "waiting" else None
 
+		for number in out.get("read", ()):
+			row = store.job(state, number)
+			if row and row["state"] == "failed":
+				row.update(state="done", why=None)
 		for number, passed in out["passed"].items():
 			if waiting(number):
 				waiting(number)["start"]["passed"].update(passed)

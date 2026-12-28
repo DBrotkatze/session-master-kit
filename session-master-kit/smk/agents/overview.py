@@ -292,8 +292,12 @@ def archive(names=(), before=None, keep_dir=False, force=False):
 def _archive_refusal(agent, d, status, keep):
 	"""The line that says why the work folder D of the archived AGENT with the report STATUS stays, else None. The caller holds the guard:
 	a run registered or a question asked since the archive mark counts. KEEP is the keep-list read before."""
-	user = next((e.get("agent") for e in running.read_procs() if e.get("kind") == "agent" and not e.get("archived")
-	             and e.get("work_dir") and os.path.realpath(e["work_dir"]) == os.path.realpath(d)), None)
+	top = os.path.realpath(d)
+	procs = running.read_procs()
+	if running.PROCS in locking._STATE_UNREADABLE:
+		return f"work dir kept (the process registry cannot be read): {d}"
+	user = next((e.get("agent") for e in procs if e.get("kind") == "agent" and not e.get("archived")
+	             and e.get("work_dir") and (os.path.realpath(e["work_dir"]) + os.sep).startswith(top + os.sep)), None)
 	if user:
 		return f"work dir kept (in use by {user}): {d}"
 	try:

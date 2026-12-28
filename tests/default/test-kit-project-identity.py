@@ -2,7 +2,7 @@
 """Two projects with the same folder name on one machine: each one has its own state folder, its own temp folders and its own processes.
 State folder: owner file, moved project, damaged owner file, parallel claims, shared configured folder, git worktree. Processes: jobs, busy
 rules, sessions, keep-awake and the index watcher of the other project are left alone.
-Usage: python3 test-kit-project-identity.py [KIT_PROJECT_ROOT] (any OS, Python 3.8+, stdlib only)"""
+Usage: python3 test-kit-project-identity.py [KIT_PROJECT_ROOT] (any OS, Python 3.12+, stdlib only)"""
 import importlib.util
 import json
 import os

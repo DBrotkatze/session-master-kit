@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Session-master kit 10.0.0 tests, any OS (Python 3.8+, stdlib only), temp folders and a temp HOME:
+"""Session-master kit 10.0.0 tests, any OS (Python 3.12+, stdlib only), temp folders and a temp HOME:
 install into <project>/session-master-kit/ (fresh, dry run, upgrade keeps project files), project found from the script location,
 config in the kit folder (+ older .claude/ location, precedence), config state_dir, messages, tooling.brief_write, helper scripts
 (todo-open, agent-brief-hook) with the kit-folder config, migrate from tools/session-master/ (plugins, briefs, config, forwarders,

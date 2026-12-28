@@ -167,11 +167,12 @@ class SyntaxCheck(unittest.TestCase):
 		self.assertIn(b"not a regular file", done.stdout, done.stderr)
 
 	def test_patch_paths_start_at_the_project(self):
-		"""A relative working folder is anchored at the project, not at the folder of the hook process."""
+		"""A relative working folder starts at the host's folder; without one at the project, not at the folder of the hook process."""
 		self.put("sub/a.py", BROKEN)
-		patch = {"patch": "*** Update File: a.py\n", "workdir": self._testMethodName + "/sub"}
-		for script in ("post-hook", "context-cap"):
-			self.assertIn("SYNTAX ERROR", self.hook(tool="apply_patch", script=script, session=script, tool_input=patch), script)
+		for n, script in enumerate(("post-hook", "context-cap") * 2):
+			event = {} if n < 2 else {"cwd": ""}
+			patch = {"patch": "*** Update File: a.py\n", "workdir": "sub" if n < 2 else self._testMethodName + "/sub"}
+			self.assertIn("SYNTAX ERROR", self.hook(tool="apply_patch", script=script, session="s%d" % n, tool_input=patch, **event), (n, script))
 
 	def test_a_moved_file_is_checked_at_its_new_place(self):
 		"""Only the new place of a move, also when the old name still exists; a deleted file is not checked."""

@@ -7,11 +7,13 @@ import time
 from smk.dashboard import api_core
 from smk.jobqueue import metrics
 from smk.jobqueue import store
+from smk.upkeep import disk_use
 
 
 def get_queue(ctx, query):
 	"""The queue; with samples of the machines also `use`, the object of GET /queue/metrics."""
 	out = store.view()
+	out["work_disk"] = disk_use.panel()	# the last numbers; a scan runs beside the page
 	if os.path.isfile(store.metrics_path()):
 		try:
 			out["use"] = get_metrics(ctx, query)

@@ -35,6 +35,12 @@ def question_options(text):
 	        for opt in re.findall(r"\([a-z]\)\s*[^()\n;]+", text, re.I)[:6]]
 
 
+def merged_choices(q):
+	"""The answer choices of the last question which the master asked in the merged question Q; they are shown, not pressed."""
+	asked = [m["text"] for m in q["messages"] if m["side"] == "master" and not m.get("notice") and not m.get("copied")]
+	return question_options(asked[-1]) if asked and not q["approval"] else []
+
+
 def _home_label():
 	"""The label of an entry without a Project line; None with a list of names, where the stored project ID decides."""
 	return None if shared.ledger.project_names() else shared.P.home_project_name(shared.M.PROJECT, shared.M.CONFIG)
@@ -96,6 +102,8 @@ def search_questions(query, project="", *, preview=False):
 				snippet = ("…" if left else "") + plain[left:left + 240] + ("…" if len(plain) > left + 240 else "")
 		if matched or phrase_match or semantic:
 			row = {"id": n, "title": title, "topic": topic, "project": label, "turn": thread["turn"], "snippet": snippet}
+			if "merged_into" in thread:
+				row["merged_into"] = thread["merged_into"]
 			if shared.M.PROJECTS:
 				row["project_id"] = project_id
 		if semantic:
@@ -263,8 +271,9 @@ def _collect_questions_detail(dependencies=None):
 		questions_detail.append(_ranked(dict(_question_detail(block, impacts.get(shared.ledger.q_num(block), ()), links),
 		                             starter=thread["starter"], turn="author", master_replied=thread.get("master_replied", False),
 		                             author_wrote=thread["author_wrote"], status_at=thread["status_at"],
-		                             **({"reply_at": thread["messages"][-1]["time"]} if thread.get("master_replied") else {}),
-		                             revision=thread["revision"], can_bookmark=can_bookmark,
+		                             **({"merged_into": thread["merged_into"]} if "merged_into" in thread else {}),
+		              **({"reply_at": thread["messages"][-1]["time"]} if thread.get("master_replied") else {}),
+		                             revision=thread["revision"], link_count=link_count(thread), can_bookmark=can_bookmark,
 		                             **({"notice": True} if thread["messages"][-1].get("notice") else {}),
 		                             answer_handled=thread["answer_handled"], read=thread["read"],
 		                             bookmarked=thread["bookmarked"], exchange_count=thread["exchange_count"],
@@ -281,6 +290,7 @@ def _collect_questions_detail(dependencies=None):
 		              "topic": shared.ledger.q_field(block, "Topic"),
 		              **({"decision_export": thread["decision_export"]} if "decision_export" in thread else {}),
 		              **({"closure": thread["closure"]} if "closure" in thread else {}),
+		              **({"merged_into": thread["merged_into"]} if "merged_into" in thread else {}),
 		              "title": shared.ledger.q_title(block), "starter": thread["starter"], "turn": thread["turn"],
 		              "answer_handled": thread["answer_handled"], "read": thread["read"], "master_replied": thread.get("master_replied", False),
 		              "author_wrote": thread["author_wrote"],
@@ -318,3 +328,41 @@ def _add_task_question_links(tasks, opened, other, events):
 		ids = links.get(n, set()).union(archive_links.get(n, ()), task["waiting_questions"], task["answered_questions"])
 		ids.update(int(q) for q in facts.get(n, {}).get("q", []) if str(q).isdigit())
 		task["linked_questions"] = [{"id": q, "state": states[q]} for q in sorted(ids) if q in states]
+
+
+def link_count(thread):
+	"""How many questions were merged into this one or split from it: such a link does not advance the revision."""
+	return len(thread.get("merged", ())) + len(thread.get("split_into", ()))
+
+
+def add_links(q, thread):
+	"""The merge and split links of the question detail Q, and the similar questions of one which is not merged."""
+	ledger = shared.ledger
+	q["link_count"] = link_count(thread)
+	for key in ("merged_into", "split_from", "split_into"):
+		if key in thread:
+			q[key] = thread[key]
+	if thread.get("merged"):
+		q["merged"] = thread["merged"]
+	if ledger.ledger_mode() and not thread.get("archived") and "merged_into" not in thread:
+		q["similar"] = ledger.similar_questions(q["id"])
+
+
+def mergeable(n, rows):
+	"""Of the search result ROWS only the questions which may be merged into question N."""
+	threads = shared.ledger.question_snapshot()[3]
+	links = {source: t["merged_into"] for source, t in threads.items() if "merged_into" in t}
+	return [row for row in rows if not shared.ledger.merge_refusal(links, threads, n, row["id"])]
+
+
+def scripts_of(n):
+	"""The script buttons of question N with their state, and whether they may be started."""
+	if not shared.ledger.ledger_mode():
+		return [], False
+	from smk.base.errors import KitError
+	from smk.dashboard import api_core
+	from smk.session import script_runs	# here: the module needs the kit's loader, which a reader of the panels may lack
+	try:
+		return script_runs.view(items.events(["Q%d" % n]), n)
+	except (KitError, OSError) as ex:
+		raise api_core.ApiError(503, "unavailable", str(ex)) from ex

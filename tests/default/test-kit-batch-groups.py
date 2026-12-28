@@ -39,7 +39,7 @@ class Groups(BatchCase):
 
 	def test_five_changes_make_two_orders(self):
 		"""Four and one, each with its own rows, the strict text and its own `--done`."""
-		self.joined()
+		self.joined(review_group=4)
 		orders = self.orders()
 		self.assertEqual(len(orders), 2)
 		rows = [re.findall(r"^\| (c\d) \|  \| (c\d)\.py \| (.*) \|$", text, re.M) for text in orders]
@@ -64,9 +64,68 @@ class Groups(BatchCase):
 		self.assertIn("review.md", out)
 		self.assertNotIn("review-1.md", out)
 
+	def test_a_joint_review_above_the_limits_is_refused_and_split(self):
+		"""Above batch.review_max_files or review_max_kb the orders wait; --split writes groups inside both."""
+		self.joined(review_max_files=2, review_group=4)
+		out = self.fail_with("batch", "review", "1")
+		self.assertIn("too large", out)
+		self.assertIn("4 files; limit 300 KB, 2 files", out)
+		self.assertIn("c1 c2 | c3 c4 | c5", out)
+		self.assertIn("batch review 1 --split", out)
+		written = re.findall(r"^\S.*review(?:-\d+)?\.md$", self.ok("batch", "review", "1", "--split"), re.M)
+		self.assertEqual([re.findall(r"^\| (c\d) \|", tkit.read(path), re.M) for path in written], [["c1", "c2"], ["c3", "c4"], ["c5"]])
+		self.assertIn("still to review: c3, c4, c5", self.done("c1=1/1", "c2=1/1"))
+
+	def test_a_single_change_above_the_limit_is_reviewed_with_a_warning(self):
+		"""One change cannot be split."""
+		self.config(review=True, review_max_kb=1)
+		self.change("c1", "c1.py", None, "X = 1\n" * 400)
+		self.addCleanup(lambda path=os.path.join(PROJ, "c1.py"): os.path.exists(path) and os.remove(path))
+		self.ok("batch", "start", "--now")
+		self.ok("batch", "run", "1")
+		out = self.ok("batch", "review", "1")
+		self.assertIn("warning: c1 alone is above the limit of one review", out)
+		self.assertIn("review.md", out)
+
+	def test_done_refuses_a_group_above_the_limits_without_orders(self):
+		"""`--done` cannot record a joint review whose orders are refused."""
+		self.joined(review_max_files=2, review_group=4)
+		self.fail_with("batch", "review", "1")
+		out = self.fail_with("batch", "review", "1", "--done", *["%s=1/1" % job for job in JOBS])
+		self.assertIn("too large", out)
+		self.assertFalse(self.batches()["1"]["counts"])
+
+	def test_done_keeps_counting_after_the_orders(self):
+		"""Orders written inside the limits stay good when the limits shrink afterwards."""
+		self.joined(review_group=4)
+		self.orders()
+		self.config(review=True, review_group=1)
+		self.done("c1=1/1", "c2=1/1", "c3=1/1", "c4=1/1", "c5=1/1")
+
+	def test_a_saved_split_above_a_smaller_group_size_is_dropped(self):
+		"""`batch.review_group` reduced after `--split` counts."""
+		record = {"changes": [{"job": "a", "applied": True}, {"job": "b", "applied": True}], "split": [["a", "b"]]}
+		self.assertEqual(len(batch_review.groups(record, 1)), 2)
+
+	def test_split_of_an_unreviewed_project_records_nothing(self):
+		"""With batch.review off no split is saved."""
+		self.joined(review_group=4)
+		self.config(review=False)
+		self.ok("batch", "review", "1", "--split")
+		self.assertFalse(self.batches()["1"]["split"])
+
+	def test_split_holds_the_batch_lock(self):
+		"""A `run --again` cannot replace the joint copy while the split is computed."""
+		from smk.upkeep import batch_run
+		held = []
+		with mock.patch.object(batch_run, "_busy_known", mock.MagicMock()) as busy, \
+		     mock.patch.object(batch_run, "_batch"), mock.patch.object(batch_review, "split", lambda *a: held.append(busy.return_value.__enter__.called)):
+			batch_run.cli("review", ["1", "--split"])
+		self.assertEqual(held, [True])
+
 	def test_done_needs_every_change(self):
 		"""Missing changes are named; a batch passes only when every change has counts."""
-		self.joined()
+		self.joined(review_group=4)
 		refuse = lambda *counts: self.fail_with("batch", "review", "1", "--done", *counts)
 		out = refuse()
 		self.assertTrue(all(job in out for job in JOBS), out)
@@ -84,6 +143,8 @@ class Groups(BatchCase):
 		self.assertEqual(self.batches()["1"]["counts"]["c2"], [1, 0])
 		self.done("c1=4/4", "c2=1/1", "c3=1/1", "c4=1/1")
 		self.assertEqual(self.batches()["1"]["counts"]["c1"], [4, 4])
+		self.assertIn("no fault planted in c5", self.fail_with("batch", "passed", "1"))
+		self.done("c5=1/1")
 		self.ok("batch", "passed", "1")
 
 	def test_reviews_side_by_side_keep_all_counts(self):

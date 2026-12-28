@@ -4,7 +4,7 @@
               generations stay.
   part_temp   removes the project's abandoned temp folders, dashboard restart folders and state left by ended test fixtures ("temp_days"),
               and state folders of projects that no longer exist ("state_days"); cleans the temporary folder inside every project
-              (folders.TEMP: closed jobs, files older than PROJECT_TEMP_S); counts work folders that no registry knows (never deleted).
+              (nothing in folders.TEMP is deleted by age); counts work folders that no registry knows (never deleted).
   part_stale  removes leases, locks and pid records of ended processes, marks ended processes in the registry, and names agents and kit
               processes without an owner (never stopped).
 
@@ -24,7 +24,6 @@ import shutil
 import stat
 import tempfile
 import time
-from smk.agents.state import LIVE, RESERVED
 from smk.base import side_files
 from smk.base import timefmt
 from smk.project import folders
@@ -43,7 +42,6 @@ PID_MIN_AGE_S = 600	# a pid record without a lock of its own is judged only when
 ORPHAN_S = 86400	# agents without a live owner are reported after this time
 RUN_KEEP = 100	# run-*.stdout.txt / run-*.stderr.txt files kept per plugin, newest first
 RUN_MIN_AGE_S = 3600	# a newer one is always kept: the plugin may still read it
-PROJECT_TEMP_S = 14 * 86400	# files in the temporary folder of a project go after this time
 KIT_PROC_AGE_S = 3600	# kit processes without an owner are reported from this age on
 
 _LOCK_SUFFIXES = (".lock", ".flock", ".guard")
@@ -519,16 +517,16 @@ def _state_folders(root, test_temp=None):
 
 def _unknown_work_dirs(deadline):
 	"""Return a warning line with number and size of the folders in the agents' work root that no registry knows, or None."""
-	root = M._work_root()
-	if not root or not os.path.isdir(root):
+	roots = [r for r in M._work_roots() if os.path.isdir(r)]
+	if not roots:
 		return None
-	known = {os.path.realpath(root)}
+	known = {os.path.realpath(r) for r in roots}
 	for e in _load(M.PROCS) or []:
 		if isinstance(e, dict) and e.get("agent"):
-			known |= {os.path.realpath(p) for p in (e.get("work_dir"), os.path.join(root, e["agent"])) if p}
+			known |= {os.path.realpath(p) for p in (e.get("work_dir"), *(os.path.join(r, e["agent"]) for r in roots)) if p}
 	for job, c in M._submod("copies").read_registry().items():
-		known |= {os.path.realpath(p) for p in ((c or {}).get("path"), os.path.join(root, job)) if p}
-	unknown = [e.path for e in os.scandir(root) if e.is_dir(follow_symlinks=False) and os.path.realpath(e.path) not in known]
+		known |= {os.path.realpath(p) for p in ((c or {}).get("path"), *(os.path.join(r, job) for r in roots)) if p}
+	unknown = [e.path for root in roots for e in os.scandir(root) if e.is_dir(follow_symlinks=False) and os.path.realpath(e.path) not in known]
 	if not unknown:
 		return None
 	size, part = 0, ""
@@ -543,114 +541,23 @@ def _unknown_work_dirs(deadline):
 				except OSError:
 					pass
 	return "%d folder(s) in the agents' work folder are in no registry (%s%s), they are never deleted: %s; list: master.py sweep-work --dry-run" % (
-		len(unknown), part, _mb(size), root)
-
-
-def _jobs(now):
-	"""({name: start} of the running jobs, names of the closed ones). A job without a verified worker counts as running until its entry and
-	its status file are PROJECT_TEMP_S old."""
-	active, closed = {}, set()
-	for e in _load(M.PROCS) or []:
-		if not isinstance(e, dict) or e.get("kind") != "agent" or not e.get("agent"):
-			continue
-		state, start = M.agent_state(e), timefmt.parse_local(e.get("added"), "%Y-%m-%d %H:%M:%S") or 0
-		seen = start
-		if state in RESERVED and state not in LIVE:
-			try:
-				seen = max(start, os.path.getmtime(M.status_abspath(e) or ""))
-			except OSError:
-				pass
-		if state in LIVE or state in RESERVED and now - seen < PROJECT_TEMP_S:
-			active[e["agent"]] = min(start, active.get(e["agent"], start))
-		elif e.get("done") or e.get("archived"):
-			closed.add(e["agent"])
-	return active, closed - set(active)
-
-
-def _content(path):
-	"""([(file or link, time of its last change, size)], [(folder, time)] with every parent before what it holds) of PATH; no link is followed."""
-	files, dirs, todo = [], [], [path]
-	while todo:
-		path = todo.pop()
-		st = os.lstat(path)
-		if stat.S_ISDIR(st.st_mode) and not os.path.isjunction(path):
-			dirs.append((path, max(st.st_mtime, st.st_ctime)))
-			todo += [e.path for e in os.scandir(path)]
-		else:
-			files.append((path, max(st.st_mtime, st.st_ctime), st.st_size))
-	return files, dirs
-
-
-def _clean_temp_entry(path, limit, since, dry):
-	"""Remove the files of PATH that were last changed up to the time LIMIT and before SINCE, and the folders that are empty then.
-	Return (number, bytes)."""
-	files, dirs = _content(path)
-	old = [(p, size) for p, at, size in files if at <= limit and at < since and not (p.endswith(_LOCK_SUFFIXES) and _lock_held(p))]
-	if not dry:
-		for p, _ in old:
-			os.unlink(p)
-		for p, at in reversed(dirs):
-			if at <= limit and at < since and not os.listdir(p):
-				os.rmdir(p)
-	return len(old), sum(size for _, size in old)
-
-
-def _temp_entries(top):
-	"""The entries of the folder for temporary files in TOP (folders.TEMP of a project), and loose ones beside it. The databases stay out."""
-	own = (".gitignore", folders.TEMP_FILES, folders.DATABASES)
-	out = [os.path.join(top, name) for name in os.listdir(top) if name not in own]
-	place = os.path.join(top, folders.TEMP_FILES)
-	if os.path.isdir(place) and not os.path.islink(place) and not os.path.isjunction(place):
-		out += [os.path.join(place, name) for name in os.listdir(place)]
-	return sorted(out)
+		len(unknown), part, _mb(size), ", ".join(roots))
 
 
 def _project_temps(dry, now, deadline):
-	"""Clean the temporary folder of every project: what a closed job left there (<job>/ and <job>.*) and files that were not changed for
-	PROJECT_TEMP_S. What a running job uses stays: everything under its name, other files changed since its start, and whatever a process
-	names or works in. A folder of a letter-case change can hold the only copy of a file and is only reported."""
-	actions, warnings, guard = [], [], None
-	for key, root in [(k, r["folder"]) for k, r in home.PROJECTS.rows.items()] if home.PROJECTS else [("home", home.PROJECT)]:
+	"""Keep .smk of every project hidden, and move out what a killed merge had set aside there. Nothing in it is deleted by age."""
+	warnings = []
+	for root in [r["folder"] for r in home.PROJECTS.rows.values()] if home.PROJECTS else [home.PROJECT]:
 		place = os.path.join(root, folders.TEMP)
 		try:
-			if not dry:
-				side_files.clean_noted(root)	# what a killed merge had set aside moves out first
-			if not os.path.isdir(place) or os.path.islink(place) or os.path.isjunction(place):
+			if dry or not os.path.isdir(place) or os.path.islink(place) or os.path.isjunction(place):
 				continue
-			if not dry and not folders.temp_hidden(place):
+			side_files.clean_noted(root)
+			if not folders.temp_hidden(place):
 				folders.project_temp(root)	# the folder was made by hand, or its first use was cut off
-			entries = _temp_entries(place)
 		except OSError as ex:
 			warnings.append("%s cannot be read (%s)" % (place, _why(ex)))
-			continue
-		count = size = 0
-		for path in entries:
-			if time.monotonic() > deadline:
-				warnings.append("%s: time limit reached, the rest follows in the next run" % place)
-				break
-			name = os.path.basename(path)
-			if name.startswith(M.PC.CASE_PREFIX):
-				warnings.append("%s can hold the only copy of a file: move it to its place, then delete the folder" % path)
-				continue
-			if guard is None:
-				guard, (active, closed) = _Guard(), _jobs(now)
-				active.update({folders.short_job_name(j): at for j, at in list(active.items())})	# a long job's folder has its short name
-				closed |= {folders.short_job_name(j) for j in closed}
-			owners = {name, *(name[:i] for i, c in enumerate(name) if c == ".")}
-			if owners & set(active):
-				continue
-			try:
-				guard.check(path)
-				n, b = _clean_temp_entry(path, *((now, now + 1) if owners & closed else (now - PROJECT_TEMP_S, min([now, *active.values()]))), dry)
-			except _Keep:
-				continue
-			except OSError as ex:
-				warnings.append("%s cannot be removed (%s)" % (path, _why(ex)))
-				continue
-			count, size = count + n, size + b
-		if count:
-			actions.append("%s of project %s: %s %d file(s), %s" % (folders.TEMP, key, "would remove" if dry else "removed", count, _mb(size)))
-	return actions, warnings
+	return [], warnings
 
 
 def part_temp(conf, dry, now):

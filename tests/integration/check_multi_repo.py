@@ -57,6 +57,8 @@ def check_parallel_agents():
 		agents, status = {}, {"alpha": alpha / "docs" / "agent-status", "beta": beta / "handbook" / "agent-status"}
 		for key, (job, task, _) in jobs.items():
 			run("master.py", "brief", job.split("-", 1)[1], "--task", task, "--provider", "claude", "--kind", "code")
+			with open(status[key] / "briefs" / (job + ".md"), "a", encoding="utf-8") as brief:	# an agent writes only the files its task names
+				brief.write("\nFile to change: `%s`\n" % ((alpha if key == "alpha" else beta) / "src" / "shared.py"))
 		for key, (job, task, other) in jobs.items():
 			own = dict(env, FAKE_JOB=job, FAKE_OTHER="beta" if key == "alpha" else "alpha", FAKE_OTHER_FOLDER=str(other))
 			agents[key] = subprocess.Popen([sys.executable, "-I", str(kit / "master.py"), "agent-run", job, str(status[key] / "briefs" / (job + ".md")),
@@ -76,7 +78,7 @@ def check_parallel_agents():
 				return "FAIL", "agent-run %s exit %s: %s %s" % (key, code, out[-400:], err[-400:])
 		for key, folder, mark, foreign in (("alpha", alpha, "ALPHA", "BETA"), ("beta", beta, "BETA", "ALPHA")):
 			job = jobs[key][0]
-			seen = json.loads((state / "agents" / job / "seen.json").read_text(encoding="utf-8"))
+			seen = json.loads((folder / ".smk" / "agents" / job / "seen.json").read_text(encoding="utf-8"))
 			rules_file = str(alpha / "docs" / "hard-rules.md") if key == "alpha" else str(beta / "RULES.md")
 			checks = {
 				"working folder": Path(seen["cwd"]).resolve() == folder,
@@ -87,8 +89,8 @@ def check_parallel_agents():
 				"foreign symbol hidden": "_only()" not in seen[("beta" if key == "alpha" else "alpha") + "_only"][1],
 				"own docs only": mark + "_ONLY" in seen["docs"][1] and foreign + "_ONLY" not in seen["docs"][1],
 				"claim of the same file name": seen["lock"][0] == 0,
-				"own write allowed": "deny" not in seen["own_write"][1],
-				"foreign write refused": "cannot write" in seen["foreign_write"][1],
+				"own write allowed": seen["own_write"][0] == 0 and "BLOCKED" not in seen["own_write"][1],
+				"foreign write refused": seen["foreign_write"][0] == 2 and "outside the work folder" in seen["foreign_write"][1],
 				"both claims held at once": str(alpha / "src" / "shared.py") in seen["locks"][1] and str(beta / "src" / "shared.py") in seen["locks"][1],
 			}
 			failed = [name for name, passed in checks.items() if not passed]
@@ -98,7 +100,7 @@ def check_parallel_agents():
 			own = repo / ".smk" / ".gitignore"	# the kit's indexes and temporary files, hidden from git by their own .gitignore
 			if own.parent.exists() and "*" not in own.read_text(encoding="utf-8").split():
 				return "FAIL", ".smk of %s is not hidden from git" % repo.name
-			if {n: t for n, t in FIXTURE.tree(repo).items() if "agent-status/" not in n and not (n in (".smk", ".smk/.gitignore", ".smk/db", ".smk/tmp") or n.startswith((".smk/db/", ".smk/tmp/")))} != files:
+			if {n: t for n, t in FIXTURE.tree(repo).items() if "agent-status/" not in n and not (n in (".smk", ".smk/.gitignore", ".smk/db", ".smk/tmp", ".smk/agents") or n.startswith((".smk/db/", ".smk/tmp/", ".smk/agents/")))} != files:
 				return "FAIL", "files changed in " + repo.name
 	return "PASS", "two agent-run jobs in parallel, 11 isolation checks each, both repositories unchanged except their status folders"
 

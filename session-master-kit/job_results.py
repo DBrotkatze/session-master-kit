@@ -103,6 +103,10 @@ def _selected(work, limit, patterns):
 		explicit = {line.strip().replace("\\", "/") for line in data.decode("utf-8-sig").splitlines() if line.strip()}
 	auto = {p.name for p in work.iterdir() if p.name != "RESULTS" and
 	        any(fnmatch.fnmatchcase(p.name.lower(), pat.lower()) for pat in REQUIRED + patterns)}
+	for start in work.glob("*.start"):	# the start versions of a saved patch are needed to merge it
+		if start.is_dir() and not start.is_symlink() and start.stem + ".patch" in auto:
+			auto.discard(start.name)
+			auto.update(p.relative_to(work).as_posix() for p in start.rglob("*") if p.is_file())
 	for rel in sorted(auto | explicit):
 		parts = rel.split("/")
 		if not all(map(_component, parts)) or _private(parts):

@@ -105,6 +105,7 @@ def _archive_ledger(cutoff_ep, dry_run=False):
 def _archive_ledger_locked(cutoff_ep, dry_run=False):
 	"""Archive closed items by marking them in one revision under the ledger lock."""
 	L = M._submod("ledger")
+	from smk.ledger import item_facts
 	lp = L.ledger_path()
 	if not os.path.isfile(lp):
 		return {"archived_items": 0, "archived_events": 0, "kept_events": 0, "files": []}
@@ -143,6 +144,19 @@ def _archive_ledger_locked(cutoff_ep, dry_run=False):
 
 	arch_keys = set()
 	pending = {ev["id"] for ev in L.unhandled_answers(events)} | L.continuous_questions(events)	# flagged questions of older ledgers stay
+	merged = L.merged_questions(events)
+	pending |= merged.keys() | set(merged.values())	# merged questions are shown together
+	waits = {}
+	L.ledger_replay("t", events, waits)
+	waited = {int(ref[1:]) for refs, _, _ in waits.values() for ref in refs if re.fullmatch(r"Q\d+", ref)}
+	threads = L.question_threads(events) if waited else {}
+	held = set()
+	for n in waited:
+		if item_facts.unanswered(threads, n):	# closed without an answer: an open task still waits for it
+			while n in threads and n not in held:
+				held.add(n)
+				n = int(threads[n].get("superseded_by") or 0)	# the question that replaced it decides
+	pending |= held
 	for key, st in state.items():
 		if st != "closed" or (key[0] == "q" and key[1] in pending):
 			continue
@@ -261,8 +275,7 @@ def _has_folder(e, copies, by_key=None):
 	job = e.get("agent")
 	if not job:
 		return False
-	root = M._work_root()
-	paths = [e.get("work_dir"), os.path.join(root, job) if root else None]
+	paths = [e.get("work_dir"), *(os.path.join(r, job) for r in M._work_roots())]
 	if by_key is None:
 		paths += [(c or {}).get("path") for n, c in copies.items() if M._job_key(n) == M._job_key(job)]
 	else:

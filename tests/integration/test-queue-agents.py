@@ -5,6 +5,7 @@ agent-run with a fake provider program, behind a task and a question of a real l
 Usage: python3 -I tests/integration/test-queue-agents.py [KIT_ROOT]"""
 import json
 import os
+import pathlib
 import signal
 import subprocess
 import sys
@@ -204,6 +205,7 @@ with fx.Env(Q) as env:
 		master("t-add", "--title", "work", "the work")
 		master("t-add", "--title", "before", "the work before")
 		master("q-add", "--title", "which", "Which one?\n(a) This.\n(b) That.")
+		master("agent-add", "--from", "boss", "real", "work", "--status", "docs/agent-status/real.md")
 		master("queue", "start")
 		master("queue", "agent", "real", os.path.join(root, "real.md"), "--task", "1", "--provider", "gpt", "--kind", "code", "--when", "T2, Q1=a")
 		until(lambda: "waits for T2; waits for your answer to Q1" in master("queue", "status", "--agents"), "it waits for the task and the answer")
@@ -214,6 +216,11 @@ with fx.Env(Q) as env:
 		rows = json.load(open(os.path.join(real["SESSION_MASTER_DIR"], "procs.json")))
 		lock = json.load(open(os.path.join(real["SESSION_MASTER_DIR"], "master.json")))
 		ok(rows[-1].get("detached") and rows[-1].get("owner") == "boss" and rows[-1].get("pid") == lock["pid"] and rows[-1]["tasks"] == [1], "as a detached run of the master", str(rows[-1]))
+		records = {}
+		for found in pathlib.Path(root).rglob("ledger.jsonl"):
+			for line in found.read_text().splitlines():
+				records.update({k: v for k, v in json.loads(line)["put"].items() if k.startswith("R:") and "/" not in k})
+		ok(["time" in v for v in records.values() if v["agent"] == "real"] == [True], "a registration before the queued start: one run record", str(records))
 	finally:
 		master("queue", "stop")
 

@@ -30,6 +30,7 @@ import re
 import shutil
 import sys
 import time
+from smk.project import folders
 from smk.base import timefmt
 from smk.agents import workdirs
 from smk.base.errors import KitError
@@ -408,10 +409,10 @@ def decide(ctx, kind, job, path, entries=None):
 		if root is None:
 			return False, "not inside the copies folder"
 	else:
-		root = M._work_root()
+		root = M._root_of(path)
+		if root and os.sep.join(("", folders.TEMP, folders.AGENTS, "")) in root + os.sep:
+			return False, "its reports, patches and pictures stay in %s until the job is archived" % folders.TEMP
 		if not root:
-			return False, "no work root configured"
-		if not _inside(path, root):
 			return False, "not strictly inside the work root"
 	# The walk for the grace time and the size reads the whole folder: it is last, so that a folder kept for another reason is not walked.
 	if ctx.grace_first:
@@ -489,12 +490,11 @@ def _collect(ctx, job_keys, on_item):
 		if not path or not os.path.lexists(path):
 			continue
 		add("copy", job, path)
-	root = M._work_root()
 	work = {}
 	for name, entries in ctx.agents.items():
 		if job_keys is not None and M._job_key(name) not in job_keys:
 			continue
-		path = next((e["work_dir"] for e in reversed(entries) if e.get("work_dir")), None) or (os.path.join(root, name) if root else None)
+		path = next((e["work_dir"] for e in reversed(entries) if e.get("work_dir")), None) or M.job_folder(name)
 		if path:
 			work[name] = path
 	for name in sorted(work):
@@ -503,8 +503,8 @@ def _collect(ctx, job_keys, on_item):
 			continue
 		add("work", name, path)
 	unknown = []
-	if job_keys is None and root and os.path.isdir(root):
-		unknown = [os.path.join(root, n) for n in sorted(os.listdir(root)) if os.path.realpath(os.path.join(root, n)) not in seen]
+	if job_keys is None:
+		unknown = [os.path.join(r, n) for r in M._work_roots() if os.path.isdir(r) for n in sorted(os.listdir(r)) if os.path.realpath(os.path.join(r, n)) not in seen]
 	return items, unknown
 
 
@@ -542,7 +542,7 @@ def _remove_if_finished(job, path, root=None):
 		owned = (current.copies.get(job) or {}).get("path") == path
 	else:
 		owned = any(M._job_key(e.get("agent")) == key and
-		            (e.get("work_dir") or os.path.join(M._work_root() or "", e["agent"])) == path for e in entries)
+		            (e.get("work_dir") or M.job_folder(e["agent"])) == path for e in entries)
 	if not owned or not entries or any(_agent_reason(current, e["agent"])[1] for e in entries):
 		return "work dir kept during recheck (agent state): %s" % path
 	why = _live_reason(rows, current.copies, path, root)
@@ -738,7 +738,7 @@ def loop_step(now=None):
 		_write_state(st)	# before the work: a crash or a slow sweep is not repeated every round
 		ctx = Context(now=now)
 		if due:	# folders renamed for deletion by a process that ended before deleting them
-			workdirs.purge_removals([M._work_root(), *_copies_roots(ctx)])
+			workdirs.purge_removals([*workdirs.removal_roots(), *_copies_roots(ctx)])
 		per_round = cfg["per_round"]
 		keys = None if due else {M._job_key(name) for name in fresh} | set(queue[:per_round])
 		items, _ = collect(ctx, job_keys=keys)
@@ -780,7 +780,7 @@ def _special(mode, dry, grace, out):
 			                                                  (Path.home().resolve(), Path(M.PROJECT).resolve(), Path(M.STATE).resolve())):
 				continue
 			if mode == "--audit":
-				if not copy and M._work_root() and _inside(path, M._work_root()):
+				if not copy and M._root_of(path):
 					for name, match in ctx.audit.scan(path):
 						out(f"MATCH {job}/{name} = {match}" if match else f"UNARCHIVED {job}/{name}")
 				continue

@@ -1,5 +1,5 @@
 """`.smk/` in a project's top folder: the only place for temporary files inside its repo. It is made when it is needed and hides itself from git,
-the kit's own temporary files go there, searches, copies and scans leave it out, and the daily maintenance cleans it, but never the databases."""
+the kit's own temporary files go there, searches, copies and scans leave it out, and the daily maintenance deletes nothing in it."""
 import contextlib
 import io
 import json
@@ -301,175 +301,42 @@ class LeftOut(Case):
 		self.assertEqual(tkit.run_script(*check, cwd=str(self.one))[0], 1)
 
 
-class Cleaning(Case):
-	"""The daily maintenance."""
+class Maintenance(Case):
+	"""The daily maintenance keeps .smk hidden and deletes nothing in it."""
 
 	def setUp(self):
-		"""Two projects, a registry of jobs and the clock of the maintenance."""
+		"""Two projects."""
 		super().setUp()
-		self.F, self.now = m._submod("maintenance_files"), time.time()
+		self.F = m._submod("maintenance_files")
 		self.two = self.root / "two"
 		self.two.mkdir()
 		self.patch(home, "PROJECTS", mock.Mock(rows={"home": {"folder": str(self.one)}, "two": {"folder": str(self.two)}, "gone": {"folder": str(self.root / "gone")}}))
-		self.patch(self.F.M, "PROCS", str(self.root / "procs.json"))
-		self.patch(self.F.M, "agent_state", lambda e: e["state"])
-		self.guard = mock.Mock()
-		self.patch(self.F, "_Guard", lambda: self.guard)
 		self.patch(side_files, "clean_noted", mock.Mock())
-		self.jobs()
 
-	def jobs(self, *rows):
-		"""Register ROWS: (name, state, seconds since its start)."""
-		(self.root / "procs.json").write_text(json.dumps([{
-			"kind": "agent", "agent": name, "state": state, "done": state == "DONE",
-			"added": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(self.now - age))} for name, state, age in rows]))
-
-	def old(self, path, text="1234"):
-		"""A file of PATH, last changed now; the clean-up runs later. Returns it."""
-		return self.write(path, text)
-
-	def clean(self, days=0, dry=False):
+	def run_part(self, days=0, dry=False):
 		"""Run the clean-up DAYS later; returns (actions, warnings)."""
-		return self.F._project_temps(dry, time.time() + 1 + days * DAY, time.monotonic() + 60)
+		return self.F._project_temps(dry, time.time() + days * DAY, time.monotonic() + 60)
 
-	def left(self, project="one"):
-		"""What is left in .smk of PROJECT."""
-		return names(self.root / project / ".smk")
-
-	def test_old_files(self):
-		"""Files that nobody changed for 14 days go, with the folders that are empty then; newer ones, the databases and .gitignore stay."""
-		folders.project_temp(str(self.one))
-		for name in ("tmp/a", "tmp/job/deep/b", "loose", "db/x.sqlite", "tmp/lock.lock"):
-			self.old(self.one / ".smk" / name)
-		self.old(self.one / "docs" / "a")
-		before = self.left()
-		self.assertEqual(self.clean(13.9), ([], []))
-		self.assertEqual(self.left(), before)
-		self.assertEqual(self.clean(14.1, dry=True), ([".smk of project home: would remove 4 file(s), 0.0 MB"], []))
-		self.assertEqual(self.left(), before)
-		self.assertEqual(self.clean(14.1), ([".smk of project home: removed 4 file(s), 0.0 MB"], []))
-		self.assertEqual(self.left(), [".gitignore", "db/x.sqlite", "tmp"])
-		self.assertTrue((self.one / "docs" / "a").is_file())
-		self.assertEqual(self.clean(14.1), ([], []))
-		self.assertFalse((self.root / "gone").exists())
-
-	def test_age_per_file(self):
-		"""Age counts per file, not per folder; an old time that a copy keeps does not make a new file old."""
-		copied = self.old(self.one / ".smk" / "tmp" / "d" / "copied")
-		os.utime(copied, (self.now - 30 * DAY,) * 2)
-		self.assertEqual(self.clean(1), ([], []))
-		self.write(self.one / ".smk" / "tmp" / "d" / "new")
-		real = os.lstat
-		with mock.patch.object(self.F.os, "lstat", lambda p: mock.Mock(st_mode=real(p).st_mode, st_mtime=real(p).st_mtime, st_ctime=real(p).st_mtime, st_size=4)):
-			self.assertEqual(self.clean()[0], [".smk of project home: removed 1 file(s), 0.0 MB"])
-		self.assertEqual(self.left(), [".gitignore", "tmp/d/new"])
-
-	def test_jobs(self):
-		"""What a closed job left goes at once, in every project. What a running one has under its name stays however old, and so does what was
-		changed since its start."""
-		for project in (self.one, self.two):
-			for name in ("closed/a", "closed.log", "closed-2/a", "runs/a", "runs.txt", "loose"):
-				self.old(project / ".smk" / "tmp" / name)
-		self.jobs(("closed", "DONE", 5000), ("runs", "RUNNING", 1000), ("runs", "DONE", 9000))
-		self.assertEqual(self.clean()[0], [".smk of project home: removed 2 file(s), 0.0 MB", ".smk of project two: removed 2 file(s), 0.0 MB"])
-		self.assertEqual(self.left(), [".gitignore", "tmp/closed-2/a", "tmp/loose", "tmp/runs.txt", "tmp/runs/a"])
-		self.assertEqual(self.left("two"), self.left())
-		self.clean(20)
-		self.assertEqual(self.left(), [".gitignore", "tmp/closed-2/a", "tmp/loose", "tmp/runs.txt", "tmp/runs/a"])
-		self.jobs(("runs", "RUNNING", -10 * DAY))	# started ten days from now, before the clean-up
-		self.clean(20)
-		self.assertEqual(self.left(), [".gitignore", "tmp/runs.txt", "tmp/runs/a"])
-		self.jobs(("runs", "DONE", 0))
-		self.clean()
-		self.assertEqual(self.left(), [".gitignore", "tmp"])
-
-	def test_archived_job(self):
-		"""An archived entry closes its job, also without `done`."""
-		self.old(self.one / ".smk" / "tmp" / "gone" / "a")
-		(self.root / "procs.json").write_text(json.dumps([{"kind": "agent", "agent": "gone", "state": "ORPHANED", "archived": True,
-		                                                   "added": "2020-01-01 00:00:00"}]))
-		self.clean()
-		self.assertEqual(self.left(), [".gitignore", "tmp"])
-
-	def test_job_without_a_known_worker(self):
-		"""A job that is neither closed nor seen alive counts as running until its entry and its status file are 14 days old."""
-		status = self.write(self.root / "status.md")
-		self.patch(self.F.M, "status_abspath", lambda e: str(status))
-		state = sorted(set(self.F.RESERVED) - set(self.F.LIVE))[0]
-		self.old(self.one / ".smk" / "tmp" / "job" / "a")
-		self.jobs(("job", state, 20 * DAY))
-		self.clean(13.9)
-		self.assertIn("tmp/job/a", self.left())
-		os.utime(status, (time.time() + 5 * DAY,) * 2)
-		self.clean(15)
-		self.assertIn("tmp/job/a", self.left(), "its status file is newer")
-		self.clean(19.1)
-		self.assertNotIn("tmp/job/a", self.left())
-
-	def test_in_use(self):
-		"""What a process works in or names stays, and a lock file that is held."""
-		for name in "ab":
-			self.old(self.one / ".smk" / "tmp" / name)
-
-		def check(path):
-			"""Somebody uses `a`."""
-			if path.endswith("a"):
-				raise self.F._Keep("a process runs in it")
-		self.guard.check = check
-		self.clean(15)
-		self.assertEqual(self.left(), [".gitignore", "tmp/a"])
-		self.guard.check = lambda path: None
-		self.old(self.one / ".smk" / "tmp" / "x.lock")
-		with mock.patch.object(self.F, "_lock_held", lambda path: True):
-			self.clean(15)
-		self.assertEqual(self.left(), [".gitignore", "tmp/x.lock"])
-
-	def test_links_and_letter_case_folders(self):
-		"""A link is removed, never followed; a folder that is a link is not cleaned; the only copy of a renamed file is reported and kept."""
-		outside = self.old(self.root / "outside" / "a")
-		folders.project_temp(str(self.one))
-		(self.one / ".smk" / "tmp" / "l").symlink_to(outside.parent, target_is_directory=True)
-		self.old(self.one / ".smk" / "tmp" / (PC.CASE_PREFIX + "x") / "entry")
-		_, warnings = self.clean(15)
-		self.assertEqual(self.left(), [".gitignore", "tmp/%sx/entry" % PC.CASE_PREFIX])
-		self.assertIn("can hold the only copy of a file", warnings[0])
-		self.write(outside.parent / ".gitignore")
-		for place in (self.two / ".smk", self.two / ".smk" / "tmp"):
-			place.parent.mkdir(exist_ok=True)
-			if place.name == "tmp":
-				self.write(place.parent / ".gitignore")
-			place.symlink_to(outside.parent, target_is_directory=True)
-			self.clean(15)
-			place.unlink()
-		self.assertTrue(outside.is_file())
-
-	def test_folder_made_by_hand(self):
-		"""It gets the .gitignore that hides it, not in a preview; a write error is a warning, and a late run goes on the next day."""
-		self.old(self.one / ".smk" / "tmp" / "a")
-		self.clean(dry=True)
-		self.assertEqual(self.left(), ["tmp/a"])
-		self.clean()
-		self.assertEqual((self.one / ".smk" / ".gitignore").read_text(), "*\n")
-		with mock.patch.object(self.F.os, "unlink", side_effect=PermissionError(13, "denied")):
-			self.assertIn("cannot be removed (denied)", self.clean(15)[1][0])
-		self.assertIn("time limit reached", self.F._project_temps(False, self.now + 15 * DAY, time.monotonic() - 1)[1][0])
-		self.assertIn("tmp/a", self.left())
-
-	def test_part_of_the_maintenance(self):
-		"""part_temp runs it and reports it; what a killed merge had set aside moves out first; one project is cleaned like several."""
-		self.patch(tempfile, "tempdir", str(self.write(self.root / "sys" / "x").parent))
-		self.patch(self.F.M, "STATE", str(self.root / "state"))
-		self.old(self.one / ".smk" / "tmp" / "a")
-		conf = {"temp_days": 2, "state_days": 30}
-		self.assertIn(".smk of project home: removed 1 file(s), 0.0 MB", self.F.part_temp(conf, False, self.now + 15 * DAY)[0])
-		side_files.clean_noted.assert_any_call(str(self.one))
-		side_files.clean_noted.reset_mock()
-		self.F.part_temp(conf, True, self.now)
+	def test_nothing_goes_by_age(self):
+		"""Old files stay; the folder gets the .gitignore that hides it, not in a preview."""
+		self.write(self.one / ".smk" / "tmp" / "a")
+		self.write(self.two / ".smk" / "agents" / "job" / "report.md")
+		self.assertEqual(self.run_part(dry=True), ([], []))
+		self.assertEqual(names(self.one / ".smk"), ["tmp/a"])
 		side_files.clean_noted.assert_not_called()
-		self.patch(home, "PROJECTS", None)
-		self.patch(home, "PROJECT", str(self.two))
-		self.old(self.two / ".smk" / "tmp" / "a")
-		self.assertEqual(self.clean(15)[0], [".smk of project home: removed 1 file(s), 0.0 MB"])
+		self.assertEqual(self.run_part(400), ([], []))
+		self.assertEqual(names(self.one / ".smk"), [".gitignore", "tmp/a"])
+		self.assertEqual(names(self.two / ".smk"), [".gitignore", "agents/job/report.md", "tmp"])
+		side_files.clean_noted.assert_any_call(str(self.one))
+
+	@unittest.skipUnless(os.name == "posix", "needs symbolic links")
+	def test_a_linked_folder_is_left_alone(self):
+		"""A .smk that is a link gets nothing."""
+		outside = self.root / "outside"
+		outside.mkdir()
+		(self.one / ".smk").symlink_to(outside, target_is_directory=True)
+		self.assertEqual(self.run_part(), ([], []))
+		self.assertEqual(names(outside), [])
 
 
 if __name__ == "__main__":

@@ -12,6 +12,7 @@ from smk.agents import workdirs
 from smk.hooks import end_by_name
 from smk.hooks import entry
 from smk.hooks import common
+from smk.hooks import edit_paths
 from smk.pluginhost import loader
 from smk.session import agent_commands
 from smk.session import disk_guard
@@ -26,6 +27,7 @@ from smk.session import processes
 from smk.session import running
 from smk.session import shell_commands
 from smk.session import write_places
+from smk.session import work_zone
 from smk.project import config as config_mod
 from smk.project import folders
 from smk.project import names
@@ -52,7 +54,9 @@ def hook():
 			data["project_id"] = home.PROJECTS.on_disk(paths[0]) or "home"
 	deny, allow = [], []
 	try:	# 9.10.0: plugin hook_check decisions; a deny blocks for every session, deny wins over allow
-		deny, allow = loader.plugin_hook_checks(data)
+		for call in edit_paths.calls(data, home.REPO):
+			denied, allowed = loader.plugin_hook_checks(call)
+			deny, allow = deny + denied, allow + allowed
 	except Exception:
 		pass
 	if deny:
@@ -69,7 +73,7 @@ def hook():
 		pass
 	default_dec = P.shell_default(proto, data, home.CONFIG) or "allow"
 	command = (data.get("tool_input") or {}).get("command")
-	if data.get("tool_name") == "Bash" and home.CONFIG.get("index_hints", True) and isinstance(command, str) and re.search(r"\b(?:[ef]?grep|rg)\s", command):
+	if data.get("tool_name") == "Bash" and home.CONFIG.get("index_hints", True) and isinstance(command, str) and re.search(r"\b(?:[ef]?grep|rg)\s|\.(?:claude.projects|codex.(?:archived_)?sessions)\b", command):
 		try:
 			hint = _submod("index_use").hint(data)
 			if hint:
@@ -389,7 +393,9 @@ def _home_git(data, command, agent):
 		cwd = os.path.realpath(os.path.join(cwd, os.path.expanduser(path)))
 	if not args or args[0] not in ("commit", "push") or not home.under(cwd, home.REPO):
 		return denied
-	return None if git_gate.consume(args[0], data.get("session_id")) else denied
+	if why := git_gate.why_not(args):
+		return denied if wrong else "BLOCKED: git policy for home (%s)" % why
+	return None if git_gate.consume(args, data.get("session_id")) else denied
 
 
 def _disk_space(data):
@@ -518,7 +524,9 @@ def _writes_git_setting(data, cmd, commands, writes):
 	folded = {p.casefold() for p in files}	# some disks do not tell letter cases apart
 	if data.get("tool_name") == "Bash":
 		cwd = common._hook_cwd(data)
-		named = write_places.changed_pipelines(write_places.unread(cmd, cwd), write_places.quiet_patterns)	# neither stored text nor search patterns
+		left = write_places.may_run(cmd, cwd)
+		commands = commands if left == cmd else shell_commands.read(left, cwd, os.environ)
+		named = write_places.changed_pipelines(left, write_places.quiet_patterns)
 		return (write_places.writes_to(writes, files, home.REPO)
 		        or (write_places.names_file(named, commands, cwd, files, home.REPO) or write_places.expands_to(commands, cwd, files))
 		        and not write_places.plain_reads(cmd, cwd) and not write_places.sure_reads(cmd))
@@ -570,6 +578,13 @@ def _may_be_master(word):
 	return shell_commands.plain(name) == "master.py" or "." in name and fnmatch.fnmatchcase("master.py", name)
 
 
+def _is_master(data):
+	"""True when the tool call DATA comes from the session that holds the master lock."""
+	lock = master_lock.read_lock()
+	sid = str(data.get("session_id") or "")
+	return bool(lock and sid and str(lock.get("session_id") or "") == sid)
+
+
 def _tool_restriction(data, agent):
 	"""Reason why the built-in rules block this tool call (protected files, file locks, master-only commands), else None."""
 	tool = data.get("tool_name", "")
@@ -588,7 +603,8 @@ def _tool_restriction(data, agent):
 	reason = None
 	checked = write_places.is_agent(data)
 	cmd = inp.get("command", "").replace("\0", "") if tool == "Bash" else ""
-	commands = shell_commands.read(cmd, common._hook_cwd(data), os.environ) if cmd and (checked or home.PROJECTS) else []
+	master = not checked and _is_master(data)
+	commands = shell_commands.read(cmd, common._hook_cwd(data), os.environ) if cmd and (checked or master or home.PROJECTS) else []
 	if checked and end_by_name.refused(data, commands):
 		return "BLOCKED (agent): " + end_by_name.REASON
 	writes = write_places.shell_writes(commands)
@@ -598,6 +614,10 @@ def _tool_restriction(data, agent):
 		         else "only the user can change the git setting, in the dashboard")
 		return ("BLOCKED (agent): " + cause + ". A sub-agent may only read a settings file of the "
 		        "kit from the shell, and edit it where the result can be checked: report your wish to the master.")
+	edited = ((common._edit_paths(data) or [inp.get("file_path", "") or inp.get("notebook_path", "")]) if tool in _EDIT_TOOLS else [])
+	edited = [os.path.join(common._hook_cwd(data), p) for p in edited if p]
+	if misplaced := work_zone.refusal(writes, commands, edited, checked, master):
+		return ("BLOCKED (agent): " if checked else "BLOCKED (master): ") + misplaced
 	caller = _Caller(data) if home.PROJECTS else None
 	if tool in _EDIT_TOOLS:
 		paths = common._edit_paths(data) or [inp.get("file_path", "") or inp.get("notebook_path", "")]	# resolved: a relative name meets its claim
@@ -631,11 +651,12 @@ def _tool_restriction(data, agent):
 	elif tool == "Bash":
 		cwd = common._hook_cwd(data)
 		text = write_places.unread(cmd, cwd)	# the text of the line that may run: without what it only stores
-		if checked and write_places.permits_itself(text):
+		ran = write_places.may_run(cmd, cwd) if checked else ""
+		if checked and write_places.permits_itself(ran):
 			return "BLOCKED (agent): only the master can allow another place."
-		if checked and (write_places.permits_itself(text, "git-commit") or write_places.names_code(text, "git_commit", cwd)):
+		if checked and (write_places.permits_itself(ran, "git-commit") or write_places.names_code(ran, "git_commit", cwd)):
 			return "BLOCKED (agent): only the master can commit and push."
-		if checked and (write_places.names_code(text, "git-setting", cwd) or write_places.names_code(text, "projects_panel", cwd)):
+		if checked and (write_places.names_code(ran, "git-setting", cwd) or write_places.names_code(ran, "projects_panel", cwd)):
 			return "BLOCKED (agent): only the user can change the git setting, in the dashboard."
 		home_cmd = text
 		if home.PROJECTS:

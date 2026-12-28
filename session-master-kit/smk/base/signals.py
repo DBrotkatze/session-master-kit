@@ -7,10 +7,10 @@ _HOST = {}
 
 
 def register(event=None, show=None, lines=None, commands=None, hook=None, complete=None, totals=None,
-             nudge_rows=None, task_progress_api=None, services=None):
+             nudge_rows=None, task_progress_api=None, services=None, agent_next=None):
 	"""Set callbacks for plugin events, display, commands, hooks, cleanup, usage totals, task loop services and master services."""
 	_HOST.update(event=event, show=show, lines=lines, commands=commands, hook=hook, complete=complete, totals=totals,
-	             nudge_rows=nudge_rows, task_progress_api=task_progress_api, services=services)
+	             nudge_rows=nudge_rows, task_progress_api=task_progress_api, services=services, agent_next=agent_next)
 
 
 def nudge_rows(config, settings):
@@ -66,6 +66,12 @@ def complete(name):
 	"""Notify the registered cleanup service after an agent finishes."""
 	if _HOST.get("complete"):
 		_HOST["complete"](name)
+
+
+def agent_next(job, project, work, since):
+	"""Join the finished job's patch to the next version; return the report lines (none without a host)."""
+	func = _HOST.get("agent_next")
+	return func(job, project, work, since) if func else []
 
 
 def token_totals_lines(stats, ledger, project_id, lo, hi):

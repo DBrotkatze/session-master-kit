@@ -28,6 +28,15 @@ class OfflineQuotaKept(unittest.TestCase):
 			claude.quota_offline(Q, 2.0)
 		return look.call_count
 
+	def test_the_quota_answer_takes_the_kept_look(self):
+		"""The probe without a forced refresh does not read the transcripts again within reuse.on."""
+		claude = Q.P.get_provider("claude")
+		with patch.object(claude, "_refresh_claude_usage", return_value=None), patch.object(claude, "_probe_claude_usage", return_value=None), \
+		     patch.object(claude, "_probe_claude_native", return_value=None) as look, reuse.on():
+			for now in (1.0, 2.0):
+				claude.quota_native(Q, "unused", {}, now)
+		self.assertEqual(look.call_count, 1)
+
 	def test_long_running_reader_looks_once(self):
 		"""Within reuse.on the second ask takes the kept answer."""
 		self.assertEqual(self.looks(reuse.on()), 1)

@@ -20,11 +20,13 @@ import sqlite3
 import stat
 import sys
 import threading
+import time
 
 
 _COMPACTION_CACHE = OrderedDict()
 _COMPACTION_LOCK = threading.Lock()
 _USAGE_LOCK = threading.Lock()
+_USAGE_SETTLE_NS = 100_000_000	# longer than one step of the file clock
 
 
 class Provider(object):
@@ -69,6 +71,8 @@ class Provider(object):
 	CLAIM_PRIORITY = 50	# order in which providers are asked to claim a model id (lower first)
 	PREMIUM_KEYWORDS = ()	# (word, tier) pairs: an unknown model id containing WORD is premium tier TIER
 	MODEL_WINDOWS = {}	# model id substring -> context window in tokens
+	MODEL_MAX_WINDOWS = {}	# model id substring -> largest window a single run can be given (empty: none above MODEL_WINDOWS)
+	LONG_CONTEXT = ()	# (model id substring, input tokens) above which the whole request costs long-context rates
 	COMPACT_COMMAND = ""	# command the user types to compact the context ("" = none)
 	COMPACT_COMMANDS = {}	# optional protocol-specific overrides
 	SELF_COMPACT = ""	# how a session compacts itself without the user: "mod" = a mod inside the host, "hook" = started by the Stop hook,
@@ -357,6 +361,54 @@ class Provider(object):
 		"""Return (context tokens of the last request,) read from RECORD, or None to look at the previous record."""
 		return None
 
+	CONTEXT_END_MARKS = ()	# texts of the host's error record when a request did not fit the context
+
+	def review_overrun(self, project_dir, session_id, log_path, compaction_log, limit):
+		"""Return (state, why) of an ended review from its session log: "compacted", "limit" (it ended at its context limit), "clean",
+		or "unknown" when the log cannot tell; never "clean" then."""
+		ended = self.context_error(log_path)
+		if ended:
+			return "limit", ended
+		events = self.compaction_events(project_dir, session_id, log_path=compaction_log) if session_id else None
+		if events is None:
+			return "unknown", "no session log of %s shows whether it was compacted" % self.NAME
+		if events:
+			return "compacted", "compacted %d time(s)" % len(events)
+		path = self.compaction_transcript((project_dir,), session_id)
+		last = self.P.last_context_tokens(path) if path else 0
+		if not last:
+			return "unknown", "the session log of %s does not show the context size" % self.NAME
+		if limit and last >= limit:
+			return "limit", "ended at %s of %s tokens" % (format(last, ","), format(limit, ","))
+		return "clean", ""
+
+	def context_error(self, log_path):
+		"""Why the worker LOG_PATH ended for lack of context, or "": only error records count, not text the agent read or wrote."""
+		if not self.CONTEXT_END_MARKS or not log_path:
+			return ""
+		try:
+			with open(log_path, encoding="utf-8", errors="replace") as f:
+				text = f.read()
+		except OSError:
+			return ""
+		rows = []
+		for line in text.splitlines():
+			if line.startswith(("{", "[")):
+				try:
+					value = json.loads(line)
+				except (ValueError, RecursionError):
+					continue
+				rows += value if isinstance(value, list) else [value]
+			elif line.lower().startswith(("error", "api error", "stream error")):
+				rows.append({"type": "error", "message": line})
+		for row in rows:
+			if isinstance(row, dict) and (row.get("is_error") or str(row.get("type")) in ("error", "turn.failed")):
+				said = json.dumps(row).lower()
+				mark = next((m for m in self.CONTEXT_END_MARKS if m in said), None)
+				if mark:
+					return "the host ended it: %s" % mark
+		return ""
+
 	_SUMMARY_KEYS = ("timestamp", "pre_tokens", "post_tokens")
 
 	def compaction_summary(self, project_dir, session_id, path=None, log_path=None):
@@ -571,7 +623,10 @@ class Provider(object):
 		return ()
 
 	def _usage_db_rows(self, path, since, read, cache_rows=True):
-		"""Read projected rows, optionally caching them until the database or its WAL changes."""
+		"""Read projected rows, optionally caching them until the database or its WAL changes.
+
+		File times move in steps (some milliseconds on Linux and Windows), and a change can keep the size. Rows of a file written
+		within the last _USAGE_SETTLE_NS are therefore not kept: a second write in the same step would leave the signature as it is."""
 		def signature(file):
 			"""Return the file identity and revision."""
 			st = file.stat()
@@ -585,6 +640,7 @@ class Provider(object):
 		wal, shm = Path(str(path) + "-wal"), Path(str(path) + "-shm")
 		with _USAGE_LOCK:
 			try:
+				now = time.time_ns()
 				sig = revision()
 				cache = self.__dict__.setdefault("_usage_db_cache", {}) if cache_rows else {}
 				cached = cache.get(read)
@@ -603,7 +659,7 @@ class Provider(object):
 					rows = tuple(read(conn, since))
 				if revision() != sig:
 					return ()
-				if cache_rows:
+				if cache_rows and all(now - part[2] > _USAGE_SETTLE_NS for part in sig if part):
 					cache[read] = (path, sig, since, rows)
 				return rows
 			except (OSError, sqlite3.Error, ValueError, TypeError, OverflowError):
@@ -702,6 +758,15 @@ class Provider(object):
 	def compact_leftovers(self, settings_path):
 		"""Return the per-model window keys still set in SETTINGS_PATH (the kit writes one window for all models)."""
 		return []
+
+	def model_window_limits(self, model):
+		"""Return (default window, possible window) as the host lists them for MODEL, else (None, None): MODEL_WINDOWS decides and no job
+		gets a wider window."""
+		return None, None
+
+	def compaction_ceiling(self, window):
+		"""Return the latest point at which the host compacts in a WINDOW."""
+		return window
 
 	AGENT_COMPACT_FLAG = ()	# per-run argument that sets a sub-agent's compaction point: (flag, "template with {window}"); () = none
 

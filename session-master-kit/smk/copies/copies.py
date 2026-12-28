@@ -35,7 +35,7 @@ Usage:
   python3 -I session-master-kit/master.py copy JOB [--source DIR] [--dest DIR]
   python3 -I session-master-kit/master.py copies [--overlap]
   python3 -I session-master-kit/master.py copy-refresh JOB [--target DIR] [--keep-both] [--write-markers]
-  python3 -I session-master-kit/master.py merge-copies JOB... [--target DIR] [--test CMD | --no-test] [--test-end] [--dry-run] [--force] [--keep-both] [--verbose]
+  python3 -I session-master-kit/master.py merge-copies JOB... [--target DIR] [--test CMD | --no-test] [--test-end] [--dry-run] [--force] [--keep-both] [--verbose] [--no-memory]
 
 Config (session-master-config.json, all optional):
   "copies": {"source": "DIR", "dir": "DIR/{job}/repo", "test": "CMD" or ["argv", ...], "ignore": ["glob", ...],
@@ -52,7 +52,6 @@ import json
 import os
 from pathlib import Path
 import re
-import shlex
 import shutil
 import stat
 import subprocess
@@ -66,6 +65,7 @@ from smk.project import agent_env
 from smk.base import platform_compat as PC
 from smk.base.errors import KitError
 # Keep the merge helpers available through the existing copies entry point.
+from smk.copies import joining, merge_memory
 from smk.copies.merge import (
 	BASE_TEXT_MAX, DIFF_COST_MAX, CONFLICTS_SHOWN, CONFLICT_ROWS, CONFLICT_WIDTH,
 	MARK_OURS, MARK_SEP, MARK_THEIRS, _TOKEN, _WORD,
@@ -83,7 +83,7 @@ USAGE = {
 	"copy": "usage: master.py copy JOB [--source DIR] [--dest DIR]",
 	"copies": "usage: master.py copies [--overlap]",
 	"copy-refresh": "usage: master.py copy-refresh JOB [--target DIR] [--keep-both] [--write-markers]",
-	"merge-copies": "usage: master.py merge-copies JOB... [--target DIR] [--test CMD | --no-test] [--test-end] [--dry-run] [--force] [--keep-both] [--verbose]",
+	"merge-copies": "usage: master.py merge-copies JOB... [--target DIR] [--test CMD | --no-test] [--test-end] [--dry-run] [--force] [--keep-both] [--verbose] [--no-memory]",
 }
 
 COPY_LOCK_WAIT = 10	# seconds merge-copies and copy-refresh wait for each other on one copy
@@ -112,7 +112,7 @@ def _cfg(folder=None):
 	reg = getattr(M, "PROJECTS", None)
 	key = reg.of(folder) if reg and folder else None
 	if key not in (None, "home"):
-		return {name: value for name in ("test", "ignore", "keep_both", "hardlink_readonly")
+		return {name: value for name in ("test", "ignore", "keep_both", "hardlink_readonly", "next", "merge_export")
 		        if (value := settings.own("copies." + name, key, reg.rows[key])) is not None}
 	c = getattr(M, "CONFIG", {}).get("copies")	# no kit is attached where only the merge functions are used
 	return c if isinstance(c, dict) else {}
@@ -171,13 +171,23 @@ def default_source(project=None):
 	return _abs(src) if src else project or M.PROJECT
 
 
+def project_cfg(project):
+	"""The "copies" block of the project key PROJECT."""
+	rows = getattr(getattr(M, "PROJECTS", None), "rows", {})
+	return _cfg(rows[project]["folder"] if project != "home" and project in rows else None)
+
+
 def default_dest(job):
 	"""Return where `copy JOB` puts the copy: config copies.dir ("{job}" is replaced, else JOB is appended), else <state>/copies/JOB/repo."""
 	d = _cfg().get("dir")
 	if d:
 		d = str(d)
 		return _abs(d.replace("{job}", job) if "{job}" in d else os.path.join(d, job))
-	return os.path.join(copies_dir(), job, "repo")
+	old = os.path.join(copies_dir(), job, "repo")
+	if os.path.isdir(old):
+		return old	# a copy made before stays where it is until its task is closed
+	entry = next((e for e in reversed(M.read_procs()) if e.get("kind") == "agent" and e.get("agent") == job), {})
+	return os.path.join(entry.get("work_dir") or M.job_folder(job), "copy")
 
 
 def _short(sha):
@@ -656,6 +666,10 @@ def make_copy(job, source=None, dest=None, *, exclude=(), locked=False):
 		return 1
 	dst = _abs(dest) if dest else default_dest(job)
 	known = read_registry().get(job)
+	from smk.session import work_zone
+	entry = next((e for e in reversed(M.read_procs()) if e.get("kind") == "agent" and e.get("agent") == job), {})
+	own = not os.path.islink(dst) and _same(os.path.dirname(dst), entry.get("work_dir") or M.job_folder(job))	# a job of before keeps its copy in its own folder
+	work_zone.require(os.path.dirname(dst) if own else dst, "copy", old_jobs=own)
 	if os.path.exists(dst):
 		if known and _same(known.get("path"), dst) and os.path.isdir(dst):
 			print("exists: %s (base %s of %s)" % (dst, _short(known.get("base")), known.get("source")))
@@ -680,6 +694,9 @@ def make_copy(job, source=None, dest=None, *, exclude=(), locked=False):
 	if _same(src, dst) or os.path.normcase(os.path.realpath(src)).startswith(os.path.normcase(os.path.realpath(dst)) + os.sep):
 		sys.stderr.write("copy: the destination %s contains the source\n" % dst)
 		return 1
+	from smk.session import work_zone
+	if work_zone.in_smk(dst):
+		folders.project_temp(os.path.dirname(dst.split(os.sep + folders.TEMP + os.sep)[0] + os.sep))	# hides .smk
 	os.makedirs(dst, exist_ok=False)
 	try:
 		base_commit = source_head(src)
@@ -889,7 +906,7 @@ def _case_alias(top, rel):
 	return name.replace(os.sep, "/") if name else None
 
 
-def plan_merge(job, info, changes, target, keep_both=False, swap=False):
+def plan_merge(job, info, changes, target, keep_both=False, swap=False, record=True, memory=True):
 	"""Decide for every change what the target gets; return (actions, state, totals). Writes nothing.
 
 	An action is {"path", "op" write/delete/skip, "data", "mode", "conflicts", "kept", "details"}. SWAP: see merge3. A mode (permission
@@ -929,6 +946,9 @@ def plan_merge(job, info, changes, target, keep_both=False, swap=False):
 				actions.append({"path": rel, "op": "write", "data": cdata, "mode": c["mode"]})
 			elif tdata == cdata:
 				actions.append({"path": rel, "op": "skip"})
+			elif any(o["kind"] == "D" and o["path"] != rel and PC.spelling(o["path"]) == PC.spelling(rel)
+			         and hashlib.sha256(tdata).hexdigest() == (base_files.get(o["path"]) or [None])[0] for o in changes):
+				actions.append({"path": rel, "op": "write", "data": cdata, "mode": c["mode"]})	# renamed before, the content not yet
 			else:
 				problems.append("%s is new in the copy but already exists in the target; merge it by hand or remove one" % rel)
 		elif c["kind"] == "D":
@@ -949,9 +969,15 @@ def plan_merge(job, info, changes, target, keep_both=False, swap=False):
 		else:
 			details = []
 			merged, nconf, kept = merge_file(_lines(bdata), _lines(tdata), _lines(cdata), keep_both, _keep_both_style(rel, target), details, swap)
+			remembered = []
+			if nconf and memory and not swap:	# copy-refresh swaps the sides: its conflicts are not the remembered ones
+				project = (M.PROJECTS.owner(target) if getattr(M, "PROJECTS", None) else None) or "home"
+				merged, details, remembered = merge_memory.solve(project, rel, merged, details, _eol_of(_lines(tdata)), record, M.STATE)
+				nconf = len(details)
 			if nconf:
 				state = "conflict"
-			actions.append({"path": rel, "op": "write", "data": b"".join(merged), "mode": mode, "conflicts": nconf, "kept": kept, "details": details})
+			actions.append({"path": rel, "op": "write", "data": b"".join(merged), "mode": mode, "conflicts": nconf, "kept": kept, "details": details,
+			                "remembered": remembered, "merged": True})
 		if not alias and len(actions) > planned:
 			actions[-1]["orig"] = None if tdata is None else hashlib.sha256(tdata).hexdigest()
 			if tdata is not None:
@@ -1018,13 +1044,20 @@ def _apply_actions(target, actions):
 				PC.rename_case(target, os.path.normpath(a["rename"]), os.path.normpath(a["path"]))
 			except FileExistsError as ex:
 				raise MergeStop(str(ex))
+			if "rename_orig" in a:	# saved while the name changed: the file keeps that text
+				data = _read(p)
+				if data is None or hashlib.sha256(data).hexdigest() != a["rename_orig"]:
+					raise MergeStop("%s changed in %s during the rename; run the command again" % (a["path"], target))
 			if a["op"] == "write" and _read(p) == a["data"] and _mode(os.stat(p)) == a["mode"]:
 				continue
 		if a["op"] == "write":
-			def replace(tmp, dst, mode=a["mode"]):
+			def replace(tmp, dst, mode=a["mode"], new="rename" not in a and a.get("orig", "") is None, rel=a["path"]):
 				"""Give the new file its mode before it takes its place."""
 				PC.apply_mode(tmp, mode)
-				PC.replace_atomic(tmp, dst)
+				if not new:
+					PC.replace_atomic(tmp, dst)
+				elif not PC.place_new(tmp, dst):
+					raise MergeStop("%s appeared in %s after the plan was made; run the command again" % (rel, target))
 			PC.state_files().write_file(p, a["data"], fsync=False, replace=replace)	# a crash never leaves a truncated file
 		elif a["op"] == "delete" and not _case_alias(target, a["path"]):
 			os.remove(p)
@@ -1260,7 +1293,8 @@ def merge_one(job, target, argv, opts, reg, out):
 			left = _unresolved(job, target, [c["path"] for c in changes])
 			if left:
 				raise MergeStop("%s: the target %s has unresolved conflicts (%s); resolve them first" % (job, target, ", ".join(left)))
-		actions, state, tot = plan_merge(job, info, changes, target, keep_both=opts.get("keep_both", False))
+		actions, state, tot = plan_merge(job, info, changes, target, keep_both=opts.get("keep_both", False), record=not opts["dry"],
+		                                   memory=opts.get("memory", True))
 		actions = _case_actions(target, actions)
 		det("%s: %d file(s) +%d -%d from %s (base %s)" % (job, tot["files"], tot["plus"], tot["minus"], info["path"], _short(info["base"])))
 		for a in actions:
@@ -1269,6 +1303,10 @@ def merge_one(job, target, argv, opts, reg, out):
 				    ("would apply " if opts["dry"] else "", a["rename"], a["path"]))
 			for line in conflict_report(a["path"], a.get("details") or [], not opts["dry"]):
 				out(line)
+			for ident, line in a.get("remembered") or []:
+				out("  remembered %s %s:%d" % (ident, a["path"], line))
+		for line in joining.parse_problems({a["path"]: a["data"] for a in actions if a.get("merged") and not a.get("conflicts")}):
+			out("  WARNING: " + line)
 		if opts["dry"]:
 			verdict = {"applied": "applies cleanly", "conflict": "applies WITH CONFLICTS"}[state]
 			det("  dry run: %s" % verdict)
@@ -1298,7 +1336,7 @@ def merge_one(job, target, argv, opts, reg, out):
 
 
 def merge_copies(jobs, target=None, test=None, no_test=False, test_end=False, dry=False, force=False, out=print, verbose=False,
-                 keep_both=False):
+                 keep_both=False, memory=True):
 	"""Merge the copies of JOBS into TARGET one by one, in the given order; return the exit code (0 done, 1 stopped).
 
 	TARGET defaults to the source the first copy was made from. TEST (string or argv) overrides config copies.test; no_test
@@ -1315,6 +1353,9 @@ def merge_copies(jobs, target=None, test=None, no_test=False, test_end=False, dr
 			tgt = _abs(target)
 			if not os.path.isdir(tgt):
 				raise MergeStop("target %s is not a folder" % target)
+			if not dry:
+				from smk.session import work_zone
+				work_zone.require(tgt, "merge-copies --target", inside_projects=True)
 		else:
 			tgt = copy_info(jobs[0], reg).get("source") or ""
 			if not os.path.isdir(tgt):
@@ -1332,7 +1373,7 @@ def merge_copies(jobs, target=None, test=None, no_test=False, test_end=False, dr
 			elif verbose:
 				out("  tests: tests/test-kit.sh skipped (bash not found)")
 		attempt = {"batch": time.strftime("%Y%m%d-%H%M%S-") + os.urandom(2).hex(), "scope": scope, "jobs": list(jobs)}
-		opts = {"force": force, "dry": dry, "test_end": test_end, "verbose": verbose, "keep_both": keep_both, "attempt": attempt}
+		opts = {"force": force, "dry": dry, "test_end": test_end, "verbose": verbose, "keep_both": keep_both, "memory": memory, "attempt": attempt}
 		out("merge-copies into %s%s: %s" % (tgt, " (dry run)" if dry else "", ", ".join(jobs)))
 		if not argv and not dry and verbose:
 			out("  tests: none (pass --test CMD or set copies.test in the config)")
@@ -1656,7 +1697,7 @@ def cli(cmd, raw_args):
 				sys.stderr.write(USAGE[cmd] + "\n")
 				return 2
 			return refresh_copy(jobs[0], target, keep_both="--keep-both" in args, write_markers="--write-markers" in args)
-		flags = {f: f in args for f in ("--no-test", "--test-end", "--dry-run", "--force", "--keep-both", "--verbose")}
+		flags = {f: f in args for f in ("--no-test", "--test-end", "--dry-run", "--force", "--keep-both", "--verbose", "--no-memory")}
 		args = [a for a in args if a not in flags]
 		target, test = M._opt(args, "--target"), M._opt(args, "--test")
 	except SystemExit:
@@ -1670,4 +1711,4 @@ def cli(cmd, raw_args):
 		return 2
 	return merge_copies(args, target=target, test=test, no_test=flags["--no-test"], test_end=flags["--test-end"],
 	                    dry=flags["--dry-run"], force=flags["--force"], verbose=flags["--verbose"],
-	                    keep_both=flags["--keep-both"])
+	                    keep_both=flags["--keep-both"], memory=not flags["--no-memory"])

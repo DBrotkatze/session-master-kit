@@ -278,7 +278,7 @@ class Feedback(unittest.TestCase):
 		text = (self.kit / "briefs" / (job + "-continue.md")).read_text()
 		self.assertIn("work/brief.md", text)
 		self.assertIn("MODEL: gpt-test", text)
-		(self.docs / "agent-status" / (job + ".md")).write_text("STATUS: DONE\n")
+		(self.docs / "agent-status" / (job + ".md")).write_text("Hard rules read: docs/hard-rules.md\nSTATUS: DONE\n")
 		self.cmd("agent-done", job, "--tokens", "12", "--result", "good")
 		group, = json.loads(self.cmd("models", "--json"))
 		self.assertEqual((group["runs"], group["judged"], group["median_tokens"]), (2, 1, 51))

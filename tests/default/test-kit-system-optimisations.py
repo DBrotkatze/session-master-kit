@@ -74,7 +74,7 @@ class FakeBackend:
 def load(conf=None):
 	"""Load a fresh system_optimisations module bound to a fake kit namespace."""
 	m = types.SimpleNamespace(CONFIG={"system_optimisations": conf} if conf is not None else {}, STATE=STATE, PROJECT=PROJECT,
-	                          KIT_DIR=KIT, _KL=KL, _work_root=lambda: WORK, master_blocks=lambda pid: None, session_pid=lambda: 1,
+	                          KIT_DIR=KIT, _KL=KL, _work_root=lambda: WORK, _work_roots=lambda: [WORK], master_blocks=lambda pid: None, session_pid=lambda: 1,
 	                          PC=KL.load("smk_platform_compat", os.path.join(KIT, "platform_compat.py"), shared=True),
 	                          _submod=lambda name: types.SimpleNamespace(copies_dir=lambda: COPIES))
 	mod = KL.load("smk_sysopt_test", os.path.join(KIT, "system_optimisations.py"))

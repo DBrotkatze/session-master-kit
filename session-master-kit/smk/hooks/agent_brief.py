@@ -241,6 +241,9 @@ def main():
 		except Exception:
 			job = ""
 		refusal, order_hint = prompt_order.check(prompt, job)
+		undated = re.sub(r"-\d{8}$", "", job)	# a status file name with its date
+		if undated != job and not refusal:
+			refusal = prompt_order.check(prompt, undated)[0]
 		blocked = refusal or project_rules_block(inp) or status_place_block(inp, data.get("cwd")) or task_provider_block(inp, prov)
 		if blocked:
 			return P.emit_pre_tool_result(proto, denied_reason=blocked)

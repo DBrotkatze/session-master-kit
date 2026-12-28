@@ -108,7 +108,7 @@ class Commands(unittest.TestCase):
 		self.assertEqual([(totals[n]["tokens"], totals[n]["seconds"]) for n in (1, 2, 3)], [(35, 4), (33, 2), (33, 2)])
 
 	def test_supersession_releases_wait_in_one_revision(self):
-		"""Verify superseding a question releases its task wait in the same revision."""
+		"""A superseded question keeps its task waiting until the replacement is answered."""
 		l = self.ledger
 		l.t_add("Report", "Totals")
 		l.q_add("First?", title="First", question_block={"kind": "t", "id": 1, "event": "block"})
@@ -117,7 +117,9 @@ class Commands(unittest.TestCase):
 		self.assertEqual(last["n"], 3)
 		self.assertEqual(last["put"]["Q1/2"]["by"], 2)
 		self.assertIn("Q2/1", last["put"])
-		self.assertTrue(any(k.startswith("T1/wait_release/") for k in last["put"]))
+		self.assertFalse(any(k.startswith("T1/wait_release/") for k in last["put"]))
+		self.assertIn("waits for Q1", l.t_load()[1][0])
+		l.q_answer(2, "yes")
 		self.assertNotIn("waits for Q1", l.t_load()[1][0])
 
 	def test_project_transitions_are_single_commands(self):

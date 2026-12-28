@@ -205,7 +205,8 @@ class Reserve(unittest.TestCase):
 			provider_rules={"gpt": {"low_below_pct": 20, "low_instructions": "Pictures only <b>please</b>"}})))
 		out = self.brief("lowtext", "code")
 		self.assertIn("low-reserve instructions: Pictures only <b>please</b>", out)
-		self.assertIn("LOW-RESERVE INSTRUCTIONS", (self.kit / "briefs/lowtext.md").read_text())
+		text = (self.kit / "briefs/lowtext.md").read_text()
+		self.assertGreater(text.index("LOW-RESERVE INSTRUCTIONS"), text.index("7. REPORT:"))	# changing text comes last
 		self.assertIn("recommend gpt", out)
 		self.quota(60, 80)
 		self.assertNotIn("low-reserve", self.brief("lowtext2", "code"))

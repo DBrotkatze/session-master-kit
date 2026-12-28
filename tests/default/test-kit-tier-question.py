@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tier question at claim (any OS, Python 3.8+, stdlib only): an enabled provider whose tier table has no usable model gets ONE open
+"""Tier question at claim (any OS, Python 3.12+, stdlib only): an enabled provider whose tier table has no usable model gets ONE open
 question with a recommendation per missing tier; no repeat while open or after an answer for the same tier set; disabled providers,
 empty lists and the default configuration add nothing. Usage: python3 test-kit-tier-question.py KIT_PROJECT_ROOT"""
 import atexit

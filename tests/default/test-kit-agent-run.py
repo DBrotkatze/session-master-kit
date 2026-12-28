@@ -90,7 +90,7 @@ class AgentRun(unittest.TestCase):
 		tkit.copy_kit(self.kit, KIT, skip=(".state", "plugins", "session-master*.json", "__pycache__", ))
 		self.state = self.root / "state"
 		self.state.mkdir()
-		self.work = self.state / "agents" / "job"
+		self.work = self.root / ".smk" / "agents" / "job"
 		self.brief = self.root / "a brief.md"
 		self.brief.write_bytes(b"Do the job.\r\n")
 		self.env = dict(os.environ, SESSION_MASTER_PROJECT_DIR=str(self.root), SESSION_MASTER_DIR=str(self.state), MASTER_NO_PLUGINS="1",
@@ -125,7 +125,7 @@ class AgentRun(unittest.TestCase):
 			result = subprocess.run(self.command("job" + area, self.brief, "--provider", "gpt", *extra, config={"hard_rules_areas": "docs/rules"}),
 			                        cwd=self.root, env=self.env, capture_output=True, text=True, timeout=60)
 			self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-			prompt = (self.state / "agents" / ("job" + area) / "prompt.md").read_text(encoding="utf-8")
+			prompt = (self.root / ".smk" / "agents" / ("job" + area) / "prompt.md").read_text(encoding="utf-8")
 			self.assertIn("docs/hard-rules.md, docs/rules/%s.md first" % area, prompt)
 
 	def run_job(self, *args, config=None):
@@ -172,13 +172,40 @@ class AgentRun(unittest.TestCase):
 		"""Read the per-run records in append order."""
 		return [json.loads(line) for line in (self.state / "agent-runs.jsonl").read_text(encoding="utf-8").splitlines()]
 
+	def run_records(self):
+		"""The run records of the ledger, as ID -> latest value."""
+		records = {}
+		for path in self.root.rglob("ledger.jsonl"):
+			for line in path.read_text(encoding="utf-8").splitlines():
+				records.update({k: v for k, v in json.loads(line)["put"].items() if k.startswith("R:") and "/" not in k})
+		return records
+
+	def test_one_record_per_start(self):
+		"""The launcher's registration and its start share one run record; so does an earlier registration."""
+		for name in ("SMK_AGENT_JOB", "SMK_AGENT_RUN", "SESSION_MASTER_RUN_ID", "SESSION_MASTER_PROJECT_ID"):
+			self.env.pop(name, None)
+		self.env.update(CLAUDE_SESSION_PID=str(os.getpid()), SESSION_MASTER_PROVIDER="gpt", SESSION_MASTER_SERVER="off")
+		self.command()
+		for args in (("claim", "boss"), ("agent-add", "--from", "boss", "early", "work", "--status", "docs/agent-status/early.md")):
+			result = subprocess.run([sys.executable, "-I", self.kit / "master.py", *args], cwd=self.root, capture_output=True,
+			                        env=self.env, timeout=30, encoding="utf-8")
+			self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+		for job in ("job", "early"):
+			before = set(self.run_records())
+			if job == "early":
+				before = set()
+			result = self.run_job(job, self.brief, "--provider", "gpt")
+			self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+			new = {k: v for k, v in self.run_records().items() if k not in before and v["agent"] == job}
+			self.assertEqual([("time" in v) for v in new.values()], [True], new)
+
 	def check_job(self, result, mode, root, model=None, effort=None):
 		"""Check the complete provider argv, prompt and combined log from a real child process."""
 		self.assertEqual(result.returncode, int(self.env["RC"]), result.stderr)
 		rules = (self.kit / "templates" / "agent-ground-rules.md").read_bytes()
 		prompt, brief = (self.work / "prompt.md").read_bytes(), self.brief.read_bytes()
-		self.assertTrue(prompt.startswith(rules) and prompt.endswith(brief), prompt)
-		self.assertIn(b"agent-mail", prompt[len(rules):-len(brief)])	# how the master's messages reach the agent
+		self.assertTrue(prompt.startswith(rules + brief), prompt)	# the text which names the job comes last
+		self.assertIn(b"agent-mail", prompt[len(rules) + len(brief):])	# how the master's messages reach the agent
 		self.assertIn(b'"%~dp0git" %*\r\n', (self.work / ".git-guard" / "git.cmd").read_bytes())
 		log = (self.work / "codex.log").read_text(encoding="utf-8")
 		self.assertIn("blocked for agents", log)
@@ -445,7 +472,7 @@ if resume:
 	assert args[args.index("-S") + 1] == sid
 	assert (work / "prompt.md").read_bytes() == b"Follow up.\r\n"
 else:
-	assert (work / "prompt.md").read_bytes().endswith(b"Do the job.\r\n")
+	assert b"Do the job.\r\n\n\n## Messages between you and the master\n" in (work / "prompt.md").read_bytes()
 	assert args[args.index("--skills-dir") + 1] == "skills"
 print(json.dumps({"role": "assistant", "tool_calls": [{"type": "function", "id": "cmd", "function": {
 	"name": "Bash", "arguments": json.dumps({"command": "python3 -I tools/code-search.py def needle"})}}]}))
@@ -511,6 +538,76 @@ print("diagnostic output", file=sys.stderr)
 			self.assertEqual(self.run_job("job", self.brief, "--run-id", run).returncode, 2)
 		self.assertEqual((self.work / "codex.log").read_text().splitlines()[-1], "next")
 		self.assertEqual(len(self.stats()), 2)
+
+	def test_wider_window_reaches_codex(self):
+		"""A limit above the default window starts Codex with that window; the prompt names the real limit."""
+		self.env["CODEX_HOME"] = str(self.root / "codex-home")
+		result = self.run_job("job", self.brief, "--provider", "gpt", "--model", "gpt-6.3-astra", "--context-limit", "800000",
+		                      "--model-reason", "a review of a large tree of changes")
+		self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+		log = (self.work / "codex.log").read_text(encoding="utf-8")
+		args = json.loads(next(line for line in log.splitlines() if line.startswith("[")))
+		self.assertEqual(args[1:5], ["-c", "model_context_window=872000", "-c", "model_auto_compact_token_limit=784800"])
+		self.assertIn("750,800 tokens (manual override, bounded from 800,000 tokens)", (self.work / "prompt.md").read_text(encoding="utf-8"))
+
+	def codex_args(self, job="job"):
+		"""The arguments the fake Codex got."""
+		log = (self.root / ".smk" / "agents" / job / "codex.log").read_text(encoding="utf-8")
+		return json.loads(next(line for line in log.splitlines() if line.startswith("[")))
+
+	def test_a_review_gets_the_largest_window(self):
+		"""Without --context-limit a review starts with the largest window; a smaller one needs --context-reason."""
+		self.env["CODEX_HOME"] = str(self.root / "codex-home")
+		base = (self.brief, "--provider", "gpt", "--model", "gpt-6.3-astra", "--kind", "review", "--model-reason", "compare the top models on a review")
+		result = self.run_job("job", *base)
+		self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+		self.assertEqual(self.codex_args()[1:5], ["-c", "model_context_window=872000", "-c", "model_auto_compact_token_limit=784800"])
+		self.assertIn("750,800 tokens (largest window (review))", (self.work / "prompt.md").read_text(encoding="utf-8"))
+		refused = self.run_job("small", *base, "--context-limit", "200000")
+		self.assertNotEqual(refused.returncode, 0, refused.stdout + refused.stderr)
+		self.assertIn("--context-reason", refused.stderr.strip().splitlines()[-1][:400])	# the queue looks for it in the last line
+		checked = self.run_job("small", *base, "--context-limit", "200000", "--check")
+		self.assertIn("--context-reason", (checked.stdout + checked.stderr).strip().splitlines()[-1][:400])
+		result = self.run_job("small", *base, "--context-limit", "200000", "--context-reason", "a small diff of one short file")
+		self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+		self.assertEqual(self.codex_args("small")[1:3], ["-c", "model_auto_compact_token_limit=234000"])
+
+	def test_a_review_named_second_in_the_brief_is_a_review(self):
+		"""`brief --kind code,review` registers the job as code; its launch without --kind still gets what a review gets."""
+		self.env["CODEX_HOME"] = str(self.root / "codex-home")
+		self.brief.write_bytes(b"Run `python3 -I session-master-kit/master.py rules --kind code,review` first.\nDo the job.\n")
+		result = self.run_job("job", self.brief, "--provider", "gpt")
+		self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+		self.assertTrue((self.work / "faults.md").is_file())
+		self.assertEqual(self.registry()[-1]["job_kind"], "review")
+
+	def test_reviews_can_prefer_codex(self):
+		"""With reviews.prefer_codex a review without --provider goes to Codex; a code job and a kit without it do not change."""
+		self.env["CODEX_HOME"] = str(self.root / "codex-home")
+		launch = (self.brief, "--kind", "review")
+		result = self.run_job("job", *launch, config={"reviews": {"prefer_codex": True}})
+		self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+		self.assertEqual(self.stats()[-1]["provider"], "gpt")
+
+
+	def test_a_follow_up_keeps_the_files_of_the_first_brief(self):
+		"""They come from the record of the job. A list in the work folder grants nothing and is not written."""
+		self.fake("codex", 'import os\nprint("session id: %s")\nopen(%r, "a").write(os.environ["SESSION_MASTER_MAY_WRITE"] + "\\n")\n'
+		          % (SESSION, str(self.root / "granted")))
+		(self.root / "docs").mkdir(exist_ok=True)
+		self.brief.write_text("Edit docs/named.md.\n", encoding="utf-8")
+		result = self.run_job("job", self.brief)
+		self.assertEqual(result.returncode, 0, result.stderr)
+		listed = self.work / "may-write.txt"
+		self.assertFalse(listed.exists())
+		listed.write_text(str(self.root / "other.md"), encoding="utf-8")
+		self.brief.write_text("Go on.\n", encoding="utf-8")
+		result = self.run_job("--follow-up", "job", self.brief)
+		self.assertEqual(result.returncode, 0, result.stderr)
+		first, second = (self.root / "granted").read_text().splitlines()
+		self.assertIn(str(self.root / "docs" / "named.md"), first)
+		self.assertEqual(set(second.split(os.pathsep)), set(first.split(os.pathsep)))
+		self.assertEqual(listed.read_text(encoding="utf-8"), str(self.root / "other.md"))
 
 	def test_uncapped_codex(self):
 		"""Codex accepts an explicit uncapped launch and resume without passing the option to the worker."""

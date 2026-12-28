@@ -268,7 +268,7 @@ def _master_question(page, f):
 	refresh()
 	page.wait("replied", row(n), [GREEN[:2]])
 	page.js(f"{VIEW}.openQuestion({n}).then(() => true)")
-	page.wait("close offered", BUTTONS, ["Close question", "Send"])
+	page.wait("close offered", BUTTONS, ["Close question", "Split", "Send"])
 	_close(page)
 	replied = int(cli("q-add", "Walk replied question", "--title", "Walk replied", "--project", "home").split("Q")[1].split()[0].rstrip(":,."))
 	page.js(f"api('POST', '/questions/{replied}/answer', {{answer: 'yes'}}).then(() => true)")

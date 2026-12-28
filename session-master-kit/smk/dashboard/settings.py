@@ -204,7 +204,7 @@ def _read_general_settings(master_provider=None, usage_stats=None, native_provid
 	}
 
 
-_RULE_KEYS = ("instructions", "complexity", "master_context", "agent_context", "research_context", "task_loop_enabled",
+_RULE_KEYS = ("instructions", "complexity", "master_context", "agent_context", "research_context", "review_context", "task_loop_enabled",
               "low_below_pct", "low_instructions", "master_soft")
 
 
@@ -436,7 +436,7 @@ def _save_general_settings_locked(
 			overwrite = True
 		for pid in targets:
 			prev = cur_rules[pid] if isinstance(cur_rules.get(pid), dict) else {}
-			if pid in provider_limits._DEFAULT_PROVIDER_RULES and (overwrite or not (prev.get("instructions") or prev.get("complexity"))):
+			if pid in provider_limits._DEFAULT_PROVIDER_RULES and (overwrite or not (prev.get("instructions") and prev.get("complexity"))):
 				kept = {} if overwrite else {k: v for k, v in prev.items() if v not in (None, "")}	# enabling a provider keeps what is saved
 				cur_rules[pid] = dict(prev, **dict(provider_limits._DEFAULT_PROVIDER_RULES[pid], **kept))
 		doc["provider_rules"] = cur_rules

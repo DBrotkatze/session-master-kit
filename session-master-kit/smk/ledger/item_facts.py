@@ -293,3 +293,47 @@ def _insert_after_status(b, lines):
 	add = "\n".join(lines)
 	nb = re.sub(r"(?m)^(- Status: .*)$", lambda m: m.group(1) + "\n" + add, b, count=1)
 	return nb if nb != b else b.rstrip("\n") + "\n" + add + "\n"
+
+
+def closes(ev):
+	"""True for an event that closes a question: a close, a supersession or an answer that records no answer."""
+	return ev.get("event") in ("close", "superseded") or ev.get("event") == "answer" and not ev.get("answer_id")
+
+
+def unanswered(threads, n):
+	"""True when question N of THREADS is closed and the master's latest request to the author has no answer of the author: what
+	waits for that yes stays blocked. A superseded question counts as answered once its successor is."""
+	seen = set()
+	while n in threads and n not in seen:
+		seen.add(n)
+		thread = threads[n]
+		if thread.get("superseded_by") is None:
+			break
+		n = int(thread["superseded_by"])
+	thread = threads.get(n)
+	if not thread or len(seen) == 1 and thread["turn"] != "closed":	# an open question blocks by itself
+		return False
+	messages = [m for m in thread["messages"] if not m.get("copied")]	# an answer copied by a split was given to the other question
+	for i in range(len(messages) - 1, -1, -1):
+		message = messages[i]
+		if message["side"] == "author" and not message.get("closure") and not message.get("followup"):
+			return False
+		if message.get("asks") or i == 0 and thread["starter"] == "master":
+			return True
+	return False
+
+
+def topic_copies(old_events, new_events, question_threads):
+	"""A new topic of a question goes to the linked tasks which still carry the old one."""
+	changed = [ev for ev in new_events if ev["kind"] == "q" and ev["event"] == "set" and "topic" in ev and not ev.get("imported")]
+	if not changed:
+		return []
+	threads, facts = question_threads(old_events), task_facts(old_events)
+	tasks = {int(e["id"]) for e in old_events if e.get("kind") == "t" and e.get("event") == "add"}
+	copies = []
+	for ev in changed:
+		old = threads[ev["id"]]["topic"]
+		if old != ev["topic"]:
+			copies.extend({"kind": "t", "id": t, "event": "set", "topic": ev["topic"]} for t, f in sorted(facts.items())
+			              if t in tasks and f.get("topic", "") == old and str(ev["id"]) in map(str, f["q"]))
+	return copies

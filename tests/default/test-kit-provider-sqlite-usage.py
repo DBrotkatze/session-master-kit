@@ -126,6 +126,19 @@ class UsageTests(unittest.TestCase):
 		                 [("assistant", stamp / 1000, "s", str(self.project), "remote/fixture-paid", 20, 2, 5, 100, 0.125)])
 		self.assertEqual(list(self.opencode.usage_events(self.now)), [])
 
+	def test_a_change_within_one_file_time_step(self):
+		"""A write that leaves size and file time as they were (a coarse file clock) is still read."""
+		stamp = (self.now - 60) * 1000
+		seed_opencode(self.oc, stamp, self.project, True)
+		seed_opencode(self.oc, stamp, self.project, False, cost=0.125)
+		before = self.oc.stat()
+		self.assertEqual([row[4] for row in self.opencode.usage_events(0)], ["opencode/fixture-free"])
+		with closing(sqlite3.connect(str(self.oc))) as conn, conn:
+			conn.execute("DROP TABLE session_message")
+		os.utime(self.oc, ns=(before.st_atime_ns, before.st_mtime_ns))
+		self.assertEqual((self.oc.stat().st_size, self.oc.stat().st_mtime_ns), (before.st_size, before.st_mtime_ns))
+		self.assertEqual([row[4] for row in self.opencode.usage_events(0)], ["remote/fixture-paid"])
+
 	def test_missing_broken_and_locked_stores(self):
 		"""Unreadable stores yield no usage, then recover after a writer releases its lock."""
 		for db, provider in ((self.cp, self.copilot), (self.oc, self.opencode)):

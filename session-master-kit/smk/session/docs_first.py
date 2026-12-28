@@ -2,7 +2,8 @@
 searched with doc-search.py or code-search.py, or opened a file of docs/. Called by smk/hooks/before_tool.py after every other check, so a
 refused call counts for nothing.
 
-What frees an agent: a search or a read of docs/ in a shell command (noted here when the call passes), or a Read / Grep of docs/ found in
+A lookup counts for the project it was made for: `--project KEY` of a search, else the job's or the folder's project; the project of the
+document that was read; `--project all` for every one. What frees an agent: a search or a read of docs/ in a shell command (noted here when the call passes), or a Read / Grep of docs/ found in
 the agent's own transcript (looked up only when it would be refused). One empty file per agent in <state folder>/docs-first keeps the
 answer, so it survives a compaction and a resumed session. A call is refused only after a file proved that this note can be saved; no link
 is followed when writing. A search counts when it is run, whatever it finds. The caller lets the call go on
@@ -46,42 +47,60 @@ def refusal(P, data, edit_paths, cwd, scratch, indexes):
 		return None	# the master and other plain sessions
 	who = "%s#%s" % (data.get("session_id") or data.get("conversationId") or os.environ.get("SMK_AGENT_JOB") or "", native)
 	marker = os.path.join(home.STATE, FOLDER, hashlib.sha1(who.encode("utf-8", "replace")).hexdigest()[:24])
-	if os.path.exists(marker):
+	if os.path.exists(marker):	# looked up in every project
 		return None
-	if os.path.lexists(marker):
-		raise OSError("the record is a link without a target")	# the check cannot run
 	commands, paths = [], edit_paths
 	if tool == "Bash":
 		command = str((data.get("tool_input") or {}).get("command", "")).replace("\0", "")
 		commands = shell_commands.read(command, cwd, os.environ)
 		paths = [shell_commands.plain(w.path) for w in write_places.shell_writes(commands)]
-	code = next((p for p in paths if p and _is_project_code(p) and not _in_work(p) and not scratch(p)), None)
-	if code is None:
-		if any(_looks_up(c, cwd) for c in commands):
-			_mark(marker)
+	code = [p for p in paths if p and _is_project_code(p) and not _in_work(p) and not scratch(p)]
+	missing = []	# (project, its note, one of its files) of the changed code without a look-up
+	for path in code:
+		key = _project(path)
+		note = "%s-%s" % (marker, key)
+		if os.path.lexists(note) and not os.path.exists(note) or os.path.lexists(marker):
+			raise OSError("the record is a link without a target")	# the check cannot run
+		if not os.path.exists(note) and key not in [m[0] for m in missing]:
+			missing.append((key, note, path))
+	if not missing:
+		if not code:
+			for command in commands:
+				for key in _looked_up(command, cwd):
+					_mark(marker if key == "all" else "%s-%s" % (marker, key))
 		return None
-	if _read_before(P, transcript, native):
-		_mark(marker)
-		return None
-	probe = "%s.%d" % (marker, os.getpid())
-	_create(probe)	# raises when a search could not free the agent: the check does not run
-	os.remove(probe)
-	return _message(_search_dir(code), indexes)
+	read = _read_before(P, transcript, native)
+	for key, note, path in missing:
+		if key in read:
+			_mark(note)
+			continue
+		probe = "%s.%d" % (note, os.getpid())
+		_create(probe)	# raises when a search could not free the agent: the check does not run
+		os.remove(probe)
+		return _message(_search_dir(path), indexes, key)
+	return None
 
 
-def _message(folder, indexes):
-	"""The refusal: every command complete, the index runs first while the project of the search has no index."""
-	tool = lambda name: "python3 -I " + shlex.quote("%s/%s" % (folder, name))
-	first = "" if _indexed(indexes) else "first `%s index` and `%s index` (no index yet), then " % tuple(map(tool, SEARCH_TOOLS))
+def _project(path):
+	"""Key of the project that holds PATH; "home" without one. A working copy belongs to the project of its source."""
+	projects = home.PROJECTS
+	return (projects and (projects.on_disk(path) or projects.owner(path))) or "home"
+
+
+def _message(folder, indexes, key):
+	"""The refusal: every command complete, the index runs first while the project KEY of the search has no index."""
+	current = home.PROJECTS.current() if home.PROJECTS else "home"
+	option = "" if key == current else " --project " + shlex.quote(key)
+	tool = lambda name: "python3 -I %s%s" % (shlex.quote("%s/%s" % (folder, name)), option)
+	first = "" if _indexed(indexes, key) else "first `%s index` and `%s index` (no index yet), then " % tuple(map(tool, SEARCH_TOOLS))
 	return ('BLOCKED (agent): rule "agents read the docs of their area before they change code": run %s`%s q "question"` or '
 	        '`%s q "words"`, then repeat this call.' % (first, tool(SEARCH_TOOLS[0]), tool(SEARCH_TOOLS[1])))
 
 
-def _indexed(indexes):
-	"""True when both search indexes of the caller's project exist."""
+def _indexed(indexes, key):
+	"""True when both search indexes of the project KEY exist."""
 	projects = home.PROJECTS
-	key = projects.current() if projects else "home"
-	rag = projects.rag if projects else folders.index_folder(home.REPO, home.STATE)
+	rag = projects.index(key) if projects and key != projects.current() else projects.rag if projects else folders.index_folder(home.REPO, home.STATE)
 	config = projects.search_config(key) if projects else home.CONFIG
 	return all(os.path.isfile(p) for p in indexes(home.REPO, config, rag, projects, key).values())
 
@@ -140,19 +159,25 @@ def _is_document(path):
 	        and not any("brief" in p for p in parts))
 
 
-def _looks_up(command, cwd):
-	"""True when the shell COMMAND is a query of a search tool or reads a document."""
+def _looked_up(command, cwd):
+	"""The project keys that the shell COMMAND looks up: by a query of a search tool or by reading a document. "all": every one."""
 	words = [shell_commands.plain(w) for w in command.words]
 	if command.remote or not words:
-		return False
+		return set()
 	program = os.path.basename(words[0])
+	base = command.cwd and shell_commands.plain(command.cwd) or cwd
 	at = next((i for i, w in enumerate(words) if os.path.basename(w) in SEARCH_TOOLS), None)
 	if at is not None and (at == 0 or program.lower().startswith("py")):
 		rest = words[at + 1:]
-		return bool(QUERIES & set(rest)) and "--help" not in rest and "-h" not in rest
-	base = command.cwd and shell_commands.plain(command.cwd) or cwd
+		if not QUERIES & set(rest) or "--help" in rest or "-h" in rest:
+			return set()
+		named = [w.split("=", 1)[1] for w in rest if w.startswith("--project=")]
+		named += [rest[i + 1] for i, w in enumerate(rest[:-1]) if w == "--project"]
+		projects = home.PROJECTS
+		return {named[-1] if named else projects and (projects.selected or projects.of(base)) or "home"}
 	files = [*_operands(program, words[1:]), shell_commands.plain(command.reads)] if program in READERS else []
-	return any(w and _is_document(os.path.join(base, os.path.expanduser(w))) for w in files)
+	found = [os.path.join(base, os.path.expanduser(w)) for w in files if w]
+	return {_project(path) for path in found if _is_document(path)}
 
 
 def _operands(program, args):
@@ -181,9 +206,10 @@ def _operands(program, args):
 
 
 def _read_before(P, transcript, native):
-	"""True when the agent's own transcript holds a read of a document. No transcript: False. One that cannot be read raises."""
+	"""The projects whose documents the agent's own transcript read. No transcript: none. One that cannot be read raises."""
 	paths = P.transcript_read_paths(os.path.expanduser(transcript), native) if transcript else []
-	return any(path and _is_document(os.path.join(home.REPO, path)) for path in paths)
+	found = [os.path.join(home.REPO, path) for path in paths if path]
+	return {_project(path) for path in found if _is_document(path)}
 
 
 def _search_dir(path):

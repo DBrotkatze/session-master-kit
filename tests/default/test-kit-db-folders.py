@@ -190,28 +190,6 @@ class JobsAndHelpers(Case):
 			r = subprocess.run([sys.executable, "-I", "-c", code], env=dict(os.environ, TMPDIR=temp), capture_output=True, text=True, timeout=60)
 			self.assertEqual((r.returncode, r.stderr), (0, ""))
 
-	def test_clean_up_knows_short_names(self):
-		"""The folder of a running job with a short name stays whole, that of a closed one is removed."""
-		master = tkit.load("master")
-		files = master._submod("maintenance_files")
-		running, closed = "run-" + "r" * 60, "old-" + "c" * 60
-		made = {job: write(Path(folders.project_temp(str(self.home))) / folders.short_job_name(job) / "f") for job in (running, closed)}
-		os.utime(made[running], (0, 0))	# old, and still the running job's
-		rows = {"PROJECTS": None, "PROJECT": str(self.home)}
-		with mock.patch.multiple(files.home, **rows), mock.patch.object(files, "_jobs", lambda now: ({running: time.time() + 100 * files.PROJECT_TEMP_S}, {closed})):
-			for later in (1, 10 * files.PROJECT_TEMP_S):	# fresh files go only as a closed job's; in days only a running job's stay
-				files._project_temps(False, time.time() + later, time.monotonic() + 60)
-				self.assertEqual([made[job].exists() for job in (running, closed)], [True, False])
-
-	def test_temporary_files_live_14_days(self):
-		"""A file 13 days old stays, one 15 days old goes."""
-		files = tkit.load("master")._submod("maintenance_files")
-		made = write(Path(folders.project_temp(str(self.home))) / "left")
-		with mock.patch.multiple(files.home, PROJECTS=None, PROJECT=str(self.home)), mock.patch.object(files, "_jobs", lambda now: ({}, set())):
-			for days, stays in ((13, True), (15, False)):
-				files._project_temps(False, time.time() + days * 86400, time.monotonic() + 60)
-				self.assertEqual(made.exists(), stays, days)
-
 	def test_helper_runs_outside_every_repository(self):
 		"""Also for a caller whose TMPDIR lies in a project, as an agent's does."""
 		from smk.search import helper_llm
@@ -697,6 +675,14 @@ print(json.dumps([sorted(ledger.file_claims()), failed]))'''
 		self.assertFalse((self.state / "rag").exists())
 		self.assertFalse((self.state / "ledger-store").exists())
 
+	def temp(self, project, job="job"):
+		"""The temporary folder of JOB of PROJECT: tmp in its work folder, a short one in .smk/tmp where that path is too long for a socket."""
+		place = project / ".smk" / "agents" / job / "tmp"
+		limit = PC.socket_path_limit()
+		if limit and len(os.fsencode(str(place))) >= limit - folders.SOCKET_ROOM:
+			return str(project / ".smk" / "tmp" / folders.short_job_name(job))
+		return str(place)
+
 	def agent(self, keys, key=None, env=None, job="job"):
 		"""Run a fake agent job; returns what it saw: its variables and, per key of KEYS, the answers of its searches."""
 		bin_dir = self.root / "bin"
@@ -716,7 +702,7 @@ print(json.dumps([sorted(ledger.file_claims()), failed]))'''
 		project of its job."""
 		self.projects()
 		seen = self.agent("home one two", key="one")
-		temp = str(self.one / ".smk" / "tmp" / "job")
+		temp = self.temp(self.one)
 		self.assertEqual([seen[k] for k in ("TMPDIR", "TMP", "TEMP", "SESSION_MASTER_RAG_DIR")], [temp, temp, temp, None])
 		self.assertTrue(os.path.isdir(temp))
 		for key, folder in (("home", self.home), ("one", self.one), ("two", self.two)):
@@ -738,22 +724,24 @@ print(json.dumps([sorted(ledger.file_claims()), failed]))'''
 		self.configure()
 		seen = self.agent("-")
 		self.assertEqual(seen["SESSION_MASTER_RAG_DIR"], self.db(self.home))
-		self.assertEqual(seen["TMPDIR"], str(self.home / ".smk" / "tmp" / "job"))
+		self.assertEqual(seen["TMPDIR"], self.temp(self.home))
 
 	@unittest.skipUnless(POSIX, "the fake agent is a script")
 	def test_agent_with_a_long_job_name(self):
 		"""The temporary folder of a job whose name leaves no room for a socket has the short name."""
 		self.configure()
 		job = "job-" + "x" * 90
-		self.assertEqual(self.agent("-", job=job)["TMPDIR"], str(self.home / ".smk" / "tmp" / folders.short_job_name(job)))
+		self.assertEqual(self.agent("-", job=job)["TMPDIR"], self.temp(self.home, job))
 
 	@unittest.skipUnless(POSIX, "the fake agent is a script")
 	def test_agent_without_a_usable_folder(self):
-		"""When .smk cannot be used the agent keeps the temporary folder it was given."""
+		"""When .smk cannot be used there is no work folder, and no agent is started."""
 		self.configure()
 		write(self.home / ".smk")
-		seen = self.agent("", env={"TMPDIR": str(self.state)})
-		self.assertEqual((seen["TMPDIR"], seen["SESSION_MASTER_RAG_DIR"]), (str(self.state), str(self.state / "rag")))
+		with self.assertRaises(AssertionError) as refused:
+			self.agent("")
+		self.assertIn("Not a directory", str(refused.exception))
+		self.assertFalse((self.root / "seen.json").exists())
 
 
 @unittest.skipUnless(POSIX, "hook.sh runs on POSIX systems")

@@ -1,6 +1,6 @@
 {
   "machine": {
-    "queue": {"interval": 12},
+    "queue": {"interval": 12, "require_why_main": ["test"]},
     "runners": [
       {"name": "server", "label": "Test server", "order": 1, "ssh": ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "test-server"],
        "tags": ["docker"], "slots": 3, "max_load": 10, "min_mem_gb": 2, "min_disk_gb": 10, "containers": "docker"},

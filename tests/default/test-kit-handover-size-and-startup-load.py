@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Session-master kit 9.7.0 tests, any OS (Python 3.8+, stdlib only): handover size check (claim), start-load meter,
+"""Session-master kit 9.7.0 tests, any OS (Python 3.12+, stdlib only): handover size check (claim), start-load meter,
 todo-open.py, quotes-check.py, templates for the slim handover.
 Usage: python3 test-kit-handover-size-and-startup-load.py KIT_FOLDER"""
 import atexit

@@ -11,7 +11,6 @@ Prints descendants of the session (minus its own MCP servers) and orphaned proje
 import importlib.util
 import os
 import re
-import subprocess
 import sys
 
 def _kit_loader():

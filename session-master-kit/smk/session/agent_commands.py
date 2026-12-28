@@ -9,13 +9,13 @@ ALLOWED = frozenset("""
 	help version who am-i status status-all projects post brief brief-check rules file-locks lock-files unlock-files fence
 	proc-add proc-wait procs heavy machine wait-load results report tokens stats models recurring code-agents keep-list
 	t-show t-list t-history t-trace t-provider-check q-show q-list q-history q-promises ledger-stats ledger-copies after-demo-list push-check
-	copy copy-prewarm copy-refresh copies merge-copies merge-patches finding batch index-use agent-message agent-device agent-mail
+	copy copy-prewarm copy-refresh copies merge-copies merge-patches merge-check merge-memory next finding batch index-use agent-message agent-device agent-mail
 	dashboard perf release-check plugin-api plugins platform-check helper hook-status compact-ready self-compact self-compaction context-tune
 	hook agent-hook stop-hook prompt-hook post-hook event-hook session-hook
-	git-commit q-action kit-check queue query
+	git-commit q-action kit-check queue query daily-check disk-use outside exclude-check
 """.split())	# the last two refuse an agent themselves
 # the subcommands that stay with the master
-_MASTER_SUBS = {"finding": ("verdict",), "batch": ("start", "delay"),
+_MASTER_SUBS = {"daily-check": ("--run",), "finding": ("verdict",), "batch": ("start", "delay"), "next": ("add", "reset"),
                 "queue": ("start", "stop", "serve", "pause", "resume", "first", "agent", "next", "move", "hold", "release")}
 MARKS = ("SMK_AGENT_JOB", "SMK_AGENT_RUN", "SESSION_MASTER_RUN_ID")	# set in the processes of a started agent
 
@@ -24,7 +24,7 @@ MARKS = ("SMK_AGENT_JOB", "SMK_AGENT_RUN", "SESSION_MASTER_RUN_ID")	# set in the
 REFUSED = frozenset("""
 	ack after-demo after-demo-clear after-demo-watch agent-add agent-done agent-run agent-tell archive archive-state brief-launch caffeine ci-timings-import
 	claim close-status demo-open doc-exclude git-gate handover-refresh inbox inbox-wait install listen kit-restore ledger-import maintenance migrate
-	optimize push-record scaffold q-add q-answer q-asked q-done q-edit q-handled q-note q-picture q-read q-reopen
+	optimize push-record scaffold q-add q-answer q-asked q-done q-edit q-handled q-merge q-note q-picture q-read q-reopen q-similar q-split
 	q-reply q-topic q-write start-load state-rebuild sweep-work t-add t-amend t-block t-dep-done t-done t-link
 	t-pause t-postrelease t-prerelease t-project t-release t-reopen t-resume t-set t-spend t-status t-tokens t-topic
 	workflow write-allow gate person-add person-list person-off gate-log
@@ -36,7 +36,9 @@ def allowed(cmd, args):
 	turns into its help: `CMD --help` (the table row of every refused command has a help flag; a test holds that)."""
 	if cmd in REFUSED:
 		return args[:1] in (["-h"], ["--help"])
-	return not any(a in _MASTER_SUBS.get(cmd, ()) for a in args[:1])
+	refused = _MASTER_SUBS.get(cmd, ())
+	# a subcommand stands first; an option such as --run counts wherever it stands
+	return not any(a in refused and (a.startswith("-") or i == 0) for i, a in enumerate(args))
 
 
 def text(cmd):

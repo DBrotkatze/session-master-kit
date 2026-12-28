@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Upgrade hints, part 2: `COMMAND --help` runs nothing, the install lines for hooks, `providers.py` users and plugin examples,
-the takeover skill text, the SessionStart hook templates, and the dashboard port / title texts (any OS, Python 3.8+, stdlib only).
+the takeover skill text, the SessionStart hook templates, and the dashboard port / title texts (any OS, Python 3.12+, stdlib only).
 Temporary projects only. Usage: python3 -I test-kit-command-help-hook-and-plugin-notices.py KIT_PROJECT_ROOT"""
 import hashlib
 import http.server

@@ -152,9 +152,7 @@ def _inside(path, root):
 def targets():
 	"""Return the kit-owned folders that exist: the agents' work root and the copies folder (rebuildable data only)."""
 	out = []
-	work = M._work_root()
-	if work:
-		out.append(work)
+	out += M._work_roots()
 	try:
 		out.append(M._submod("copies").copies_dir())
 	except Exception:

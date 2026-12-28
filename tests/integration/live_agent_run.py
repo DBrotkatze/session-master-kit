@@ -106,8 +106,7 @@ sys.exit(3 if os.environ.get("EARLY") else 0)
 				self.assertEqual(result.returncode, 0, result.stderr)
 				separator = b"\r\n" if rules.endswith(b"\r\n") else b"\n\n"
 				prompt = (self.work / "prompt.md").read_bytes()
-				self.assertTrue(prompt.startswith(rules + separator + b"## Messages between you and the master\n"), prompt)
-				self.assertTrue(prompt.endswith(b"\n\n" + self.brief.read_bytes()), prompt)
+				self.assertTrue(prompt.startswith(rules + separator + self.brief.read_bytes() + b"\n\n## Messages between you and the master\n"), prompt)
 
 	def test_running_session(self):
 		"""Persist actual startup metadata before exit and refuse concurrent runs of the same job."""
@@ -357,8 +356,7 @@ class Launcher(base.AgentRun):
 		resumed = self.agy("--follow-up")
 		self.assertEqual(resumed.returncode, 0, resumed.stderr)
 		prompt = (work / "prompt.md").read_bytes()
-		self.assertTrue(prompt.startswith(b"rules\n\n## Messages between you and the master\n"), prompt)
-		self.assertTrue(prompt.endswith(b"\n\nDo the job.\r\n"), prompt)
+		self.assertTrue(prompt.startswith(b"rules\n\nDo the job.\r\n\n\n## Messages between you and the master\n"), prompt)
 		for n in (1, 2):
 			self.assertIn("Continue the unfinished job", (work / f"prompt-{n}.md").read_text())
 		self.assertEqual((work / "prompt-3.md").read_bytes(), b"follow-up")

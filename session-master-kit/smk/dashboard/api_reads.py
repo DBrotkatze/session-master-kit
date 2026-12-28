@@ -287,21 +287,10 @@ def _question_paths(thread):
 	return shared.submod("question_paths").QuestionPaths(project)
 
 
-def _scripts(n):
-	"""The script buttons of question N with their state, and whether they may be started."""
-	if not shared.ledger.ledger_mode():
-		return [], False
-	from smk.session import script_runs	# here: the module needs the kit's loader, which a reader of the panels may lack
-	try:
-		return script_runs.view(items.events(["Q%d" % n]), n)
-	except (KitError, OSError) as ex:
-		raise api_core.ApiError(503, "unavailable", str(ex)) from ex
-
-
 def get_question_scripts(_ctx, _query, qid):
 	"""The script buttons of one question: what the open dialog asks for while a run is on."""
 	block, _ = _find_question(qid)
-	scripts, active = _scripts(shared.ledger.q_num(block))
+	scripts, active = questions.scripts_of(shared.ledger.q_num(block))
 	return {"scripts": scripts, "scripts_active": active}
 
 
@@ -332,8 +321,9 @@ def get_question(_ctx, query, qid):
 				if "reference" not in part and "url" not in part:
 					part["text"] = questions.question_display(part["text"], choices, after_link=i > 0)
 			msg["parts"] = parts
-	q["fields"] = [f for f in q["fields"] if f["key"] != "Conversation"]
-	q["scripts"], q["scripts_active"] = _scripts(q["id"])
+	q["fields"] = [f for f in q["fields"] if f["key"] not in ("Conversation", "Split from", "Split into", "Merged questions")]
+	questions.add_links(q, thread)
+	q["scripts"], q["scripts_active"] = questions.scripts_of(q["id"])
 	found = list(ledger.q_picture_entries(block, dimensions=True))
 	pictures, earlier = [row for row, _ in found], []
 	if q["approval"]:
@@ -352,14 +342,17 @@ def get_question(_ctx, query, qid):
 	if is_open and not q["approval"]:	# picture approvals are answered in the dashboard
 		cli = f'python3 -I session-master-kit/master.py q-answer {q["id"]} "answer text"'
 	can_bookmark = ledger.ledger_mode()
+	can_edit = can_bookmark and not thread.get("archived") and "merged_into" not in thread
 	if thread.get("script_lines"):	# after the answer choices: those come from the last message of a person
 		merged = list(q["messages"])
 		for line in thread["script_lines"]:
 			at = next((i for i, m in enumerate(merged) if str(m["time"]) > line["time"]), len(merged))
 			merged.insert(at, dict(line, parts=[{"text": line["text"]}]))
 		q["messages"] = merged
-	return dict(q, open=is_open, archived=bool(thread.get("archived")), can_bookmark=can_bookmark, can_set_project=can_bookmark and not thread.get("archived"),
-	            can_edit_title=can_bookmark and not thread.get("archived"),
+	if "merged_into" in thread:
+		is_open, options, q["choices"] = False, [], questions.merged_choices(q)
+	return dict(q, open=is_open, archived=bool(thread.get("archived")), can_bookmark=can_bookmark, can_set_project=can_edit,
+	            can_edit_title=can_edit,
 	            has_pictures=bool(found), pictures=pictures, earlier_pictures=earlier, earlier_picture_count=len(earlier),
 	            options=options, cli=cli)
 
@@ -443,7 +436,7 @@ def get_questions(_ctx, _query):
 
 def get_question_search(_ctx, query):
 	"""Search the saved question conversations in the serving ledger on demand."""
-	if set(query) - {"q", "project", "keywords"} or any(len(values) != 1 for values in query.values()) or query.get("keywords", ["0"])[0] not in ("0", "1"):
+	if set(query) - {"q", "project", "keywords", "for"} or any(len(values) != 1 for values in query.values()) or query.get("keywords", ["0"])[0] not in ("0", "1"):
 		raise api_core.ApiError(400, "bad_request", "expected one search query and optional project")
 	text = query.get("q", [""])[0]
 	if not text.strip() or len(text) > 4000:
@@ -454,7 +447,10 @@ def get_question_search(_ctx, query):
 		project = shared.listed_label(row)
 	elif project and project != "all" and (not shared.M.PROJECTS or project not in shared.M.PROJECTS.rows):
 		raise api_core.ApiError(400, "bad_request", "unknown project" + shared.known_projects())
-	return questions.search_questions(text, project, preview=query.get("keywords") == ["1"])
+	found = questions.search_questions(text, "all" if "for" in query else project, preview=query.get("keywords") == ["1"])
+	if "for" in query:
+		found["items"] = questions.mergeable(api_core._parse_id(query["for"][0], "Q"), found["items"])
+	return found
 
 
 INBOX_FILTERS = ("all", "unread", "read")

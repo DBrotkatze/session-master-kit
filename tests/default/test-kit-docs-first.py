@@ -72,6 +72,38 @@ class DocsFirst(unittest.TestCase):
 		patch = "*** Begin Patch\n*** Update File: src/a.py\n@@\n-a\n+b\n*** End Patch"
 		self.assertIn("agents read the docs", self.call("apply_patch", {"command": patch}, script="codex-patch-hook.py"))
 
+	def test_a_lookup_counts_only_for_its_project(self):
+		"""A search or a read of one project does not free a change of another one."""
+		other = self.root.parent / "other"
+		for name in ("src/b.py", "docs/far.md"):
+			(other / name).parent.mkdir(parents=True, exist_ok=True)
+			(other / name).write_text(name, encoding="utf-8")
+		self.configure(docs_first=True, projects={"other": {"folder": str(other)}})
+		self.addCleanup(self.configure, docs_first=True)
+		far = str(other / "src" / "b.py")
+		search = "python3 -I session-master-kit/code-search.py %s def x"
+		write = lambda path, sid: self.call("Write", {"file_path": path, "content": "x"}, sid=sid)
+		near = str(self.root / "src" / "a.py")
+		# breaches: the lookup was made for the other project
+		self.assertEqual(self.shell(search % "--project other", sid="p1"), "")
+		self.assertIn("BLOCKED", write(near, "p1"))
+		self.assertEqual(self.shell(search % "", sid="p2"), "")
+		refused = write(far, "p2")
+		self.assertIn("BLOCKED", refused)
+		self.assertIn("--project other", refused)
+		self.assertIn("BLOCKED", self.shell("echo x > %s" % far, sid="p2"))
+		self.assertEqual(self.shell("cat docs/notes.md", sid="p3"), "")
+		self.assertIn("BLOCKED", write(far, "p3"))
+		# allowed: the right project, every project at once, a document of that project, one lookup for each of two
+		for sid, command in (("q1", search % "--project other"), ("q2", search % "--project=other"), ("q3", search % "--project all"),
+		                     ("q4", "cat %s" % (other / "docs" / "far.md"))):
+			self.assertEqual(self.shell(command, sid=sid), "", command)
+			self.assertEqual(write(far, sid), "", command)
+		self.assertEqual(write(near, "q3"), "")
+		self.assertEqual(write(near, "p1") and self.shell(search % "", sid="p1"), "")
+		self.assertEqual(write(near, "p1"), "")
+		self.assertEqual(write(far, "p1"), "")
+
 	def test_a_search_frees(self):
 		"""Both tools, also a search that would find nothing; then every later write passes."""
 		for i, command in enumerate(('python3 -I session-master-kit/doc-search.py q "zzz nothing"', "python3 -I session-master-kit/code-search.py def x",

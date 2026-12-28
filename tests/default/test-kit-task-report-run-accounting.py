@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Completion reporting across repeated runs (any OS, Python 3.8+, stdlib only, synthetic data): a later run of the same job adds its own
+"""Completion reporting across repeated runs (any OS, Python 3.12+, stdlib only, synthetic data): a later run of the same job adds its own
 tokens to the linked task while a repeated agent-done of one run adds nothing, task events carry the run ID, and a forced status
 publication keeps the replaced report of the earlier run next to the new one.
 Usage: python3 test-kit-task-report-run-accounting.py KIT_PROJECT_ROOT"""

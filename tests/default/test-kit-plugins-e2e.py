@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Session-master kit 9.10.0 plugin end-to-end tests, any OS (Python 3.8+, stdlib only). Follows the documented adoption steps in a
+"""Session-master kit 9.10.0 plugin end-to-end tests, any OS (Python 3.12+, stdlib only). Follows the documented adoption steps in a
 temp project with a temp HOME and real `python3 -I session-master-kit/master.py ...` calls (no mocks):
 1 install + example plugins, 2 plugin commands / state files / claim and status-all lines, 3 hook mode deny -> toggle -> allow,
 4 a custom plugin on events + brief pitfalls, 5 broken / incompatible / disabled plugins, 6 a forked command moved into a plugin,

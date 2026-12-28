@@ -51,6 +51,7 @@ ROOT = os.path.dirname(TESTS)
 for _name in ("SESSION_MASTER_RAG_DIR", "CLAUDE_RAG_DIR", "SESSION_MASTER_PROJECT_ID"):
 	os.environ.pop(_name, None)
 os.environ.setdefault("SMK_NO_TOOL_HINTS", "1")	# no test sees the tools of this machine
+os.environ.setdefault("SESSION_MASTER_WORK_ZONE", "off")	# fixtures write in temp folders; test-kit-work-folders.py tests the checks
 os.environ.setdefault("SESSION_MASTER_SERVER", "off")	# writes run in-process; the server checks turn it on for their own copy
 KIT_FOLDER = "session-master-kit"
 KIT = os.path.join(ROOT, KIT_FOLDER)
@@ -478,6 +479,7 @@ def clean_env(**extra):
 	env = agent_env().clean(env)[0]	# a failing test may print its environment
 	# kept through the cleaning: without it a fixture's writes start a real server that outlives the fixture's folder
 	env["SESSION_MASTER_SERVER"] = os.environ.get("SESSION_MASTER_SERVER", "off")
+	env["SESSION_MASTER_WORK_ZONE"] = "off"	# fixtures write in the system temp folder; test-kit-work-folders.py tests the checks
 	env.update(extra)
 	return env
 

@@ -56,12 +56,6 @@ class Consistency(unittest.TestCase):
 		output.__enter__()
 		self.addCleanup(output.__exit__, None, None, None)
 
-	def _file_store(self):
-		"""The dashboard fact cache describes text-ledger inputs; it serves only a ledger without a database."""
-		without = patch.object(self.revisions, "database_for", None)
-		without.start()
-		self.addCleanup(without.stop)
-
 	@contextmanager
 	def _writes(self, fail=()):
 		"""Record atomic replacements under the ledger lock and optionally fail selected paths."""

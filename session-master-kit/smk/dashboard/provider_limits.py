@@ -31,9 +31,9 @@ _MAX_INSTRUCTIONS_LEN = 2000
 def _context_rule(rule):
 	"""Retain only explicitly set per-provider limits, leaving project defaults dynamic."""
 	out = {}
-	for key in ("master_context", "agent_context", "research_context"):
+	for key in ("master_context", "agent_context", "research_context", "review_context"):
 		if key in rule:
-			if (type(rule[key]) is not int or rule[key] <= 0) and not (key == "research_context" and rule[key] == "max"):
+			if (type(rule[key]) is not int or rule[key] <= 0) and not (key in ("research_context", "review_context") and rule[key] == "max"):
 				raise ValueError("Context limits must be positive whole token counts")
 			out[key] = rule[key]
 	for key in ("master_cache_ttl", "agent_cache_ttl"):
@@ -92,6 +92,11 @@ def _normalize_provider_rules(raw_rules):
 	return out
 
 
+REVIEW_DESCRIPTION = ("Context limit of review agents. A coding agent that overruns its context goes on from its brief and the changed files; "
+                      "a reviewer loses what it has read, even when the context is compacted, and the review misses faults without showing it. "
+                      "Keep this at max.")
+
+
 def _ktok(n):
 	"""Return the token count N as "152k"."""
 	return "%dk" % round(int(n) / 1000.0)
@@ -99,7 +104,7 @@ def _ktok(n):
 
 def _limit_text(view):
 	"""Return the sentence that explains the role VIEW (context_tuning.role_view) in the rules dialog."""
-	if view["role"] == "research":
+	if view["role"] in ("research", "review"):
 		text = "The model maximum: %s tokens (%s)" % (format(view["limit"], ","), view["model"] or "model unknown") if view["source"].startswith("max") else ""
 	elif view["recommended"]:
 		pct = view["cost_change_pct"]
@@ -114,7 +119,7 @@ def _limit_text(view):
 
 
 def _role_limit_rows(pid, settings):
-	"""Return the context limits of provider PID for the rules dialog: one row per role (master, agent, research).
+	"""Return the context limits of provider PID for the rules dialog: one row per role (master, agent, research, review).
 
 	A row is the role view of context_tuning (the limit in use, its source, the recommendation or the reason there is none) with `label`,
 	`value` (what the input shows: the set value, "max" for the model maximum), `new` (a recommendation not shown before) and the sentence
@@ -129,6 +134,8 @@ def _role_limit_rows(pid, settings):
 		rows = []
 		for role in shared.P.ROLES:
 			view = shared.CT.role_view(shared.P, shared.M.STATE, shared.M.CONFIG, settings, pid, role, doc)
+			if role == "review":
+				view["description"] = REVIEW_DESCRIPTION
 			view.update(label=shared.CT.ROLE_LABELS[role], value="max" if view["source"].startswith("max") else view["set"],
 			            new=shared.CT.is_new_recommendation(view, seen.get("%s/%s" % (pid, role)), threshold), recommendation=_limit_text(view))
 			if role in shared.CT.cache_ttl.ROLES:
@@ -159,7 +166,7 @@ def _mark_limits_seen(provider):
 
 
 def _save_role_limits(provider, limits):
-	"""Set context limits of PROVIDER: LIMITS = {master | agent | research: tokens | "recommended" | "max" (research) | None (the default)},
+	"""Set context limits of PROVIDER: LIMITS = {master | agent | research | review: tokens | "recommended" | "max" (research, review) | None (the default)},
 	and cache lifetimes: {master_cache | agent_cache: "5m" | "1h" | None (no choice)}.
 
 	All values are validated first, then written together (context_tuning.apply_role_limits); a master limit also moves the host's
@@ -171,7 +178,7 @@ def _save_role_limits(provider, limits):
 	if provider not in shared.P.PROVIDERS:
 		return False, {"error": f"unknown provider: {provider}"}
 	if not isinstance(limits, dict) or not limits:
-		return False, {"error": "limits must be an object {master | agent | research: tokens | \"recommended\" | \"max\" | null}"}
+		return False, {"error": "limits must be an object {master | agent | research | review: tokens | \"recommended\" | \"max\" | null}"}
 	entry = (shared.CT.load_tuned(shared.M.STATE).get("providers") or {}).get(provider) or {}
 	plan = {}
 	ttl = {k[:-len("_cache")]: v for k, v in limits.items() if k.endswith("_cache")}
@@ -184,7 +191,7 @@ def _save_role_limits(provider, limits):
 				return False, {"error": f"{shared.CT.ROLE_LABELS.get(role, role)}: no recommendation ({(own or {}).get('skipped') or 'no statistics yet'})"}
 		plan[role] = value
 	try:
-		shared.CT.cache_ttl.check(shared.P, shared.M.CONFIG, shared.M.PROJECT, provider, ttl, shared.CT.compact_config)	# before anything is written
+		shared.CT.cache_ttl.check(shared.P, shared.M.STATE, shared.M.CONFIG, shared.M.PROJECT, provider, ttl, shared.CT.compact_config)	# before anything is written
 		window = shared.CT.apply_role_limits(shared.M.STATE, shared.M.PROJECT, shared.M.CONFIG, provider, plan, shared.P)
 		if ttl:
 			shared.CT.cache_ttl.apply(shared.P, shared.M.STATE, shared.M.CONFIG, shared.M.PROJECT, provider, ttl, shared.CT.compact_config)

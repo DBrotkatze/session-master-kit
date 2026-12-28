@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Session-master kit 10.2.0 tests, any OS (Python 3.8+, stdlib only): ledger fields and the report.
+"""Session-master kit 10.2.0 tests, any OS (Python 3.12+, stdlib only): ledger fields and the report.
 Tasks: tokens/time/model per task (brief/agent-add --task, agent-done events with even split, t-tokens), category, outcome, rework,
 spend, waits (manual and from blocking questions), links, change size, checks. Questions: provenance, asked_at/answered_at, answer
 type, blocks, prep cost, rule doc, re-ask reason. Both: ts with UTC offset, kit version, batch id. Views (`- Tokens:`, `- Ledger:`,

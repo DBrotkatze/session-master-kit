@@ -133,7 +133,7 @@ def _wait_minutes(value):
 
 
 def _review_group(value):
-	"""(VALUE, None) for the number of changes one review covers, else (None, problem)."""
+	"""(VALUE, None) for a limit of one review (changes, KB, files), else (None, problem)."""
 	if type(value) is int and value > 0:
 		return value, None
 	return None, "expected a whole number above 0; the default applies"
@@ -163,12 +163,16 @@ SETTINGS = {
 	"copies.test": (None, _command),
 	"copies.ignore": (None, _names),
 	"copies.keep_both": (None, _names),
+	"copies.next": (True, _switch),
+	"copies.merge_export": (False, _switch),
 	"copies.hardlink_readonly": (None, _names),
 	"batch.quiet_minutes": (10, _wait_minutes),
 	"batch.max_minutes": (60, _wait_minutes),
 	"batch.max_lines": (2000, _wait_minutes),
 	"batch.review": (False, _switch),
-	"batch.review_group": (4, _review_group),
+	"batch.review_group": (8, _review_group),
+	"batch.review_max_kb": (300, _review_group),
+	"batch.review_max_files": (100, _review_group),
 	"batch.auto_check": (True, _switch),
 	"batch.check_test": (None, _command),
 	"batch.check_minutes": (10, _wait_minutes),
@@ -188,7 +192,7 @@ HOME_ONLY = (
 	"context_tuning", "end_by_name_check", "large_output_guard", "precompact_guard", "index_hints", "docs_first", "auto_reindex", "antigravity_shell_default", "feedback_ledger",
 	"ollama_host", "backends", "helper_llm", "plugins", "plugin_command_log", "task_categories", "question_categories", "kind_aliases",
 	"kind_categories", "questions_head", "tasks_head", "pricing", "report_dir", "report", "model_quality", "provider_quotas", "dashboard", "work_sweep",
-	"system_optimisations", "doc_keywords", "takeover_skills", "machine", "services", "task_loop", "recurring", "maintenance", "projects",
+	"system_optimisations", "doc_keywords", "takeover_skills", "machine", "services", "task_loop", "recurring", "maintenance", "daily_check", "projects", "reviews",
 	# fields of the group "tooling", written beside it
 	"max_load", "max_heavy_agents", "agent_cache_dir", "keep_days", "watchdog_minutes", "status_dir", "briefs_dir")
 _WARNED = set()

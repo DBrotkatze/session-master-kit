@@ -19,6 +19,9 @@ PROJ = os.path.join(T, "proj")
 STATE = os.path.join(T, "state")
 os.makedirs(os.path.join(PROJ, ".claude"))
 tkit.copy_kit(os.path.join(PROJ, "session-master-kit"), tkit.kit_dir(root=ROOT), skip=("__pycache__", ".DS_Store", ))
+os.makedirs(os.path.join(PROJ, "session-master-kit"), exist_ok=True)
+with open(os.path.join(PROJ, "session-master-kit", "session-master-config.json"), "w", encoding="utf-8") as _f:	# copies in the state folder
+	_f.write('{"copies": {"dir": "%s"}}' % os.path.join(STATE, "copies", "{job}", "repo").replace("\\", "/"))
 ENV = dict(os.environ, CLAUDE_PROJECT_DIR=PROJ, CLAUDE_MASTER_DIR=STATE, SESSION_MASTER_DIR=STATE, CLAUDE_SESSION_PID=str(os.getpid()),
            MASTER_NO_CAFFEINE="1", MASTER_NO_STATS="1", MASTER_NO_PLUGINS="1", PYTHONIOENCODING="utf-8")
 LINES = "".join("line %d\n" % i for i in range(1, 21))

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Dashboard audit fixes D4, D5, D7 and D8 in an isolated fixture project (any OS, Python 3.8+, stdlib only).
+"""Dashboard audit fixes D4, D5, D7 and D8 in an isolated fixture project (any OS, Python 3.12+, stdlib only).
 
 Run concurrent progress writers, legacy ledger upgrades and settings saves.
 Run via integration/run.py --only live-dashboard-concurrent-settings-and-progress."""

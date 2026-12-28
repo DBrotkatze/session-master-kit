@@ -14,7 +14,8 @@ sys.path.pop(0)
 KIT = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 and os.path.isdir(sys.argv[1]) else os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 if len(sys.argv) > 1 and os.path.isdir(sys.argv[1]):
 	del sys.argv[1]
-MASTER = tkit.kit_path("master", root=KIT)
+# a copy in a temporary folder: the checks of the work places are off only for a kit that lies there
+MASTER = os.path.join(tkit.copy_kit(os.path.join(tkit.temp_dir(), "session-master-kit"), os.path.dirname(tkit.kit_path("master", root=KIT))), "master.py")
 
 
 class Iso(unittest.TestCase):

@@ -125,6 +125,9 @@ def session_hook():
 	loader.plugin_hook_event("session_start", data)
 	if not sub and not master_lock.master_blocks(processes.session_pid()):
 		extra.append(listener.state_line())
+	if source == "compact" and os.environ.get("SMK_REVIEW_FAULTS"):
+		from smk.agents import review_run
+		extra.append(review_run.compaction_text())
 	if source == "compact" and not sub:
 		try:
 			extra.append(common.compaction_reinject_text(data))

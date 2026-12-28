@@ -744,6 +744,7 @@ def collect_status(job, root, status, *, key="home", force=False, dry=False):
 	dst = PC.checked_write_path(dst)
 	with open(src, "rb") as report:
 		data = report.read()
+	old = None
 	if os.path.exists(dst):
 		with open(dst, "rb") as existing:
 			old = existing.read()
@@ -764,8 +765,15 @@ def collect_status(job, root, status, *, key="home", force=False, dry=False):
 		if not PC.move_exclusive(tmp, path, atomic=True):
 			raise FileExistsError(path)
 
+	def unchanged(tmp, path):
+		"""The report that was saved aside is still the one replaced."""
+		with open(path, "rb") as existing:
+			if existing.read() != old:
+				raise FileExistsError(f"{path} changed while it was collected: not replaced, run the command again")
+		PC.replace_atomic(tmp, path)
+
 	if not dry:
-		PC.state_files().write_file(dst, data, replace=None if force else exclusive)
+		PC.state_files().write_file(dst, data, replace=unchanged if old is not None else None if force else exclusive)
 		once.forget_files()	# a status file is new in its folder
 	return True
 

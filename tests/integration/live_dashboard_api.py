@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Dashboard write API (`/api/v2`) over a real server in an isolated project copy (any OS, Python 3.8+, stdlib only).
+"""Dashboard write API (`/api/v2`) over a real server in an isolated project copy (any OS, Python 3.12+, stdlib only).
 
 Starts dashboard.py on a free port (never 8765) inside a temporary copy of the kit with its own state folder, then drives the
 write routes (question answer/close, task add/edit/pause/resume/prioritize/close, settings, note comments, kit-upgrade guards,

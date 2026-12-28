@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Task buttons of the dashboard (any OS, Python 3.8+, stdlib only): every action (start, pause, resume, prioritize, approve-close) in every task state
+"""Task buttons of the dashboard (any OS, Python 3.12+, stdlib only): every action (start, pause, resume, prioritize, approve-close) in every task state
 over API v2 = allowed as listed in `actions` or refused with 409 and nothing changed; provider-blocked tasks have no start; the page takes
 its buttons from `actions`; pause and resume reach the inbox; a pause stops the clock; which tasks can be edited.
 Run via integration/run.py --only live-task-actions"""

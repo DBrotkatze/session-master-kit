@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Session-master kit 9.10.1 regression tests, any OS (Python 3.8+, stdlib only):
+"""Session-master kit 9.10.1 regression tests, any OS (Python 3.12+, stdlib only):
 1. ledger-import keeps multi-line entries (extra sub-bullet lines, trailing blank lines) word for word; views after the import and after
    later writes are byte-identical to the source markdown; closed verbatim entries can be reopened.
 2. Imported close events do not count as "closed today" in ledger-stats.

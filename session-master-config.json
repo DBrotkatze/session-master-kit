@@ -56,6 +56,14 @@
 	// Require a nonempty STOP AFTER: line in code, test and full-rules briefs (default: true).
 	brief_hook: { require_stop_after: true },
 
+	// Reviews. A review agent gets the Review limit (context_cap.review, default "max"); another --context-limit wins, a smaller one needs
+	// --context-reason. A joint review that overran (compacted, or ended at its limit) never passes and is queued again in two parts;
+	// repeat_on_overrun: false switches the repeat off.
+	// prefer_codex: true sends a review without --provider to Codex while its allowance lasts (default: false).
+	// Added projects switch joint reviews with projects.KEY.batch.review; batch.review_group (8), batch.review_max_kb (300) and
+	// batch.review_max_files (100) bound one joint review.
+	reviews: { prefer_codex: false, repeat_on_overrun: true },
+
 	// Model names per provider and tier: top (master, complex coding), mid (default coding), light (scans, mechanical work), deep (architecture, design).
 	// Partial overrides are merged tier by tier over the built-in table; models are preferences, not guarantees.
 	// Use "model, effort" to set reasoning effort for a tier, e.g. "opus, high". Omit the effort or use "auto" for the provider default.
@@ -112,6 +120,11 @@
 	// the warning becomes a stop request (default 1.5).
 	context_cap: {
 		tokens: 150000, enabled: true, strong_factor: 1.5,
+		// review: "max" or a token count; by_provider.<id>.review per provider.
+		// Context limit of review agents. A coding agent that overruns its context goes on from its brief and the changed
+		// files; a reviewer loses what it has read, even when the context is compacted, and the review misses faults without showing it.
+		// Keep this at max.
+		review: "max",
 		// by_provider: { gemini: { tokens: 200000 } },
 	},
 

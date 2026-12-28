@@ -45,7 +45,13 @@ def _stored(con=None):
 	if status == "damaged":
 		PC.state_files().backup_damaged(FILE_LOCKS, why)
 	with _refusal():
-		return {**(old or {}), **(database.read_claims(con) if con else _submod("ledger").file_claims())}
+		mine = database.read_claims(con) if con else _submod("ledger").file_claims()
+	old = old or {}
+
+	def dead(claim):
+		"""True when the process of CLAIM has ended."""
+		return bool(claim.get("pid")) and processes.owner_state({"pid": claim["pid"], "lstart": claim.get("lstart")}) == "dead"
+	return {**old, **{p: v for p, v in mine.items() if p not in old or not dead(v) or dead(old[p])}}
 
 
 def _of_home(locks):

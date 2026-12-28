@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Session-master kit 9.2.0 feature tests, any OS (Python 3.8+, stdlib only): VERSION, stats, agent-done tokens from the ledger,
+"""Session-master kit 9.2.0 feature tests, any OS (Python 3.12+, stdlib only): VERSION, stats, agent-done tokens from the ledger,
 doc-search, code-search, context-cap hook (agent vs main transcripts), claude fixtures from transcript_fixture.py.
 Usage: python3 test-kit-session-stats-search-and-context-cap.py KIT_FOLDER_OR_ZIP"""
 import atexit

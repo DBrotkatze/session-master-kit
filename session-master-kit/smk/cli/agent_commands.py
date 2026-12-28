@@ -3,6 +3,7 @@ import os
 import sys
 import time
 
+from smk.upkeep import job_done
 from smk.agents import briefs
 from smk.agents import closing
 from smk.agents import hints
@@ -37,7 +38,7 @@ def cmd_proc_add(name, a):
 
 
 def cmd_agent_add(name, a):
-	"""agent-add --from NAME AGENT "WHAT IT DOES" --status FILE [--task N[,N]] [--device NAME] [--est D] [--work-dir DIR | --no-work-dir] [--context-limit N|research|max]:
+	"""agent-add --from NAME AGENT "WHAT IT DOES" --status FILE [--task N[,N]] [--device NAME] [--est D] [--work-dir DIR | --no-work-dir] [--context-limit N|research|max|max-window]:
 	register a sub-agent. Top and deep models (--model) need --context-limit unless an earlier entry of the agent has one."""
 	a, wd_opts = checks._agent_add_split(a)
 	limit = wd_opts.pop("context_limit", None)
@@ -57,7 +58,7 @@ def cmd_agent_add(name, a):
 	if not status_files.copy_status_path(a[2], root, status, key) and not status_files.registered_copy_status(status):
 		status = registry.job_status(status, a[2], key, prior)
 	overview.load_warnings(skip_agent=a[2])
-	wdir = workdirs.make_work_dir(a[2], wd_opts.pop("work_dir"), wd_opts.pop("no_work_dir"))
+	wdir = workdirs.make_work_dir(a[2], wd_opts.pop("work_dir"), wd_opts.pop("no_work_dir"), key=key)
 	unknown = registry.unknown_tasks(tasks)
 	registry.agent_add(a[1], a[2], a[3], status, tasks=tasks, work_dir=wdir, require_limit=True, **wd_opts)
 	if unknown:
@@ -107,6 +108,7 @@ def cmd_agent_done(name, a):
 		sys.stderr.write("agent-done: unknown or incomplete option %s; nothing was changed\n" % " ".join(rest))
 		sys.exit(2)
 	results.agent_done(a[0], **opts)
+	job_done.finish(a[0])
 
 
 def cmd_models(name, a):
@@ -322,6 +324,7 @@ def cmd_brief(name, args):
 	effort = options._opt(args, "--effort")
 	context_limit = options._opt(args, "--context-limit")
 	length = options._opt(args, "--length")
+	context_reason = options._opt(args, "--context-reason")
 	reason = options._opt(args, "--model-reason") or options._opt(args, "--fable-reason")
 	register_only = "--register-only" in args	# 10.10.0
 	no_wd = "--no-work-dir" in args
@@ -335,6 +338,9 @@ def cmd_brief(name, args):
 			sys.exit("--out requires a file path")
 		args[args.index("--out")] = "--write"
 	write = options._opt(args, "--write")
+	if write:
+		from smk.session import work_zone
+		work_zone.require(os.path.abspath(os.path.expanduser(write)), "brief --write", inside_projects=True)
 	if register_only and write:
 		sys.exit("--register-only and --write exclude each other")
 	if register_only and not reg:
@@ -358,10 +364,10 @@ def cmd_brief(name, args):
 			sys.exit("--continue keeps the job's status file, work folder, copy, length and tasks: only --model, --effort, --model-reason, --provider, --kind, "
 			         "--from, --task, --write, --no-register and --context-limit go with it; nothing registered")
 		briefs.brief_continue(job, model, owner, reg, _submod("ledger").parse_tasks(task) if task else None, provider=provider, reason=reason, write=write, kind=kind,
-		               effort=effort, context_limit=context_limit)
+		               effort=effort, context_limit=context_limit, context_reason=context_reason)
 		return
 	briefs.brief(job, model, board, owner, reg, continues, _submod("ledger").parse_tasks(task) if task else None, provider=provider, reason=reason, repo=repo,
-	      register_only=register_only, write=write, work_dir=wd_opt, no_work_dir=no_wd, kind=kind, effort=effort, context_limit=context_limit,
+	      register_only=register_only, write=write, work_dir=wd_opt, no_work_dir=no_wd, kind=kind, effort=effort, context_limit=context_limit, context_reason=context_reason,
 	      copy=copy, retry=retry, length=length)
 
 

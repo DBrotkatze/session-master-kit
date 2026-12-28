@@ -162,6 +162,13 @@ def test_provider_task_defaults():
 		assert saved["gpt"] == rules["gpt"]
 		for pid in ("claude", "gemini", "ollama"):
 			assert saved[pid] == defaults[pid]
+		with open(D._general_settings_path(), encoding="utf-8") as f:
+			doc = json.load(f)
+		doc["provider_rules"]["gemini"] = {"instructions": "mine"}
+		with open(D._general_settings_path(), "w", encoding="utf-8") as f:
+			json.dump(doc, f)
+		ok, result = D._save_general_settings(apply_default_rules=["gemini"])	# enabling fills what is missing
+		assert ok and result["general_settings"]["provider_rules"]["gemini"] == dict(defaults["gemini"], instructions="mine")
 
 
 def test_task_model_override_requires_installed_local_model():

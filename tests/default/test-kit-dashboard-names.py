@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The dashboard package and its name table (any OS, Python 3.8+, stdlib only): every owner module exists, every name listed for a module is defined
+"""The dashboard package and its name table (any OS, Python 3.12+, stdlib only): every owner module exists, every name listed for a module is defined
 there, no name has two owners per old file, and the old files forward the names. Usage: python3 -I tests/default/test-kit-dashboard-names.py [KIT_ROOT]"""
 import ast
 import os

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Session-master kit 9.6.0 tests, any OS (Python 3.8+, stdlib only): keep-list, close-status + its hints in claim/status-all,
+"""Session-master kit 9.6.0 tests, any OS (Python 3.12+, stdlib only): keep-list, close-status + its hints in claim/status-all,
 q-add --default / q-list "OK = ..." / q-note, code-agents + build-stale "WAIT for agent", build hint after agent-done,
 context-cap: "NOT installed" line in claim and the hook's --check dry run.
 Usage: python3 test-kit-agent-retention-question-defaults-and-context.py KIT_FOLDER

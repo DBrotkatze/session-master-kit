@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tasks bound to ONE provider (any OS, Python 3.8+, stdlib only): t-add / t-set --only-provider (set, clear, validate), the tasks view
+"""Tasks bound to ONE provider (any OS, Python 3.12+, stdlib only): t-add / t-set --only-provider (set, clear, validate), the tasks view
 line and the ledger replay (old ledgers load as before), t-list display and filter, the derived BLOCKED state (unknown, not allowed,
 disabled, not installed, quota used up; usable again = runnable; unknown quota does not block), the override conflict, `brief --task`,
 `t-provider-check` (the agent brief hook), the task loop, `t-progress --next`, the dashboard (task data, start, add, edit) and API v2.

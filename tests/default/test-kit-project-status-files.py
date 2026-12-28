@@ -87,7 +87,8 @@ class Projects(unittest.TestCase):
 		cls.env = {k: v for k, v in os.environ.items() if not any(
 			part in k for part in ("MASTER", "PROJECT_DIR", "RAG_DIR", "CODE_SEARCH", "SESSION_ID", "SMK_", "CLAUDE", "AGENT_ROOT"))}
 		cls.env.update(HOME=str(cls.user), USERPROFILE=str(cls.user), SESSION_MASTER_DIR=str(cls.state), SESSION_MASTER_PID=str(os.getppid()),
-		               SESSION_MASTER_SERVER="off", MASTER_NO_CAFFEINE="1", MASTER_NO_STATS="1", MASTER_NO_PLUGINS="1", MASTER_NO_BUILD_CHECK="1")
+		               SESSION_MASTER_SERVER="off", MASTER_NO_CAFFEINE="1", MASTER_NO_STATS="1", MASTER_NO_PLUGINS="1", MASTER_NO_BUILD_CHECK="1",
+		               SESSION_MASTER_WORK_ZONE="off")	# the fixture writes in the system temp folder; test-kit-work-folders.py tests the checks
 		patch = mock.patch.dict(os.environ, cls.env, clear=True)
 		patch.start()
 		cls.addClassCleanup(patch.stop)
@@ -136,7 +137,8 @@ class Projects(unittest.TestCase):
 
 	def setUp(self):
 		"""Start every test without status files, briefs and agents."""
-		for folder in (*self.places.values(), *self.briefs.values(), self.state / "agents"):
+		for folder in (*self.places.values(), *self.briefs.values(), self.state / "agents",
+		               *(top / ".smk" / "agents" for top in (self.home, self.alpha, self.beta))):
 			shutil.rmtree(folder, ignore_errors=True)
 		self.procs()
 		self.sf._OWNERS = None
@@ -1688,7 +1690,7 @@ class Projects(unittest.TestCase):
 
 	def test_working_copy(self):
 		"""A job of an added project may work in a copy inside its own work folder; no other folder outside the project is accepted."""
-		agents = self.state / "agents"
+		agents = self.home / ".smk" / "agents"
 		root = agents / "t3-copy" / "copy"
 		write(root / "handbook" / "x.md", "x\n")
 		inside = root / "handbook" / "agent-status" / "t3-copy.md"
@@ -1704,7 +1706,7 @@ class Projects(unittest.TestCase):
 		self.launch("t3-copy", "Go on.\n", "--root", root, status=inside)	# a second start in the same place
 		self.run_kit("copy", "t3-repo", "--source", self.beta)
 		self.addCleanup((self.state / "copies.json").unlink)
-		self.launch("t3-repo", "Do the job.\n", "--root", self.state / "copies" / "t3-repo" / "repo")
+		self.launch("t3-repo", "Do the job.\n", "--root", agents / "t3-repo" / "copy")
 		# refused: every other place, and a text that leads back into the project
 		link = agents / "t3-link"
 		link.symlink_to(self.root / "copy-out", target_is_directory=True)
@@ -1728,11 +1730,12 @@ class Projects(unittest.TestCase):
 		self.addCleanup((self.state / "copies.json").unlink)
 		text, entry = (self.briefs["beta"] / "t3-full.md").read_text(encoding="utf-8"), self.registered("t3-full")
 		self.assertIn("t3-full-20260101.md", text)
-		copy = self.state / "agents" / "t3-full" / "copy"
+		work = self.beta / ".smk" / "agents" / "t3-full"
+		copy = work / "copy"
 		self.assertTrue((copy / "handbook" / "x.md").is_file())
 		args, _ = self.launch("t3-full", text, "--root", copy, status=entry["status"])
 		self.assertIn("The job status file is %s." % entry["status"], " ".join(args))
-		prompt = (self.state / "agents" / "t3-full" / "prompt.md").read_text(encoding="utf-8")
+		prompt = (work / "prompt.md").read_text(encoding="utf-8")
 		self.assertIn("Project beta. Work in %s." % copy, prompt)
 		self.assertNotIn("Work in %s." % self.beta, prompt)
 		self.assertEqual(self.registered("t3-full")["outcome"], "DONE")

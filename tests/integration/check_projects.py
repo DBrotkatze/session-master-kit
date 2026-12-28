@@ -51,7 +51,7 @@ def check_projects():
 			out = run(tool, op, query, "--project", "all")
 			assert "[home]" in out and "[extra]" in out, out
 		assert "*" in (code / ".smk" / ".gitignore").read_text(encoding="utf-8").split(), ".smk is not hidden from git"
-		assert sorted(n for n in (p.relative_to(code).as_posix() for p in code.rglob("*")) if not n.startswith("docs/agent-status") and not (n in (".smk", ".smk/.gitignore", ".smk/db", ".smk/tmp") or n.startswith((".smk/db/", ".smk/tmp/")))) == ["docs", "docs/guide.md", "src", "src/sample.py"]
+		assert sorted(n for n in (p.relative_to(code).as_posix() for p in code.rglob("*")) if not n.startswith("docs/agent-status") and not (n in (".smk", ".smk/.gitignore", ".smk/db", ".smk/tmp", ".smk/agents", ".smk/agents/t1-work") or n.startswith((".smk/db/", ".smk/tmp/")))) == ["docs", "docs/guide.md", "src", "src/sample.py"]
 		run("master", "t-add", "--title", "Home task", "details")
 		run("master", "q-add", "--title", "Home question", "details")
 		run("master", "t-add", "--title", "Script task", "details")

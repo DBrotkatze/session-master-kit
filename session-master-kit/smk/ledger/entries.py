@@ -136,6 +136,14 @@ def _raw_with_edits(kind, fact):
 	if text is not None and text != (q_field(raw, "Task") if task else _question_text(raw)):
 		line = "- Task: " + _task_text(text) if task else "- Question: " + _message_lines(text)
 		raw = re.sub(r"(?m)^- %s:.*(?:\n[ \t].*)*" % ("Task" if task else "Question"), lambda m: line, raw, count=1)
+	default = None if task else fact.get("default")
+	old = re.search(r"(?m)^- Default \(OK =\): (.*)$", raw)
+	if default is not None and default != (old[1].strip() if old else ""):
+		line = "- Default (OK =): %s\n" % default.splitlines()[0] if default else ""
+		if old:
+			raw = re.sub(r"(?m)^- Default \(OK =\):.*\n?", lambda m: line, raw, count=1)
+		elif line:
+			raw = raw.replace("\n- Status:", "\n" + line + "- Status:", 1)
 	return raw
 
 
@@ -243,3 +251,21 @@ def q_title(e):
 def t_num(e):
 	"""Return the task number of the markdown entry E."""
 	return int(re.match(r"### T(\d+) ", e).group(1))
+
+
+def entry_project(e):
+	"""Project label of a question/task entry (10.9.0); entries without a `- Project:` line belong to the default project."""
+	if host.up("PROJECTS"):
+		return q_field(e, "Project ID") or "home"
+	return q_field(e, "Project") or task_project(None)
+
+
+def entry_label(e):
+	"""What `--project` is compared with: the listed name with a list of project names, else entry_project."""
+	lst = project_names()
+	return lst.read(q_field(e, "Project"), q_field(e, "Project ID")) if lst else entry_project(e)
+
+
+def scope_label(e):
+	"""Like entry_label; without a list and a registry the stored label, "" for an entry without one."""
+	return entry_label(e) if project_names() or host.up("PROJECTS") else q_field(e, "Project")

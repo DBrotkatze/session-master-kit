@@ -347,6 +347,14 @@ def agent_add(owner, name, what, status, agent_id=None, me=None, by=None, quiet=
 	return entry
 
 
+def unstarted_run(entry):
+	"""The run ID of a registration under which nothing was started yet, else None: the start that follows takes it over,
+	so that one start has one run record."""
+	if entry and not any(entry.get(k) for k in ("agent_run", "external", "done", "worker_pid")) and entry.get("by") != "agent-hook":
+		return entry.get("run_id")
+	return None
+
+
 def agent_device(job, name):
 	"""Append one manual device to the current run, or clear its manual tags with None."""
 	with open(master_lock.GUARD, "a+") as g:

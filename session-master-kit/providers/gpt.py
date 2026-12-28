@@ -133,6 +133,7 @@ class _AppServer:
 class GptProvider(Provider):
 	"""The OpenAI Codex / GPT provider."""
 
+	CONTEXT_END_MARKS = ("context_length_exceeded", "ran out of room", "exceeds the context window")
 	NAME = "gpt"
 	LABEL = "OpenAI / Codex (GPT)"
 	HOOKS_FILE = ".codex/hooks.json"
@@ -190,6 +191,8 @@ class GptProvider(Provider):
 	AGENT_COMPACT_FLAG = ("-c", "model_auto_compact_token_limit={window}")
 	MODEL_WINDOWS = {"gpt-6": 272000, "gpt-6.2-sol": 500000, "gpt-6.1-sol": 500000, "gpt-6.1-terra": 500000,
 	                 "gpt-5": 400000, "codex": 400000, "o3": 200000}
+	MODEL_MAX_WINDOWS = {"gpt-6": 872000, "gpt-5.6": 872000}	# reserve for the possible windows of the models file
+	LONG_CONTEXT = ("gpt-6", 272000)	# above this many input tokens the whole request of these models costs long-context rates
 	HELPER_CLI = {"bins": ("codex", "codex-cli"), "model": "", "model_flag": ["-m"],
 	              "argv": ["exec", "--sandbox", "read-only", "--skip-git-repo-check", "--ephemeral", "-"], "sub": 1}
 	ALIASES = ("codex", "codex-cli", "openai")
@@ -219,12 +222,57 @@ class GptProvider(Provider):
 		"shell": "Bash",
 		"local_shell": "Bash",
 		"exec_command": "Bash",
+		"shell_command": "Bash",
 		"apply_patch": "Edit",
 		"spawn_agent": "Agent",
 		"collaborationspawn_agent": "Agent",	# the name hooks get from Codex 0.177
 	}
-	COMMAND_TOOLS = ("shell", "local_shell", "exec_command")	# tool names whose arguments hold the shell command
+	COMMAND_TOOLS = ("shell", "local_shell", "exec_command", "shell_command")	# tool names whose arguments hold the shell command
 	FILE_TOOLS = ("apply_patch",)	# tool names whose arguments hold a file path
+
+	_listed = (None, ())	# (path, time, size) of the models file read last, and its rows
+
+	def _listed_windows(self, model):
+		"""Return (context_window, max_context_window) of MODEL in the Codex models file, None for each value it does not give."""
+		home = os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex")
+		path = os.path.join(home, "models_cache.json")
+		try:
+			stat = os.stat(path)
+			version = (path, stat.st_mtime_ns, stat.st_size)
+			if self._listed[0] != version:	# one parse serves every agent of a refresh
+				with open(path, encoding="utf-8") as f:
+					self._listed = (version, json.load(f)["models"])
+			rows = self._listed[1]
+			row = next(r for r in rows if isinstance(r, dict) and r.get("slug") == model)
+		except (OSError, ValueError, LookupError, TypeError, StopIteration):
+			return None, None
+		return tuple(row.get(key) if type(row.get(key)) is int and row[key] > 0 else None
+		             for key in ("context_window", "max_context_window"))
+
+	def model_window_limits(self, model):
+		"""The models file of Codex gives both windows of MODEL; the kit's tables are the reserve."""
+		name = str(model or "").lower()
+		return tuple(listed or next((table[key] for key in sorted(table, key=len, reverse=True) if key in name), None)
+		             for listed, table in zip(self._listed_windows(model), (self.MODEL_WINDOWS, self.MODEL_MAX_WINDOWS)))
+
+	def compaction_ceiling(self, window):
+		"""Codex compacts at 90 % of the window at the latest."""
+		return window * 9 // 10
+
+	def agent_compact_args(self, limit, model=None):
+		"""Above the default window of MODEL, pass the possible window for this run with the compaction point; else as ever."""
+		default, possible = self.model_window_limits(model)
+		if not default or not possible or possible <= default or limit <= default:
+			return super().agent_compact_args(limit, model)
+		at = min(limit + self.P.HOST_MARGIN, self.compaction_ceiling(possible))
+		return ["-c", "model_context_window=%d" % possible, self.AGENT_COMPACT_FLAG[0], self.AGENT_COMPACT_FLAG[1].format(window=at)]
+
+	def _long_context_extra(self, model, fresh, cached, cwrite, output):
+		"""Return the price extra of one request of MODEL: 2x input and cache, 1.5x output above the long-context threshold."""
+		family, threshold = self.LONG_CONTEXT
+		if family not in str(model).lower() or fresh + cached <= threshold:
+			return {}
+		return {"price_extra": [fresh - cwrite, cached, cwrite, output / 2, 0]}
 
 	def agent_message_target(self, entry):
 		"""Only an explicit native agent path identifies a child addressable by the parent."""
@@ -1327,6 +1375,8 @@ class GptProvider(Provider):
 							"cache_read": cached,
 							"cache_creation": cwrite,
 							"output": int(u.get("output_tokens") or 0),
+							**self._long_context_extra(model or payload.get("model") or _model or "gpt", fresh, cached, cwrite,
+							                           int(u.get("output_tokens") or 0)),
 							"tool_uses": [],
 						})
 				elif rtype == "response_item":

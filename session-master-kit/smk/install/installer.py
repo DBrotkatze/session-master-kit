@@ -1408,6 +1408,7 @@ def install_kit(target, dry=False, prune=False, self_test=True, *, report_hooks=
 	if not report_hooks:
 		return 0
 	_sync_gemini_compaction_hooks(target, dry)
+	_default_cache_lifetime(upgrade, dry)
 	complete = missing_hooks(target)
 	if complete is not None:
 		if complete:
@@ -1797,6 +1798,18 @@ def _hook_change(path, definitions):
 	if original is not None and merged == json.loads(original):
 		return original, None
 	return original, (json.dumps(merged, indent=2, ensure_ascii=False, allow_nan=False) + "\n").encode()
+
+
+def _default_cache_lifetime(project, dry=False):
+	"""Write the longest prompt cache lifetime where the hosts set up in PROJECT hold none; a value found in their settings stays."""
+	from smk.usage import cache_ttl, context_tuning
+	try:
+		changes = cache_ttl.apply_default(M.P, str(project.state), project.config, str(project.root), context_tuning.compact_config, dry_run=dry)
+	except (OSError, ValueError) as ex:
+		print("cache lifetime: not set: %s" % ex, file=sys.stderr)
+		return
+	for key, _old, new in changes:
+		print("cache lifetime: %s %s = %s (dashboard, Providers -> Limits, changes it)" % ("would set" if dry else "set", key, new))
 
 
 def _sync_gemini_compaction_hooks(target, dry=False):

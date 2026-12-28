@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Parallel working copies tests (any OS, Python 3.8+, stdlib only, no git): `copy` (registry, manifest, idempotent, config folder,
+"""Parallel working copies tests (any OS, Python 3.12+, stdlib only, no git): `copy` (registry, manifest, idempotent, config folder,
 ignore list, refused destinations, too little disk space), `copies`, `merge-copies` (new/changed/deleted/binary files, 3-way merge of both-changed files
 without a commit, overlapping conflicts with resume after the resolution, skip when already applied, files new on both sides, files
 deleted in the target or in the copy, binary files changed on both sides, failing tests, --force, --dry-run, --test-end, config
@@ -105,7 +105,7 @@ caches = ("session-master-kit/.state/session-project-cache.json", ".state/pycach
 for cache in caches:
 	write(os.path.join(R, cache), "target\n")
 cfg = os.path.join(P, "session-master-kit", "session-master-config.json")
-write(cfg, json.dumps({"copies": {"ignore": ["*.log"]}}))
+write(cfg, json.dumps({"copies": {"dir": os.path.join(STATE, "copies", "{job}", "repo"), "ignore": ["*.log"]}}))
 
 # ---- copy / copies ----
 rc, out = run("copy", "job1", "--source", R)

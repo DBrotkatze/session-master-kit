@@ -1,4 +1,5 @@
 """Sources for optional background embedding in the dashboard."""
+import math
 import re
 import time
 from pathlib import Path
@@ -27,6 +28,30 @@ def question_texts(ids=None, progress=None):
 			yield text
 		if progress:
 			progress(count, len(blocks))
+
+
+def similar_questions(key, ids):
+	"""Add the local embeddings to the lists of similar questions of the changed questions IDS."""
+	ledger = shared.ledger
+	threads = ledger.question_snapshot()[3]
+	passages = {}
+	for n, thread in threads.items():
+		if "merged_into" in thread:
+			continue
+		messages = [m["text"] for m in thread["messages"] if not m.get("notice")] or [""]
+		passages[n] = [text for text, _ in question_search.passages(thread.get("title", ""), thread.get("topic", ""), [messages[0], messages[-1]])]
+	ids = set(ids) & passages.keys()
+	if not ids:
+		return
+	texts = list(dict.fromkeys(text for rows in passages.values() for text in rows))
+	data = question_search.local_vectors(key, texts, time.monotonic() + _BATCH_BUDGET)
+	if data is None:
+		return
+	vectors = dict(zip(texts, data[1]))
+
+	def meaning(a, b):
+		return max(math.sumprod(vectors[x], vectors[y]) for x in passages[a] for y in passages[b])
+	ledger.refresh_similar(ids, meaning=meaning)
 
 
 def doc_texts(progress=None):

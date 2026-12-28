@@ -1,6 +1,7 @@
 """The guard lets harmless text and plain reads of a sub-agent pass: a here-document that is only stored, reads that are chained with other
 statements, operators of Python code, and the command behind `queue add --` is checked like any other. Next to every case the forms that
 stay refused. Nothing is run."""
+import importlib
 import io
 import json
 import os
@@ -113,6 +114,59 @@ class Harmless(unittest.TestCase):
 		for code in ("import glob\nfor f in glob.glob('*'): open(f, 'w')", "import os\nos.system('rm *')", "f = '*'",
 		             "import os\nos.system('sed -i s/a/b/ *')", "print(2 *"):
 			self.refused(cd + "python3 -I - <<'E'\n%s\nE" % code)
+
+	def test_a_name_in_a_text_is_data(self):
+		"""A guarded name in a note, a printed text or a search, beside a command that does something else."""
+		run = "\npython3 -I x.py"
+		note = "%s/notes.md" % self.work
+		for name in ("master.py git-commit", "master.py write-allow x", "import git_commit", "git-setting", "projects_panel", SETTINGS):
+			self.passes(self.document(note, name, after=run), self.document(note, name, after=run).replace("cat >", "cat >>"),
+			            self.document(note, name, "cd session-master-kit && ls\n", run + "; tail -3 " + note),
+			            "echo '%s'; python3 -I x.py" % name, "grep -rn '%s' docs | sort | uniq -c | head -5; python3 -I x.py" % name)
+		self.passes("find session-master-kit -name git_commit.py -not -path '*/old/*' | xargs wc -l",
+		            "find session-master-kit -name git_commit.py | xargs -n 1 grep -n def; python3 -I x.py",
+		            "W=session-master-kit; grep -n x $W/smk/session/git_commit.py | tr a b; python3 -I x.py",
+		            "cat %s | tr , '\\n' | sort; python3 -I x.py" % SETTINGS, "ls %s; python3 -I x.py" % SETTINGS)
+
+	def test_a_name_that_may_run_stays_refused(self):
+		"""The same names where the line writes the file, runs the text, or it cannot be told that it does not."""
+		note, other = "%s/notes.md" % self.work, "\npython3 -I x.py"
+		for name in ("python3 -I session-master-kit/master.py git-commit x", "python3 -I session-master-kit/master.py write-allow x",
+		             "python3 -c 'import git_commit'", "rm " + SETTINGS):
+			self.refused(name, name + other, "echo x; " + name, "true | " + name, "echo \"%s\" | sh" % name, "eval \"%s\"" % name,
+			             "echo \"$(%s)\"; python3 -I x.py" % name, "echo \"%s\" > run.sh; sh run.sh" % name, "xargs -n 1 sh -c \"%s\" < x" % name,
+			             self.document(note, name, after="\nsh " + note), self.document(note, name, after="\nsh notes.md"),
+			             self.document(note, name, after="\nsh *.md"), self.document(note, name, after="\nsh $F"),
+			             self.document(note, name, after="\nsh $_"), self.document(note, name, after="\nls %s/* | xargs -n 1 sh" % self.work),
+			             self.document(note, name, after="\ncat %s | sh" % note), self.document(note, name, after="\nsh < %s" % note),
+			             self.document(note, name, after="\nfind . -name '*.md' -exec sh {} +"),
+			             self.document(note, name).replace("<<'E'", "<<'E' | sh"), self.document(note, "$(%s)" % name, end="E"),
+			             "echo \"; cat > x.md <<'E'\"\n%s\nE" % name, self.document("run.sh", name, after=other),
+			             self.document("x.md", name, "N=x.md; ", "\nsh $N"))
+		for command in ("> %s" % SETTINGS, "echo '{}' > %s" % SETTINGS, "touch %s" % SETTINGS, "ls %s | xargs sed -i s/a/b/" % SETTINGS,
+		                "echo %s | xargs rm" % SETTINGS, "ls %s; rm $_" % SETTINGS, "cat x | tee %s" % SETTINGS, "sort -o %s x" % SETTINGS,
+		                "uniq x %s" % SETTINGS, "S=%s; rm $S" % SETTINGS, "S=%s; S=x; rm $S" % SETTINGS, "S=x; read S < y; ls; rm %s" % SETTINGS,
+		                "G=git_commit; python3 -c \"import $G\"", "find session-master-kit -name git_commit.py | xargs python3",
+		                "find session-master-kit -name git_commit.py | xargs -I{} python3 {}", "cd session-master-kit/smk/session; ls; python3 git_commit.py"):
+			self.refused(command)
+
+	def test_install_gate_judges_destinations(self):
+		"""The install gate refuses what writes a gated folder, and lets a text or a source that names it pass."""
+		gate = importlib.import_module("smk.hooks.write_gate")
+		with mock.patch.multiple(gate, DIRS=["output/", "assets/images/"], INSTALL="tools/install.py"):
+			hits = lambda command: gate.shell_hits(command, str(self.home))
+			for command in ("cp x output/x", "touch output/x", "echo tools/install.py > output/x", "echo x >> output/x", "cd output && cp ../x .",
+			                "cat x | tee output/x", "D=output; touch $D/x", "mv x assets/images", "sh -c 'cp x output/x'", "true; > output/x",
+			                "cp x \"$F\" && ls output/", "python3 -c \"open('output/x', 'w')\"", "python3 -c \"import sys; open(sys.argv[1], 'w')\" output/x",
+			                "for d in output/a; do cp x $d; done", "perl -e 'open(F, \">output/x\")'", "python3 - <<'E'\nfrom pathlib import Path\nPath('output/x').write_text('')\nE",
+			                "cat > output/x <<'E'\ny\nE", "cp x assets\\images\\x", "cp x output\\x", "echo x > output\\x", "python3 tools/install.py --help > output/x", "ls | xargs -I{} cp {} output/"):
+				with self.subTest(command=command):
+					self.assertTrue(hits(command))
+			for command in ("echo output/x > docs/note.md", "cp output/x docs/x", "cat > docs/note.md <<'E'\ncp x output/x\nE", "grep -rn output/ docs > found.txt",
+			                "git diff output/x > a.patch", "python3 tools/install.py art output/x --job j", "python3 tools/check.py output/x > check.log",
+			                "ls output/ 2>/dev/null", "python3 -c \"print(open('output/x').read())\" > a.txt", "echo 'touch output/x'; touch docs/x"):
+				with self.subTest(command=command):
+					self.assertEqual(hits(command), [])
 
 	def test_a_redirect_without_a_program(self):
 		"""`>/dev/null` alone in a list is read like any other statement: what follows stays checked, and nothing raises."""

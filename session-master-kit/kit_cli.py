@@ -3,7 +3,9 @@
 
   python3 -I session-master-kit/kit_cli.py dashboard  [--dir PROJECT] [--port N] [--stop [--all]] [--foreground]
   python3 -I session-master-kit/kit_cli.py update     [--dir PROJECT] [--sha256 HEX] [--no-pull] [--dry-run] [--no-self-test]
+  python3 -I session-master-kit/kit_cli.py exclude-check [--dir PROJECT]
 
+exclude-check: whether the .smk folders are out of the system backup, the file index and the editors (exit 1 when something is open).
 PROJECT is the project the kit is installed in (default: $SESSION_MASTER_PROJECT_DIR, else the current directory). dashboard runs the kit installed in PROJECT/session-master-kit/. update works from the kit checkout that contains this file: it
 downloads the newest kit archive (https://github.com/lsliwko/session-master-kit/archive/refs/heads/main.zip, or the URL in
 $SESSION_MASTER_UPDATE_URL; no git needed), unpacks it into a temporary folder and runs its `master.py install PROJECT`, which keeps
@@ -637,10 +639,20 @@ def _kit_version_text():
 		return "unknown"
 
 
+def cmd_exclude_check(args):
+	"""exclude-check [--dir PROJECT]: run the check of the kit installed in PROJECT and return its exit code."""
+	opts, rest = split_opts(args, ("--dir",))
+	if rest:
+		sys.exit("unknown argument: %s" % rest[0])
+	project = project_dir(opts.get("--dir"))
+	return subprocess.call([sys.executable, "-I", installed_master(project), "exclude-check"], cwd=project)
+
+
 def main(argv=None):
 	"""Dispatch the sub-command named by the first argument and return its exit code."""
 	a = list(sys.argv[1:] if argv is None else argv)
-	cmds = {"dashboard": cmd_dashboard, "server": cmd_server, "server-guard": cmd_server_guard, "update": cmd_update}
+	cmds = {"dashboard": cmd_dashboard, "server": cmd_server, "server-guard": cmd_server_guard, "update": cmd_update,
+	        "exclude-check": cmd_exclude_check}
 	if not a or a[0] in ("-h", "--help") or a[0] not in cmds:
 		print("Session Master Kit " + _kit_version_text())
 		print(__doc__)

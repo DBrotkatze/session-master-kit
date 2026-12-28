@@ -1,5 +1,7 @@
 {
   "statusLine": { "type": "command", "command": "sh \"$CLAUDE_PROJECT_DIR/session-master-kit/hook.sh\" statusline" },
+  "promptCacheTtl": "1h",
+  "subagentPromptCacheTtl": "1h",
   "hooks": {
     "PreToolUse": [
       { "matcher": "Edit|Write|MultiEdit|Bash",

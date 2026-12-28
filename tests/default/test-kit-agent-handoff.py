@@ -236,7 +236,7 @@ class Registry(Fx):
 		self.assertTrue(self.task_open())
 		self.m("brief", JOB, "--continue")
 		self.assertTrue(os.path.isfile(os.path.join(work, "keep.txt")))
-		self.end("STATUS: DONE")
+		self.end("STATUS: DONE", "Hard rules read: docs/hard-rules.md\n")
 		self.m("agent-done", JOB, "--tokens", "90000")
 		rows = lf.facts(os.path.join(self.P, "docs", "ledger.jsonl"))
 		self.assertEqual(sum(r.get("tokens") or 0 for r in rows if isinstance(r.get("tokens"), int)), 300000, rows)

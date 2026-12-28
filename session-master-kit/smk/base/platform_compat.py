@@ -1696,6 +1696,31 @@ def clone_or_raise(src, dst):
 		raise OSError(e, os.strerror(e), src)
 
 
+_PRIVATE_SIZE = []	# the C library of macOS, loaded once
+
+
+def private_bytes(path, st):
+	"""The bytes that only the file PATH (lstat result ST) holds: on macOS its APFS private size, else its allocated blocks, on Windows its
+	length. A file system without the number gives the allocated blocks."""
+	blocks = getattr(st, "st_blocks", None)
+	allocated = st.st_size if blocks is None else blocks * 512
+	if sys.platform != "darwin" or not stat.S_ISREG(st.st_mode):
+		return allocated
+	import ctypes
+	import struct
+	try:
+		if not _PRIVATE_SIZE:
+			_PRIVATE_SIZE.append(ctypes.CDLL(None, use_errno=True))
+		# attrlist: 5 groups, only forkattr ATTR_CMNEXT_PRIVATESIZE; options FSOPT_NOFOLLOW | FSOPT_ATTR_CMN_EXTENDED
+		wanted = ctypes.create_string_buffer(struct.pack("<HH5I", 5, 0, 0, 0, 0, 0, 0x8))
+		got = ctypes.create_string_buffer(32)
+		if _PRIVATE_SIZE[0].getattrlist(os.fsencode(path), wanted, got, len(got), 0x21):
+			return allocated
+		return struct.unpack_from("<IQ", got.raw)[1]
+	except (OSError, AttributeError, ValueError, struct.error):
+		return allocated
+
+
 def clone_file(src, dst):
 	"""Clone a regular file into a new DST. Return False on failure and remove any output created by this call."""
 	created = False
@@ -1718,8 +1743,10 @@ def clone_file(src, dst):
 				with open(dst, "xb") as out:
 					created = True
 					fcntl.ioctl(out.fileno(), 0x40049409, fd)  # FICLONE
+					os.fchmod(out.fileno(), stat.S_IMODE(os.fstat(fd).st_mode))	# the clone takes the content only
 			finally:
 				os.close(fd)
+			shutil.copystat(src, dst)	# as copy2 keeps it
 		else:
 			return False
 		return True
@@ -1893,6 +1920,27 @@ def move_exclusive(src, dst, *, atomic=False):
 		except OSError as failed:	# nothing is removed: the name can hold another writer's file by now
 			raise OSError(failed.errno, "%s; the source stays, an incomplete copy can be left at this name" % failed.strerror, dst) from failed
 	os.remove(src)
+	return True
+
+
+def place_new(src, dst):
+	"""Move the file SRC to DST, which the caller saw free: False when another writer's file is there now (SRC stays). Without hard
+	links it is one rename, which cannot tell that. A second name of SRC that cannot be removed is left to the caller's folder."""
+	if is_windows():
+		return move_exclusive(src, dst, atomic=True)
+	try:
+		os.link(src, dst)
+	except FileExistsError:
+		return False
+	except (OSError, AttributeError, NotImplementedError):
+		if os.path.lexists(dst):
+			return False
+		replace_atomic(src, dst)
+		return True
+	try:
+		os.remove(src)
+	except OSError:
+		pass
 	return True
 
 

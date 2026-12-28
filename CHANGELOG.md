@@ -8,6 +8,76 @@ All notable changes to Session Master Kit. The format follows [Keep a Changelog]
 
 Versions 1.0.0 to 9.0.0 are the numbers given retroactively to the releases before the `VERSION` file existed (9.1.0); they have no date.
 
+## 15.10.0 - 2026-12-28
+
+Upgrade: let the queue run empty, install, restart the services and run `master.py next reset` once; records of 15.9.1 are read, no state format changes. New jobs get `.smk/agents/JOB`: to use it, remove `tooling.agent_cache_dir` and name that folder in `tooling.old_agent_dirs`. The write check is on for agents started by `agent-run` and for the claimed master: name places the master needs in `work_zone.master_write`. Files in `.smk/tmp` are no longer deleted by age. A `queue add` of kind `test` needs `--background` or `--why-main TEXT`; a script which needs a machine alone uses `--alone`. The Review context limit is `max` by default, and a role without a chosen prompt cache lifetime gets 1 hour. `agent-done` refuses a finished job without what its brief asks for, and `batch passed` needs planted faults in every change. Up to three suggestion questions a day can appear; `"daily_check": {"enabled": false}` switches them off.
+
+### Security
+
+- A project whose kit settings let the master commit through `master.py git-commit` no longer takes a one-use Git permit: `git-gate open` refuses, and a permit that is still there does not count.
+- Elsewhere a permit covers only a plain save or upload (`-m`, `-F`, `-a`, `-q`, paths; `-q`, `-u`, a remote's name, one branch or tag). Forced, deleting, mirroring, amending, hook-skipping forms and an address as the remote stay refused.
+- Every host's tool call is read into the same form before a check sees it: shell calls as `Bash` with `command` (also a word list and `sh -c TEXT`), new files as `Write`, changes as `Edit`. Plugins get a patch as one call per file.
+
+### Added
+
+- Work folders of agent jobs in `.smk/agents/JOB` of their project, temporary files in `JOB/tmp` for the agent and all it starts.
+- Write check for agents and the master; shared copies (`cp -c`, reflink) only into `.smk`. `copy`, `brief --write`, `merge-patches`, `merge-copies --target`, `state-rebuild --to` and `--work-dir` refuse targets outside the allowed places.
+- Check that `.smk` is out of the system backup, the file index and the editors: warning with an Apply button in the Context window panel, `master.py exclude-check` and `kit_cli.py exclude-check` (exit 1 when open), one inbox item per project about its editor settings.
+- `master.py disk-use` and `outside`; disk use of work files in the dashboard.
+- Questions: merge questions of one project ("Similar questions" and "Merge with..." in the question dialog, `q-merge` for the master). The merged question is closed and read as a tab of the open one; waiting tasks follow. There is no undo.
+- Questions: "Split" beside "Send", `q-split` for the master; `q-similar` lists or names similar questions.
+- Queue: `queue add --alone` gives a job a machine for itself, the same as `--cpus all`; together with `--cpus N` only a machine with N processors or more. Not with `--background`.
+- Queue: `queue add --why-main TEXT` says why a job cannot run in the background; `queue show`, `queue status` and the Queue panel name it. Setting `queue.require_why_main` (default: kind `test`): a main job of these kinds without a reason of 15 letters or more is refused.
+- Queue: `queue works ID CONTAINER|pgid:N` names what does the work of a held place; the machine metrics then read that container or process group and report a quiet job from its use. A held place without a name is not checked.
+- Queue settings: `drain_when_waiting` (8), `fair_agents` (1), `held_wait_minutes` (10), and `in_order` (off): the first machine of the list with room takes a job, instead of the machine with the earliest end.
+- Queue: a short record of the finished jobs it drops (`ended.jsonl`, 8 days).
+- `--context-limit max-window`, or a number up to the largest window of the model (Codex: from its models file, else the table of the kit), also for `queue agent`.
+- A `review` role with its own context limit (Providers, Limits; `review_context` or `context_cap.review`). A smaller limit of one review needs `--context-reason TEXT`.
+- Settings `reviews.prefer_codex` (off) and `reviews.repeat_on_overrun` (on): a review whose context overran does not pass; a joint one is queued again in two parts.
+- Joint reviews are bounded by `batch.review_max_kb` (300) and `batch.review_max_files` (100): `batch review N` refuses a larger group and names the split, `batch review N --split` writes the orders for it. A single change above the limits gets a warning.
+- Every review agent writes `faults.md` in its work folder; a report with faults beside an empty file is not accepted. `brief --continue` names that file.
+- Daily check of where time and tokens went in the last 7 days (queue waits, idle machines, repeated and slow runs, lost agent runs, handoffs, files with repeated review faults, unused batch review), with at most three suggestions as questions: do it, later, no. An accepted one is measured again a week after its task is done. `master.py daily-check [--all] [--run]`.
+- `merge-patches` merges a patch three-way from its start version (`NAME.start/`, saved by `agent-done`) when its hunks do not fit; a conflict writes nothing, `--into NEWDIR` writes it with markers. Remembered solutions of conflicts (`merge-memory`) are used only for exactly the same conflict.
+- `next`: each finished patch is joined to a next version; running agents whose copy changed one of its code files get a message (`copies.next`). `merge-check` reports added lines which are lost and removed lines which are back.
+- A hint, once per session, at a search through the conversation logs of a provider, in projects which have `tools/search/log-search.py`.
+
+### Changed
+
+- `agent-done` deletes the temporary folder that `agent-run` made for a closed job; its copies, reports, patches and pictures stay.
+- `agent-done` refuses a finished job whose status file lacks the `Hard rules read:` line or whose kept report lacks the report fields of the brief; `--force` or `--result bad|partial` closes it.
+- `batch.review_group` is 8 by default (was 4).
+- `batch passed` needs planted faults above 0 in every reviewed change, each caught or accepted: `batch review N --done JOB=P/C --accept "JOB=missed fault | why"`. Counts recorded by an earlier kit and passed batches stay valid.
+- A task or queue job waiting on a question stays blocked when the question is closed without an answer to the master's request (`q-done`, dashboard, a replacement not yet answered), also for closures made before the upgrade. After a yes given elsewhere: `t-set N --after none`.
+- `docs_first`: a lookup frees only the project it was made for.
+- A `Keywords:` line needs 5 to 10 terms (3 to 15 before).
+- The default prompt cache lifetime of a role without a choice is 1 hour. Cost estimates apply the long-context rates of a model above 272,000 input tokens.
+- Queue: a machine with room starts the next job that fits it. One machine at a time drains, only for a main job which needs all of its processors, while fewer than `drain_when_waiting` jobs wait or after 90 minutes; other jobs pass when they end in time. A job no longer waits for a busy machine while another has room.
+- Queue: among background jobs of the same priority the one whose agent has the fewest jobs running starts first, then the oldest. `fair_agents` 0: the oldest.
+- Queue: a word of a command longer than 3000 bytes is stored once in `blobs/` beside the queue file and named in the job; the file stays small and each change of it is faster.
+- Queue: a job with `--key` stores no run time under its title.
+- Queue: a client that waits (`queue add --wait`, `queue wait ID`) replaces itself by a small process, which reads the log and an end note of the job (`logs/ID.end`) instead of the queue file: about 6 MB instead of 60 to 75 MB for each waiting job with a queue file of 13 MB. Process number, output and exit codes stay. On Windows the client stays and reads the queue only when a note beside it (`queue.json.live`) cannot tell that the job is unfinished.
+- The index watcher reads each folder once for the code and the documentation index of a project and resolves its real path once.
+
+### Fixed
+
+- Queue: a main job which takes all processors of a machine no longer starts beside background jobs, and no background job starts beside it.
+- Queue: a background job which waited past `wait_bound_minutes` is no longer passed by younger ones which take the memory it waits for.
+- Queue: a waiting job records the true reason of its wait; "room kept for another job" is noted only where it would start otherwise.
+- Queue: an agent job which ended with `STATUS: DONE` and posted to the master counts as done once the posts are read, and its followers start. It stayed failed. `queue release ID` accepts such a condition at once.
+- An agent start has one run record: the start takes over the record of a registration under which nothing was started, also from the queue. A start with `--run-id` keeps the ID it was given.
+- Records: an edited default of an imported question shows; the estimated price does not depend on which model wrote last; a command for tasks refuses a question reference and the other way round; a ledger database which cannot be written or is damaged says what happened and what to do; a killed rebuild leaves no file behind; a locked or unreadable earlier database neither blocks without end nor counts as absent; a full disk or damage cuts the started line back.
+- Briefs and rules: a list of kinds gives the tagged rules; more forms of the kinds line are read; a project's instruction file is given without a host file; the text which names the job (mailbox, pitfalls, low-reserve instructions) comes after the fixed text; the job name is found without the date of its status file.
+- Copies and patches: an interrupted installation keeps the originals and names them; a file another writer made meanwhile is not replaced; a stopped rename which changes only letter case is finished; a save during such a rename stays.
+- Sessions and agents: an unreadable server key is not replaced; a work folder stays while the registry cannot be read or a worker is below it; a dead file claim does not hide a live one of an older kit; unknown claims show in every project; a report written during a forced collection stays.
+- A guarded name in a stored note, a printed text or a read-only pipeline is data; the rest of the line is still checked.
+- The install gate judges the files that a shell line writes. New refusals: `touch`, `rm`, `sed -i`, `curl -o` and similar in a gated folder. No longer refused: a gated folder that is only named or read.
+- The Codex patch hook accepts a tool input which is not an object; `agent-done` of an unregistered name works before the state folder exists.
+- Hooks and dashboard: two unrelated commands on one line are judged apart by the install gate; `make` with further targets is not taken for a cleaning run; settings which cannot be read a second time keep the projects; enabling a provider fills its missing default rules; a refreshed row drops an old running time; the quota answer without a forced refresh reuses the last look at the transcripts.
+
+### Removed
+
+- The clean-up of `.smk/tmp` by age.
+
 ## 15.9.1 - 2026-12-28
 
 Upgrade: install and restart the services. No state format changes.

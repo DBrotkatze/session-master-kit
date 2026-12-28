@@ -64,22 +64,6 @@ def config(**block):
 		json.dump({"tooling": {"agent_cache_dir": ROOT}, "maintenance": block}, f)
 
 
-def only(*names):
-	"""Return a `parts` block with just the parts NAMES switched on."""
-	return {p: p in names for p in ("hooks", "archive", "logs", "temp", "stale", "health")}
-
-
-def step(now, before=""):
-	"""One loop step at the time NOW after the snippet BEFORE; return its printed result."""
-	return run(py="%s\nprint(m._submod('maintenance').loop_step(now=%r))" % (before, now))[1]
-
-
-def stand_in(body):
-	"""Write a maintenance_files.py whose three parts run the statements BODY (NAME = part name)."""
-	with open(FILE_PARTS, "w") as f:
-		f.write("".join("def part_%s(conf, dry, now):\n\tNAME = %r\n\t%s\n\n" % (n, n, body) for n in ("logs", "temp", "stale")))
-
-
 def snapshot():
 	"""Return {path: (mtime, sha1)} of every file of the project and the state folder, without the cache of compiled code."""
 	out = {}
@@ -92,17 +76,6 @@ def snapshot():
 				with open(p, "rb") as f:
 					out[p] = (os.stat(p).st_mtime_ns, hashlib.sha1(f.read()).hexdigest())
 	return out
-
-
-def stamp(days):
-	"""Return the local timestamp of DAYS days ago."""
-	return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(NOW - days * DAY))
-
-
-def write_jsonl(path, rows):
-	"""Write ROWS as JSON lines to PATH."""
-	with open(path, "w", encoding="utf-8") as f:
-		f.write("".join(json.dumps(r) + "\n" for r in rows))
 
 
 rc, out = run("claim", "boss")

@@ -124,7 +124,7 @@ ROUTES = (
 	("PATCH", r"/tasks/" + _SEG + r"/bookmark", api_actions.patch_task_bookmark),
 	("PATCH", r"/questions/" + _SEG + r"/read", api_actions.patch_question_read),
 	("PATCH", r"/questions/" + _SEG + r"/title", api_actions.patch_question_title),
-	("POST", r"/questions/" + _SEG + r"/(answer|close|followup|project|topic|review|export)", api_actions.post_question_action),
+	("POST", r"/questions/" + _SEG + r"/(answer|close|followup|project|topic|review|export|merge|split)", api_actions.post_question_action),
 	("PATCH", r"/settings", api_actions.patch_settings),
 	("GET", r"/task-loop/nudges", api_reads.get_nudges),
 	("PATCH", r"/task-loop/nudges", api_actions.patch_nudges),

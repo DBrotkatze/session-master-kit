@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Session-master kit 10.1.0 tests, any OS (Python 3.8+, stdlib only): plugin hooks prompt-hook (UserPromptSubmit, additionalContext),
+"""Session-master kit 10.1.0 tests, any OS (Python 3.12+, stdlib only): plugin hooks prompt-hook (UserPromptSubmit, additionalContext),
 post-hook (PostToolUse), session-hook (SessionStart), event-hook (SubagentStop, PreCompact, Notification, SessionEnd), the stop event
 of stop-hook, kit events master_claim / inbox_post / q_asked / brief_written / after_demo_queued / after_demo_done, *_path + *_size
 payload fields, the 4 KB string cap, api.emit custom events, api.sqlite (WAL, two writer processes, error isolation), the

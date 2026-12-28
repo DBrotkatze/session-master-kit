@@ -91,6 +91,8 @@ class Order(unittest.TestCase):
 				                        capture_output=True, timeout=30)
 				return result.stdout + result.stderr
 			self.assertIn("fixed parts of a prompt first", run("2026-12-27\nRead docs/hard-rules.md first.\nSTOP AFTER: report\n"))
+			dated = run("Work of myjob-7.\nRead docs/hard-rules.md first.\nStatus file: docs/agent-status/myjob-7-20261228.md\nSTOP AFTER: report\n")
+			self.assertIn("fixed parts of a prompt first", dated)	# the job name without the date of its status file
 			good = run("Read docs/hard-rules.md first.\nSTOP AFTER: report\n")
 			self.assertNotIn("fixed parts of a prompt first", good)
 			self.assertNotIn("Traceback", good)

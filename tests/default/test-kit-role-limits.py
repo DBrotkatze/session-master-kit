@@ -44,9 +44,12 @@ class RoleLimits(unittest.TestCase):
 						got = P.role_limit(owner.NAME, role, {}, {}, model=model)
 						self.assertGreater(got["tokens"], 0)
 						window = got["window"]
-						if role == "research":
+						if role in ("research", "review"):
 							self.assertEqual(got["source"], "max" if window else "max (window unknown: sub-agent limit)")
 							expected = window - P.HOST_MARGIN if window else P.ROLE_DEFAULT
+							if role == "review" and window:	# a review may reach above the default window
+								self.assertGreaterEqual(got["tokens"], expected)
+								expected = got["tokens"]
 						else:
 							self.assertEqual(got["source"], "default")
 							expected = min(P.ROLE_DEFAULT, window - P.HOST_MARGIN) if window else P.ROLE_DEFAULT
@@ -188,6 +191,14 @@ class MandatoryCli(unittest.TestCase):
 		self.assertEqual(r.returncode, expected, r.stdout + r.stderr)
 		return r.stdout + r.stderr
 
+	def test_a_code_and_review_job_is_a_review_at_brief(self):
+		"""`--kind code,review` gets the review limit, on a top model without --context-limit too."""
+		(self.root / "rules").mkdir()
+		(self.root / "rules" / "shared.md").write_text("# Rules\n", encoding="utf-8")
+		(self.kit / "session-master.json").write_text(json.dumps({"hard_rules_areas": "rules"}), encoding="utf-8")
+		self.run_kit("brief", "job-r", "--no-register", "--kind", "code,review", "--model", "top", "--model-reason", REASON, "--write", self.root / "r.md")
+		self.assertIn("(largest window [review])", (self.root / "r.md").read_text(encoding="utf-8").replace("(review)", "[review]"))
+
 	def test_brief_refuses_top_without_limit(self):
 		"""One line names the missing option with an example; `research` and a number pass and show the number."""
 		out = self.run_kit("brief", "job-a", "--no-register", "--model", "top", "--model-reason", REASON, "--write", self.root / "a.md", expected=1)
@@ -221,6 +232,133 @@ class MandatoryCli(unittest.TestCase):
 		procs = json.loads((self.state / "procs.json").read_text(encoding="utf-8"))
 		row = next(r for r in procs if r.get("agent") == "job-g")
 		self.assertEqual(row["context_limit"]["tokens"], 966000)
+
+
+class CodexWiderWindow(unittest.TestCase):
+	"""A per-job limit above a Codex model's default window, up to the window its models file allows."""
+
+	def setUp(self):
+		"""A private CODEX_HOME with a models file whose numbers differ from the kit's table."""
+		folder = tempfile.TemporaryDirectory()
+		self.addCleanup(folder.cleanup)
+		self.home = Path(folder.name)
+		patcher = mock.patch.dict(os.environ, {"CODEX_HOME": folder.name})
+		patcher.start()
+		self.addCleanup(patcher.stop)
+		for key in ENV_KEYS:
+			os.environ.pop(key, None)
+
+	def models(self, default, possible, slug="gpt-6.3-astra"):
+		"""Write the models file."""
+		row = {"slug": slug, "context_window": default, "max_context_window": possible}
+		(self.home / "models_cache.json").write_text(json.dumps({"models": [row]}), encoding="utf-8")
+
+	def limit(self, value, model="gpt-6.3-astra"):
+		"""Return the parsed --context-limit VALUE."""
+		return P.parse_context_limit(value, "gpt", model, {}, {})
+
+	def start(self, tokens, model="gpt-6.3-astra"):
+		"""Return the start arguments of a job with the limit TOKENS."""
+		return P.get_provider("gpt").agent_compact_args(tokens, model)
+
+	def test_numbers_and_max_window_come_from_the_models_file(self):
+		"""The models file gives default and possible window; `max` stays the default window."""
+		self.models(300000, 900000)
+		top = 900000 * 9 // 10 - P.HOST_MARGIN
+		self.assertEqual(self.limit("max"), (300000 - P.HOST_MARGIN, "model maximum"))
+		self.assertEqual(self.limit("max-window"), (top, "manual override"))
+		self.assertEqual(self.limit("700000"), (700000, "manual override"))
+		self.assertEqual(self.limit("890000"), (top, "manual override, bounded from 890,000 tokens"))
+		self.assertRaisesRegex(ValueError, "900,000", self.limit, "900001")
+		self.assertEqual(P.role_limit("gpt", "agent", {}, {}, "gpt-6.3-astra", override=700000)["tokens"], 700000)
+
+	def test_saved_settings_stay_inside_the_default_window(self):
+		"""Only a per-job limit widens the window."""
+		self.models(272000, 872000)
+		settings = {"provider_rules": {"gpt": {"agent_context": 500000, "research_context": 800000}}}
+		for role in ("agent", "research"):
+			self.assertEqual(P.role_limit("gpt", role, {}, settings, "gpt-6.3-astra")["tokens"], 238000)
+
+	def test_the_table_is_the_reserve(self):
+		"""Without a readable models file, or without the model in it, the kit's table gives both numbers."""
+		for text in (None, "{broken", "[]", json.dumps({"models": [{"slug": "other"}, 7]})):
+			with self.subTest(text=text):
+				if text is not None:
+					(self.home / "models_cache.json").write_text(text, encoding="utf-8")
+				self.assertEqual(self.limit("max-window")[0], 750800)
+				self.assertRaises(ValueError, self.limit, "872001")
+
+	def test_start_arguments(self):
+		"""Above the default window Codex gets the window with its compact limit; at or below it nothing changes."""
+		self.models(272000, 872000)
+		for tokens in (150000, 238000, 272000):
+			self.assertEqual(self.start(tokens), ["-c", "model_auto_compact_token_limit=%d" % min(tokens + P.HOST_MARGIN, 272000)])
+		self.assertEqual(self.start(750800), ["-c", "model_context_window=872000", "-c", "model_auto_compact_token_limit=784800"])
+
+	def test_other_providers_are_unchanged(self):
+		"""A provider without a wider window refuses a number above its window; `max-window` is its `max`."""
+		model = "claude-sonnet-5-5"
+		self.assertEqual(P.parse_context_limit("max-window", "claude", model, {}, {})[0], P.parse_context_limit("max", "claude", model, {}, {})[0])
+		self.assertRaises(ValueError, P.parse_context_limit, "1000001", "claude", model, {}, {})
+
+	def test_a_derived_limit_of_another_model_does_not_widen(self):
+		"""A research or estimated limit written for a model with a larger window stays inside the new model's default window."""
+		self.models(272000, 872000)
+		for reason, tokens in (("research limit", 238000), ("estimate: 3 past runs", 238000), ("manual override", 466000),
+		                       ("largest window (review)", 466000)):
+			with self.subTest(reason=reason):
+				got = P.narrow_derived_limit("gpt", "gpt-6.3-astra", {}, {"tokens": 466000, "reason": reason})
+				self.assertEqual(got["tokens"], tokens)
+
+	def test_long_requests_cost_the_long_context_rates(self):
+		"""Above 272,000 input tokens the whole request costs 2x input and cache, 1.5x output."""
+		rows = []
+		for tokens in (272000, 272001):
+			usage = {"input_tokens": tokens, "cached_input_tokens": 200000, "output_tokens": 1001}
+			rows.append({"type": "turn_context", "payload": {"model": "gpt-6.3-astra"}})
+			rows.append({"type": "event_msg", "payload": {"type": "token_count", "info": {"last_token_usage": usage}}})
+		path = self.home / "rollout-x.jsonl"
+		path.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+		events = [e for e in P.get_provider("gpt").parse_events("codex", str(path)) if e["kind"] == "request"]
+		short, long = (P.estimate_usd(e) for e in events)
+		self.assertAlmostEqual(short, (72000 * 8 + 200000 * 0.4 + 1001 * 40) / 1e6)
+		self.assertAlmostEqual(long, (72001 * 16 + 200000 * 0.8 + 1001 * 60) / 1e6)
+
+	def test_the_models_file_is_read_once_until_it_changes(self):
+		"""One parse serves every agent of a refresh."""
+		self.models(272000, 872000)
+		owner = P.get_provider("gpt")
+		with mock.patch.object(json, "load", wraps=json.load) as load:
+			for _ in range(3):
+				self.assertEqual(owner.model_window_limits("gpt-6.3-astra"), (272000, 872000))
+			self.assertEqual(load.call_count, 1)
+			self.models(300000, 9000000)
+			self.assertEqual(owner.model_window_limits("gpt-6.3-astra"), (300000, 9000000))
+
+
+class ReviewProvider(unittest.TestCase):
+	"""`reviews.prefer_codex`: off unless set, and only while Codex can run and has allowance."""
+
+	def chosen(self, config, installed=True, refusal=None):
+		"""Return the preferred provider under CONFIG."""
+		tkit.load_path("kit_master", str(KIT / "master.py"))
+		from smk.agents import launch
+		gpt = P.get_provider("gpt")
+		with mock.patch.object(launch.home, "CONFIG", config, create=True), \
+		     mock.patch.object(launch.home, "P", P, create=True), \
+		     mock.patch.object(gpt, "agent_executable", return_value="codex" if installed else None), \
+		     mock.patch.object(launch, "check_quota", side_effect=refusal):
+			return launch.review_provider()
+
+	def test_setting_allowance_and_installation(self):
+		"""Each condition alone takes the preference away."""
+		on = {"reviews": {"prefer_codex": True}}
+		self.assertEqual(self.chosen(on), "gpt")
+		for config in ({}, {"reviews": {"prefer_codex": False}}, {"reviews": "gpt"}):
+			self.assertIsNone(self.chosen(config))
+		self.assertIsNone(self.chosen(on, installed=False))
+		from smk.agents import launch
+		self.assertIsNone(self.chosen(on, refusal=launch.QuotaRefused("gpt quota 1% remaining, launch refused")))
 
 
 if __name__ == "__main__":

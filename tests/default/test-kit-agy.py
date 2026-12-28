@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The Gemini program is agy (any OS, Python 3.8+, stdlib only): the name of the retired program appears in the kit only where it is
+"""The Gemini program is agy (any OS, Python 3.12+, stdlib only): the name of the retired program appears in the kit only where it is
 read for older installs, that name means antigravity, an older .gemini folder is left alone and `helper ask` and the installer use
 agy. Usage: python3 test-kit-agy.py KIT_PROJECT_ROOT"""
 import atexit

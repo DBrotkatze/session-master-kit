@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""t-amend and the similar-task hint of t-add (any OS, Python 3.8+, stdlib only): the appended text in the views, the kept original,
+"""t-amend and the similar-task hint of t-add (any OS, Python 3.12+, stdlib only): the appended text in the views, the kept original,
 the ledger event, refusals (started, closed, unknown, agent linked), the dashboard fields and the legacy tasks file.
 Usage: python3 test-kit-task-amend.py KIT_PROJECT_ROOT"""
 import atexit

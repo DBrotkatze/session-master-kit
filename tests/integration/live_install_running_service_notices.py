@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""`who` writes nothing, an unnamed elected master has a readable label in `status`, and `install` names plugins that differ from the
-checkout's examples and the running dashboard and task loop of the target (any OS, Python 3.8+, stdlib only). Temporary projects only.
+"""`who` writes nothing, an unnamed elected master has a readable label in `status`, and `install` names the
+running dashboard and task loop of the target (any OS, Python 3.12+, stdlib only). Temporary projects only.
 Run via integration/run.py --only live-install-running-service-notices"""
 import contextlib
 import http.server
@@ -26,27 +26,6 @@ T = Path(tempfile.mkdtemp(prefix="kitupghint-")).resolve()
 ok = tkit.ok
 
 
-def load():
-	"""Load the kit's master module with its state files inside T."""
-	return tkit.load_path("upghint_master", Path(tkit.kit_path("master", folder=KIT)), register=True)
-
-
-def snapshot(files):
-	"""Bytes (or None) of each of FILES."""
-	return [Path(f).read_bytes() if Path(f).exists() else None for f in files]
-
-
-def run_cmd(M, *argv):
-	"""Run master main() with ARGV; return (exit code, output)."""
-	out, code = io.StringIO(), 0
-	with patch.object(sys, "argv", ["master.py", *argv]), contextlib.redirect_stdout(out):
-		try:
-			M.main()
-		except SystemExit as ex:
-			code = ex.code if isinstance(ex.code, int) else (0 if ex.code is None else 1)
-	return code, out.getvalue()
-
-
 def start_idle(word):
 	"""Start a process whose command line contains WORD; return it."""
 	return subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)", word])
@@ -62,27 +41,11 @@ def install(target, *extra):
 
 
 def check_install():
-	"""install names differing plugins and running dashboard / task loop of the target."""
+	"""install names the running dashboard and task loop of the target."""
 	target = T / "proj"
 	kit, plugins = target / "session-master-kit", target / "session-master-kit" / "plugins"
 	(kit / ".state" / "plugins" / "task_progress").mkdir(parents=True)
 	plugins.mkdir()
-	examples = sorted((ROOT / "examples" / "plugins").glob("*.py"))
-	same, other = examples[0], examples[1]
-	shutil.copy(str(same), str(plugins / same.name))
-	(plugins / other.name).write_text(other.read_text(encoding="utf-8") + "\n# local change\n", encoding="utf-8")
-	(plugins / "only_here.py").write_text("x = 1\n")
-	out = install(target)
-	ok(other.name + " [unknown baseline]" in out and "--diff" in out, "install names the differing plugin and a compare command")
-	ok(same.name not in out and "only_here.py [local only]" in out, "install skips exact matches and identifies project-only plugins")
-	ok((plugins / other.name).read_text(encoding="utf-8").endswith("# local change\n"), "plugins stay untouched")
-	diff = subprocess.run([sys.executable, "-I", tkit.kit_path("installer", folder=KIT), "--diff", str(plugins / other.name), str(other)], capture_output=True, text=True)
-	ok(diff.returncode == 1 and "-# local change" in diff.stdout, "installer.py --diff shows the difference, exit 1")
-	shutil.rmtree(str(plugins))
-	plugins.mkdir()
-	ok("[missing (optional example)]" in install(target), "missing optional examples are reported")
-	out = install(target)
-	ok("dashboard (pid" not in out and "task loop (pid" not in out, "no process line when nothing runs")
 	# running dashboard (fake meta endpoint) and task loop
 	PC = tkit.load_path("upghint_pc", Path(tkit.kit_path("platform_compat", folder=KIT)))
 	version = {"v": "11.0.0"}

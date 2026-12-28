@@ -123,7 +123,9 @@ class CommandWorkflow(unittest.TestCase):
 		self.assertIn("Q1", output)
 		self.assertEqual(ledger.read_bytes(), before)
 
-		self.cli("q-done", 1, "Additional format withdrawn")
+		self.assertIn("T1 stays blocked", self.cli("q-done", 1, "Additional format withdrawn"))
+		self.assertEqual(self.check_link("blocked", False)["closure"], "master")	# asked again and never answered
+		self.cli("t-set", 1, "--after", "none")
 		self.assertEqual(self.check_link("idle", False)["closure"], "master")
 		rows = lf.facts(ledger)
 		answers = [e for e in rows if e["kind"] == "q" and e["event"] == "answer"]

@@ -62,7 +62,7 @@ COMPACTIONS_FILE = "compactions.jsonl"
 LEDGER_FILE = "session-stats.jsonl"
 START_REQUESTS = 20	# session-stats.py records the tokens of this many first requests per transcript ("start_requests")
 TUNED_ROLES = ("master", "agent")	# the roles with a recommendation; deep research ("research") is a setting only
-ROLE_LABELS = {"master": "master", "agent": "sub-agent", "research": "deep research"}
+ROLE_LABELS = {"master": "master", "agent": "sub-agent", "research": "deep research", "review": "review"}
 
 DEFAULT_TUNE = {
 	"enabled": False,	# opt-in: the hook recomputes the recommendation when it is stale (context-tune always works)
@@ -587,17 +587,17 @@ def save_tuned(state, doc, write_atomic):
 
 
 def role_view(P, state, config, settings, provider, role, doc=None):
-	"""Return the limit in use and the recommendation of PROVIDER for ROLE (master | agent | research), for the CLI and the dashboard.
+	"""Return the limit in use and the recommendation of PROVIDER for ROLE (master | agent | research | review), for the CLI and the dashboard.
 
 	{"role", "limit" (tokens in use), "source", "set" (the value before the model window caps it), "model" and "window" (the provider's top
 	or deep model the limit is shown for), "note"}; for master and agent also "sessions", "recommended" or None, "reason", "cost_change_pct"
 	(cost of the recorded sessions at the recommendation against the limit in use), "matches", "differs", and "research" / "unknown", the
 	sessions the tuning left out.
 	"""
-	model = P.resolve_model_tier("deep" if role == "research" else "top", provider, config, settings)
+	model = P.resolve_model_tier({"research": "deep", "review": "mid"}.get(role, "top"), provider, config, settings)
 	got = P.role_limit(provider, role, config, settings, model)
 	limit = got["tokens"]
-	raw = limit if role == "research" and got["source"].startswith("max") else P.role_limit(provider, role, config, settings, None)["tokens"]
+	raw = limit if role in ("research", "review") and got["source"].startswith("max") else P.role_limit(provider, role, config, settings, None)["tokens"]
 	out = {"role": role, "limit": limit, "source": got["source"], "set": raw, "model": model or "", "window": got["window"],
 	       "note": "set to %s, the window of %s allows %s" % (format(raw, ","), model, format(limit, ",")) if raw > limit else ""}
 	if role not in TUNED_ROLES:
@@ -676,17 +676,21 @@ def check_role_limit(P, state, config, provider, role, value):
 	"""Raise ValueError when VALUE is no valid context limit of PROVIDER for ROLE (positive token count; for research also "max", and a number
 	between the smallest limit the host accepts and the window of the provider's deep model). None = back to the default is valid."""
 	if role not in ROLE_LABELS:
-		raise ValueError("unknown role %s (master, agent, research)" % role)
-	if value is None or (role == "research" and value == "max"):
+		raise ValueError("unknown role %s (master, agent, research, review)" % role)
+	if value is None or (role in ("research", "review") and value == "max"):
 		return
 	low, high = P.context_bounds(provider, config)
 	if role == "research":
 		low = P.min_context_limit(provider)
 		high = model_window(P.resolve_model_tier("deep", provider, config, P.saved_settings(state, config)), tune_config(config)["model_windows"])
+	if role == "review":
+		low = P.min_context_limit(provider)
+		saved = P.saved_settings(state, config)
+		high = max([high] + [P.review_window(provider, P.resolve_model_tier(t, provider, config, saved), config) for t in ("mid", "top", "deep")])
 	high = high or P.context_bounds(provider, config)[1]
 	if type(value) is not int or value < low or value > high:
 		raise ValueError("The %s limit must be %sa whole number of tokens from %s to %s" % (ROLE_LABELS[role],
-			"max or " if role == "research" else "", format(low, ","), format(high, ",")))
+			"max or " if role in ("research", "review") else "", format(low, ","), format(high, ",")))
 
 
 def seen_path(state):

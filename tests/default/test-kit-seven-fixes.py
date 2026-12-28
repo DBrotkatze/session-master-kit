@@ -318,7 +318,8 @@ class Guard(unittest.TestCase):
 			with self.subTest(command=command):
 				self.assertTrue(self.reason(start + command))
 		# the folder before a `cd` stays one of the folders
-		self.assertTrue(self.reason("cd session-master-kit; python3 master.py t-list; cat session-master-config.json"))
+		self.assertTrue(self.reason("cd session-master-kit; python3 master.py t-list; python3 x.py session-master-config.json"))
+		self.assertFalse(self.reason("cd session-master-kit; python3 master.py t-list; cat session-master-config.json"), "a part that only reads")
 
 	def test_names_code_and_the_setting_guard_use_the_folder(self):
 		"""A relative search of the kit for these names is a read from the home."""

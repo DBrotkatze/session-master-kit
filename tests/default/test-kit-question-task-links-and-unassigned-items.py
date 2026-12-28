@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Question task links and unlabelled entries (any OS, Python 3.8+, stdlib only): q-add --task N[,N] stored and shown as `- Tasks:`
+"""Question task links and unlabelled entries (any OS, Python 3.12+, stdlib only): q-add --task N[,N] stored and shown as `- Tasks:`
 (q-list, q-show, view, t-show open questions, report counts, dashboard chips), old single-task events, --unassigned for t-list / q-list /
 t-pause / t-resume, t-project (listed numbers and bulk). Usage: python3 test-kit-question-task-links-and-unassigned-items.py KIT_PROJECT_ROOT"""
 import atexit

@@ -14,18 +14,21 @@ from smk.jobqueue import store
 from smk.session import agent_commands
 from smk.session import home
 
-USAGE = """usage: master.py queue add [--title T] [--task N] [--agent JOB] [--kind K] [--needs TAG,..] [--prefer M,..] [--only M,.. --why-only TEXT] [--not M,..] [--cpus N|all] [--mem GB]
+USAGE = """usage: master.py queue add [--title T] [--task N] [--agent JOB] [--kind K] [--needs TAG,..] [--prefer M,..] [--only M,.. --why-only TEXT] [--not M,..] [--cpus N|--alone] [--mem GB]
                              [--minutes N] [--priority N] [--after ID,..] [--tree DIR] [--out PATH,..] [--retries N] [--wait]
-                             [--background] [--disk light|heavy] [--repeatable] [--key NAME] -- COMMAND...
+                             [--background | --why-main TEXT] [--disk light|heavy] [--repeatable] [--key NAME] -- COMMAND...
        master.py queue status [--json] | show ID | log ID | wait ID | cancel ID [--give-up] | finish ID CODE | retry ID | first ID
        master.py queue pause [MACHINE] | resume [MACHINE] | machines | test MACHINE | start | stop
        master.py queue move ID up|down|top | move ID before OTHER | hold ID|agents | release ID|all | status --agents
+       master.py queue works ID CONTAINER|pgid:N
 """ + agent_job.USAGE.replace("usage:", "      ")
-_TEXT = ("title", "agent", "kind", "tree", "key", "disk", "why-only")
-_FLAGS = ("wait", "background", "repeatable")
+_TEXT = ("title", "agent", "kind", "tree", "key", "disk", "why-only", "why-main")
+_FLAGS = ("wait", "background", "repeatable", "alone")
 _LIST = ("needs", "only", "prefer", "not", "after", "out")
 _WHOLE = ("task", "cpus", "priority", "retries")
 _REAL = ("mem", "minutes")
+NOTE_CHECK = 600	# seconds between two looks of a waiter for a job that ended without a note
+WHY_LETTERS = 15
 
 
 def _me():
@@ -34,7 +37,7 @@ def _me():
 
 def add(args):
 	cut = args.index("--") if "--" in args else len(args)
-	argv, rest, opt, flags, alone = args[cut + 1:], list(args[:cut]), {}, set(), False
+	argv, rest, opt, flags = args[cut + 1:], list(args[:cut]), {}, set()
 	while rest:
 		name = rest.pop(0)
 		key = name[2:]
@@ -46,8 +49,8 @@ def add(args):
 		value = rest.pop(0)
 		if key in _LIST:
 			opt[key] = opt.get(key, []) + [v for v in value.split(",") if v]
-		elif key == "cpus" and value == "all":	# any machine: all the processors of the one it gets
-			alone = True
+		elif key == "cpus" and value == "all":
+			flags.add("alone")
 		elif key in _WHOLE:
 			opt[key] = int(value)
 		elif key in _REAL:
@@ -84,8 +87,11 @@ def add(args):
 	         "exit_code": None, "why": None, "added_ts": now, "waiting_since": now, "started_ts": None, "ended_ts": None, "cancel": False,
 	         "offset": 0, "waiter": _me() if wait else None,
 	         "marks": agent_commands.marks() if agent_commands.started_agent() else {}}
+	if "background" in flags and "alone" in flags:
+		raise ValueError("a background job shares its machine: --background or --alone, not both")
 	if "background" in flags:
 		entry["class"] = "background"
+	_why_main(entry, opt.get("why-main"), cfg["require_why_main"])
 	if "repeatable" in flags:
 		entry["repeatable"] = True
 	if opt.get("disk", "light") not in ("light", "heavy"):
@@ -93,8 +99,9 @@ def add(args):
 	entry.update({name: opt[name] for name in ("key", "disk", "prefer") if name in opt})
 	if opt.get("why-only"):
 		entry["only_why"] = " ".join(opt["why-only"].split())[:80]
-	if alone:
+	if "alone" in flags:	# any machine: all the processors of the one it gets, and no background job there
 		entry["alone"] = True
+	store.shrink(entry)
 	digest = _tree_digest(tree) if "repeatable" in flags and tree and not entry["outs"] else None
 	seen = store.read("machines.json").get("machines") or {}
 
@@ -135,13 +142,25 @@ def add(args):
 	return follow(number) if wait else 0
 
 
+def _why_main(entry, why, kinds):
+	"""Keep in ENTRY why it is a main job; ValueError when a job of one of KINDS says too little."""
+	why = " ".join((why or "").split())[:200]
+	if "class" in entry:	# a background job is not a main job
+		return
+	if entry["kind"] in kinds and sum(c.isalpha() for c in why) < WHY_LETTERS:
+		raise ValueError('a main job of kind %s needs a reason (setting "queue": "require_why_main"): add --why-main "why it cannot run in the '
+		                 'background" (%d letters or more), or --background' % (entry["kind"], WHY_LETTERS))
+	if why:
+		entry["why_main"] = why
+
+
 _OPTIONS = ("title", "task", "kind", "needs", "only", "not", "cpus", "mem_gb", "minutes", "priority", "after", "outs", "retries",
-            "class", "disk", "repeatable", "key", "prefer", "only_why", "alone")
+            "class", "disk", "repeatable", "key", "prefer", "only_why", "alone", "why_main")
 
 
 def _same(a, b):
 	"""The same command of the same project."""
-	return a["argv"] == b["argv"] and a.get("project") == b["project"]
+	return a["argv"] == b["argv"] and a.get("blobs") == b.get("blobs") and a.get("project") == b["project"]
 
 
 def _place(job):
@@ -184,10 +203,26 @@ def _tree_digest(tree):
 
 
 def follow(number):
-	"""Pass on the log of job NUMBER until it ends; return its exit code."""
-	offset = 0
+	"""Pass on the log of job NUMBER until it ends; return its exit code. This process becomes the small waiter where the system can
+	replace a process: same number, same start time."""
+	if not PC.is_windows():
+		store.end_note(number)
+		sys.stdout.flush()
+		sys.stderr.flush()
+		command = [sys.executable, "-I", os.path.join(home.KIT_DIR, "master.py"), "queue", "note", str(number)]
+		PC.exec_replace([sys.executable, "-I", "-S", os.path.join(home.KIT_DIR, "smk", "cli", "queue_waiter.py"),
+		                 store.log_file(number), store.note_file(number), str(NOTE_CHECK), *command])
+	return _follow_here(number)
+
+
+def _follow_here(number):
+	"""follow() in this process, for a system that cannot replace it."""
+	offset, seen = 0, None
 	while True:
-		entry = store.job(store.load(), number)
+		seen = store.unfinished(number, seen)	# the whole queue is read only when this cannot tell
+		if not seen:
+			before = store.mark()
+			entry = store.job(store.load(), number)
 		try:
 			with open(store.log_file(number), "rb") as f:
 				f.seek(offset)
@@ -197,14 +232,11 @@ def follow(number):
 			sys.stdout.flush()
 		except OSError:
 			pass
-		if entry is None:
-			print("queue job %d is not in the queue" % number, file=sys.stderr)
-			return 1
-		if entry["state"] in store.FINAL:
-			took = (entry["ended_ts"] - (entry["started_ts"] or entry["ended_ts"])) / 60
-			print("\nqueue job %d %s on %s, exit code %s, %.1f min%s" % (number, entry["state"], entry["machine"], entry["exit_code"], took,
-			      " (%s)" % entry["why"] if entry["why"] else ""), file=sys.stderr)
-			return 0 if entry["state"] == "done" else 130 if entry["state"] == "cancelled" else entry["exit_code"] or 1
+		if not seen and (entry is None or entry["state"] in store.FINAL):
+			code, text = store.end_text(number, entry)
+			print(text, file=sys.stderr)
+			return code
+		seen = seen or before
 		time.sleep(1)
 
 
@@ -213,6 +245,7 @@ def status_lines(view):
 	lines = ["queue%s%s: %d waiting, %d running; 24 h: %d done, %d failed" % (
 		" PAUSED" if view["paused"] else "", "" if view["service"] else " (SERVICE NOT RUNNING)", counts["waiting"], counts["running"],
 		counts["done_24h"], counts["failed_24h"])]
+	lines += main_lines(view)
 	lines += [store.elsewhere_line(row) for row in view.get("other_queues", ())]
 	lines += machine_lines(view)
 	blind = [m["name"] for m in view["machines"] if "macos" in m["tags"]]
@@ -227,7 +260,17 @@ def status_lines(view):
 			extra += " (so far: %s)" % j["waits"]
 		lines.append("%4d %-9s %-10s %s%s" % (j["id"], j["state"], j["machine"] or "-", j["title"][:60],
 		                                      "  [%s]" % extra.strip() if extra else ""))
+		if j.get("why_main") and j["state"] not in store.FINAL:
+			lines.append("       main: %s" % j["why_main"])
 	return lines
+
+
+def main_lines(view):
+	count = view["counts"].get("main_24h")
+	if not count:
+		return []
+	said = ", ".join("%s (%d)" % tuple(row) for row in view["main_reasons"])
+	return ["  main jobs in 24 h: %d%s" % (count, "; reasons: " + said if said else "")]
 
 
 def agent_lines(view):
@@ -303,6 +346,9 @@ def cli(args):
 		if sub == "finish" and len(rest) == 2:
 			print(store.action("finish", int(rest[0]), code=int(rest[1])))
 			return 0
+		if sub == "works" and len(rest) == 2:
+			print(store.action("works", int(rest[0]), where=rest[1]))
+			return 0
 		if sub == "cancel" and len(rest) == 2 and rest[1] == "--give-up":
 			print(store.action("give_up", int(rest[0])))
 			return 0
@@ -312,6 +358,9 @@ def cli(args):
 				print(json.dumps(view if sub == "status" else view["machines"], ensure_ascii=False, indent=1))
 			else:
 				print("\n".join(status_lines(view) if sub == "status" else machine_lines(view)))
+			return 0
+		if sub == "note" and len(rest) == 1:	# asked by queue_waiter.py
+			store.end_note(int(rest[0]))
 			return 0
 		if sub in ("show", "log", "wait", "cancel", "retry", "first", "hold") and len(rest) == 1:
 			number = int(rest[0])

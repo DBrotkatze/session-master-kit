@@ -215,7 +215,7 @@ If no 3.12+ interpreter is found, a command prints one line naming the version i
 
 ### Install gate
 
-An optional gate makes one project script the only way to write into important output folders. `gate_install_command` (for example `tools/install.py`) checks that nothing is open or running, makes a backup, runs verification, checks provenance and logs the install. `write-gate-hook.py` blocks other writes into `gate_dirs` (Edit and Write paths and write-looking Bash commands), but only while the flag file exists: `<state dir>/install-gate.on` (environment variable `WRITE_GATE_FLAG` for tests). Create the flag only when no agent is still installing the old way. The install script itself is project-specific.
+An optional gate makes one project script the only way to write into important output folders. `gate_install_command` (for example `tools/install.py`) checks that nothing is open or running, makes a backup, runs verification, checks provenance and logs the install. `write-gate-hook.py` blocks other writes into `gate_dirs` (Edit and Write paths, and the files that a shell line writes, also with `touch`, `rm`, `sed -i` or a redirect; a folder that is only named in a text or as a source does not count, unless the line writes to a place that its text does not tell), but only while the flag file exists: `<state dir>/install-gate.on` (environment variable `WRITE_GATE_FLAG` for tests). Create the flag only when no agent is still installing the old way. The install script itself is project-specific.
 
 ## Quick start
 
@@ -292,8 +292,8 @@ All commands run as `python3 -I session-master-kit/master.py CMD ...`. "Master" 
 | Command | Who | What |
 |---|---|---|
 | `proc-add --from NAME PID "what" [--log F] [--status F]` | anyone | Register a long-running process (PID and start time, so reused PIDs are detected) |
-| `agent-run JOB BRIEF_FILE [--provider P] [--model M] [--effort LEVEL] [--root DIR] [--task N] [--kind K] [--context-limit N\|research\|max] [--model-reason TEXT] [--limit MINUTES \| --no-runtime-limit] [--startup-timeout SECONDS] [--run-id ID]` [--with-tools TOOL[,TOOL]] [--with-mcp NAME[,NAME]] [--full] [--detach]` | anyone | Run a [foreground agent job](#foreground-agent-jobs) and print the exit code, token count and report |
-| `agent-add --from NAME AGENT "what" --status F [--task N[,N]] [--device NAME]... [--est DURATION] [--context-limit N\|research\|max] [--work-dir DIR \| --no-work-dir]` | anyone | Register a sub-agent. `--context-limit` is required with a top or deep `--model` (see [Context cap for sub-agents](#context-cap-for-sub-agents)). With the task progress plugin, `--est` sets the estimate of the linked tasks that have none, and one hint line names a linked task without an estimate. A task number that does not exist gives a warning, not a refusal. With `tooling.agent_cache_dir` set (or `--work-dir`), `agent-add` and `brief` create `<root>/AGENT` and record it as `work_dir` |
+| `agent-run JOB BRIEF_FILE [--provider P] [--model M] [--effort LEVEL] [--root DIR] [--task N] [--kind K] [--context-limit N\|research\|max\|max-window] [--model-reason TEXT] [--limit MINUTES \| --no-runtime-limit] [--startup-timeout SECONDS] [--run-id ID]` [--with-tools TOOL[,TOOL]] [--with-mcp NAME[,NAME]] [--full] [--detach]` | anyone | Run a [foreground agent job](#foreground-agent-jobs) and print the exit code, token count and report |
+| `agent-add --from NAME AGENT "what" --status F [--task N[,N]] [--device NAME]... [--est DURATION] [--context-limit N\|research\|max\|max-window] [--work-dir DIR \| --no-work-dir]` | anyone | Register a sub-agent. `--context-limit` is required with a top or deep `--model` (see [Context cap for sub-agents](#context-cap-for-sub-agents)). With the task progress plugin, `--est` sets the estimate of the linked tasks that have none, and one hint line names a linked task without an estimate. A task number that does not exist gives a warning, not a refusal. With `tooling.agent_cache_dir` set (or `--work-dir`), `agent-add` and `brief` create `<root>/AGENT` and record it as `work_dir` |
 | `agent-device JOB NAME` or `agent-device JOB --clear` | anyone | Add a manual device to this run or clear all its manual tags. Automatic tags remain visible. |
 | `agent-done AGENT [--tokens N --model M --kind K] [--task N[,N]] [--seconds S \| --duration-ms MS] [--files F --plus P --minus M --assets A]` | master | Finish an agent, write the token ledger line and the task events. See [Tokens and reports](#tokens-and-reports) |
 | `procs [--all]` | master | RUNNING / DONE / HANDOFF (stopped at its context limit, start the successor) / ORPHANED (owner session died first) / QUIET (status file older than 1 h), log tails, and the `recent:` files of each RUNNING agent |
@@ -360,12 +360,13 @@ See [Tasks and questions](#tasks-and-questions) for the commands.
 | `copy JOB [--source DIR] [--dest DIR]`, `copies [--overlap]`, `copy-refresh JOB [...]`, `merge-copies JOB... [...]` | `copy`, `copies`, `copy-refresh`: anyone, `merge-copies`: master | [Parallel working copies](#parallel-working-copies) |
 | `batch [--project KEY]`, `batch add JOB [--task N[,N]] [--patch FILE] [--urgent]`, `batch start --now`, `batch delay MINUTES [REASON]` | The batch list: finished changes of one project that are to be tested and reviewed together. `batch`, `batch fit`, `batch check`: anyone; the others: master. A batch starts `batch.quiet_minutes` (10) after its last change while no coding agent of the project works (kinds `review`, `audit`, `research`, `lookup` do not count), at the latest `batch.max_minutes` (60) after its first change, at once for an urgent change or `start --now`; `delay` sets the start time, also past the latest one. Both settings are per project (`projects.KEY.batch`). A start closes the list; a waiting `inbox-wait` notices a due batch. `t-list` shows the joint review state of each task. |
 | `batch run N [--again]`, `batch test N [--all]` | Master. Joins the changes of the started batch on a new copy `batch-N` of the project and runs each test command once (the `--test` of `batch add`, else `copies.test`). A change that does not fit is listed with file and line. A change that alone makes a test fail is set aside into the next batch. Above `batch.max_lines` (2000) changed lines the batch is split; changes to the same files stay together. `test` reruns the commands that have not passed on the present files of the joint copy, `--all` every one; tests run on a throw-away copy, and any change of the joint copy makes every result invalid. `--again` joins an already joined batch once more on the present project; conflicts become open faults. One batch command runs on a batch at a time. |
-| `batch review N`, `batch review N --done JOB=PLANTED/CAUGHT...`, `batch fault N JOB PLACE TEXT`, `batch fault N --file FILE`, `batch repair N`, `batch fixed N FAULT...`, `batch drop N FAULT REASON` | Master. `review` (only with `batch.review` on) writes one review order per group of at most `batch.review_group` (4) changes, `review.md` or `review-1.md`, `review-2.md`, ..., which can run beside each other. Each has a row with files and test per change, asks for planted faults per change and carries the text of `templates/review-strict.md`. `--done` records the faults planted and caught per change; it takes whole groups and refuses a call that leaves out a change of a group it names, naming the missing ones. A change with 0 planted is printed. A fault is recorded as a [finding](#review-findings) of the review job `batch-N`; `--file` takes one finding per line. A review order asks the reviewer to hand the findings file and the counts to the master. `drop` closes an open review fault that was not confirmed and rejects its finding for REASON (`fixed` then refuses that fault); `fixed` accepts the finding. `repair` writes one fault list for one repair agent that works on the joint copy; a place that failed before is marked "simplify or take out", and a change still faulty after its second repair is taken out into the next batch. `fixed` closes repaired faults; test faults close by passing `batch test`. |
+| `batch review N [--split]`, `batch review N --done JOB=PLANTED/CAUGHT...`, `batch fault N JOB PLACE TEXT`, `batch fault N --file FILE`, `batch repair N`, `batch fixed N FAULT...`, `batch drop N FAULT REASON` | Master. `review` (only with `batch.review` on) writes one review order per group of at most `batch.review_group` (8) changes, `review.md` or `review-1.md`, `review-2.md`, ..., which can run beside each other. Each has a row with files and test per change, asks for planted faults per change and carries the text of `templates/review-strict.md`. `--done` records the faults planted and caught per change; it takes whole groups and refuses a call that leaves out a change of a group it names, naming the missing ones. `batch passed` needs planted faults above 0 in every change, each caught or accepted with `--accept "JOB=the missed fault | why it is accepted"` (repeated, one per miss), and no review record which does not count; counts an earlier kit recorded without accepted misses stand. `--done` prints what still holds the pass. A fault is recorded as a [finding](#review-findings) of the review job `batch-N`; `--file` takes one finding per line. A review order asks the reviewer to hand the findings file and the counts to the master. `drop` closes an open review fault that was not confirmed and rejects its finding for REASON (`fixed` then refuses that fault); `fixed` accepts the finding. `repair` writes one fault list for one repair agent that works on the joint copy; a place that failed before is marked "simplify or take out", and a change still faulty after its second repair is taken out into the next batch. `fixed` closes repaired faults; test faults close by passing `batch test`. |
 | `batch passed N [--full CMD]`, `batch install N` | Master. `passed` needs no open fault, no open conflict markers in a changed file, passed tests and, with `batch.review` on, recorded counts for every change in the joint copy; it optionally runs the full pack once, and records the hashes of the files. `install` writes exactly these into the project and can finish an install that stopped half-way; a later change in the joint copy or in the project refuses it and names `batch run N --again`. |
 | `finding add FILE --job REVIEW_JOB [--change JOB] [--task N[,N]] [--by NAME]`, `finding verdict ID[,ID] accepted\|rejected "REASON"`, `finding list [--task N] [--job JOB] [--without-verdict]` | `add`, `list`: anyone; `verdict`: master. [Review findings](#review-findings) |
 | `batch fit [PATCH...]` | Anyone. Tries each patch file, without `PATCH` each change on a batch that is not installed, on the project and, for two that change the same file, one after the other, in temporary copies; the project is only read. Lines are applied as by `merge-patches` (exact context). Names the conflicting files and lines, says which patch is made on top of which, suggests the join order and warns when one change removes or renames a function, class or constant that another one adds a use of (found by name, so a warning, not a proof). Exit 1 when not all of them join. The task loop runs it for the listed changes when one of their patch files is new or changed, and prints the report when there is something to act on. |
 | `batch check JOB [--harmless ID REASON]` | Anyone. Breaks each new or changed line of the change on a copy and runs the tests that belong to the changed files (`batch.check_test` with `{test}` for another runner or a test machine); lists the breaks no test notices, within `batch.check_minutes` (10). `batch add` starts it in the background (`batch.auto_check`). |
 | `sweep-work [--dry-run] [--grace-hours H] [--audit | --disposable | --dedupe]` | master (anyone can use `--dry-run` or `--audit`) | [Clean-up of finished agents' folders](#clean-up-of-finished-agents-folders) |
+| `daily-check [--all] [--run]` | anyone (`--run`: master) | [Daily check](#daily-check) |
 | `maintenance [--dry-run] [--part NAME[,NAME]]` | master (`--dry-run`: anyone) | [Periodic maintenance](#periodic-maintenance) |
 | `recurring [list]`, `recurring dry-run [ID]`, `recurring run ID` | master (`list`, `dry-run`: anyone) | [Recurring tasks](#recurring-tasks) |
 | `heavy run [--what TEXT] [--minutes N] [--quiet] [--wait SECONDS \| --no-wait] -- COMMAND...`, `heavy start`, `heavy end`, `heavy list`, `machine [--json]` | anyone | [Several projects on one machine](#several-projects-on-one-machine) |
@@ -541,6 +542,10 @@ Use **Mark as Read** on a dashboard row or in its question dialog to clear the u
 
 The ledger records author conversations as `ask`, `reply`, `followup` and `close`. They stay in the live ledger, including after close. Master conversations keep `add`, `answer` and `reopen`, with optional text and default on reopen. Import a Markdown-only project with `ledger-import` before starting conversations. Earlier kit versions cannot read version 2 revisions.
 
+In the dashboard the question dialog offers **Similar questions** (at most five, hidden when there are none) and **Merge with...**, which searches the questions of the same project, shows their last messages and asks to confirm. The open question stays on the screen; each merged one is a tab below it, shown whole and read only. **Split**, beside **Send**, is active when the reply box has text: it creates a new question from the conversation and that text, which waits for the master, under a title you can change.
+
+The list of similar questions is made after a question is written or changed, by the dashboard's background worker within seconds (and by `q-similar`), never while it is written or opened: shared linked tasks and shared words, and the local embeddings of the question search when `semantic_questions` is on. Older questions get a list as others are written.
+
 ### Question commands
 
 | Command | What |
@@ -549,6 +554,9 @@ The ledger records author conversations as `ask`, `reply`, `followup` and `close
 | `q-handled N[,N] [NOTE]` | Record that the master has acted on the answers to these questions. `claim`, `status-all` and `q-list` show up to ten unhandled answers, newest first. Dashboard answers and answers recorded with `q-answer` start unhandled and post to the inbox. Use `q-handled` after acting on them. An inbox acknowledgement marks the post read. Reopening or asking again retires the previous answer. Tracking covers answers saved in ledger mode by the installed version. The command reports newly handled answers separately from unchanged ones. A repeat leaves the original note intact. If any number lacks a current tracked answer, the entire batch is refused. |
 | `q-list --master [--full] [--project NAME]` | List pending master replies. Use `--unassigned` instead of a project label to select unassigned questions. |
 | `q-reply N [--project NAME] [--ask [--default a\|TEXT]] [--picture PATH ...] "RESPONSE"` | Reply as master. Use `--ask` to request an answer and supply a project if the choice was left to the master. `--picture` names pictures that are new in this round. |
+| `q-merge OPEN MERGED` | Master only, no undo. Question MERGED gets the status `Closed (merged into QOPEN)` and is read and written in OPEN; nothing is copied or deleted. Both must belong to one project (a question without a project takes that of the other). Tasks which waited for MERGED wait for OPEN. A choice still open in MERGED leaves a message for the master, who repeats it in OPEN. `q-show`, `q-reply` and `q-write` on MERGED say where it went |
+| `q-split N [--title T] [--newlines] "TEXT"` | Master only. A new question of the master with the conversation of N up to now, each message marked with its origin, and TEXT as its newest message; without `--title` the first line of TEXT is the title. N stays as it is, both show the link, linked tasks stay with N |
+| `q-similar N [M "REASON" \| M --remove]` | List the questions offered for a merge with N, or name M as similar with a reason (shown first), or take that entry back |
 | `q-reopen N [--default TEXT] [--picture PATH ...] ["QUESTION"]` | Ask the author for more detail after an answer. `--picture` names pictures that are new in this round; with no text it reopens with the pictures only. |
 | `q-topic [--project NAME]` / `q-topic N "LABEL" [--new-topic]` | List every topic ever used, closed and archived questions included, per project: number of questions, last use and two titles. With a number, set the topic of that question (`""` removes it). Reuse an existing topic; `--new-topic` only when none fits. A question without a topic keeps none until the master sets one; its inbox line names this command. |
 | `q-read N [--undo]` | Mark the latest master message read, or clear the author's receipt with `--undo`. The turn and inbox are unaffected. |
@@ -640,7 +648,7 @@ Tasks and projects:
 - **BLOCKED is derived, not stored.** A bound task is BLOCKED while `provider_quota.provider_usable(P)` says no: the provider is unknown, not allowed for sessions and agents (Providers settings follow the master only), disabled (explicit provider list without it), not installed (CLI or config folder missing) or its quota is used up (status `exhausted` with `skip_exhausted`). The check uses local snapshots only (no network call, cached quota data); missing quota data does not block. When the provider is usable again the task runs by itself. A state set by the user (paused, review, done) is not overwritten. `t-list`, the dashboard task list (state `blocked`, badge and reason) and the start/brief refusals show the reason.
 - **Task dependencies.** For known initial dependencies use **After** on the dashboard or `t-add --title TITLE --after Q7,T9 TEXT` (`--on` also works). Separate entries with commas. An optional `after` prefix is accepted per entry, including versions such as `after version 11.5.0`. With task_progress enabled, use `t-reg --title TITLE --est 2h --after Q7,T9 TEXT` for initial progress and an estimate. Keep a separate `t-block N --on LIST` for later changes or when a separate transition must be recorded. `t-set N --after LIST` and the plugin's `t-est N --state blocked --on LIST --note "reason"` also replace dependencies. Only the master can write them. **Block on question** replaces the list with an existing or new question. `q-add --blocks N` records a timed wait separately.
 - Use `agent Build` for the exact registered job name. The latest registration counts. A final report or a completed registry entry clears it. Missing jobs stay open. Use `date 2030-05-01` for local midnight or `date 2030-05-01T09:30Z` for a time. Without an offset the time is local. Use `author signoff Approve the draft` for a manual action. Give each action a unique case-sensitive key of letters, digits, dots, underscores or hyphens. Run `t-dep-done N signoff` to close it. Replacing the list resets manual actions.
-- Each dependency must be met. A question clears when answered or closed, and a task clears when closed or marked DONE, PRE-RELEASE. Reopening either can block the dependent task again. A version clears when the installed kit's `VERSION` reaches or exceeds it. A paused task keeps its dependencies when resumed. The task loop and `t-progress --next` skip blocked tasks.
+- Each dependency must be met. A question clears when the author answers it. Closed without an answer to the master's request (`q-done`, the dashboard, a replacing question not yet answered), it keeps its tasks blocked and the kit says so; after a yes given elsewhere the master drops the wait with `t-set N --after none`. A closed question the author asked clears. A task clears when closed or marked DONE, PRE-RELEASE. Reopening either can block the dependent task again. A version clears when the installed kit's `VERSION` reaches or exceeds it. A paused task keeps its dependencies when resumed. The task loop and `t-progress --next` skip blocked tasks.
 - The task row and `t-list` show each dependency as open or closed. The dashboard marks an idle task **Ready** when all its dependencies have closed. `t-resume N` clears a satisfied list on an unpaused task. The dashboard, `t-list`, `t-show` and `status-all` show the remaining entries as **Blocked by**. Dashboard IDs open their dialogs. On a terminal with hyperlink support, IDs in `t-list` open the local dashboard using its last bound port. Update the project's example `task_progress.py` plugin to apply the task-loop change.
 - `claim` leaves existing configuration files unchanged, including after upgrades. If the configuration omits `project_name`, the folder name remains the display name. Only a local installation with no configuration file creates `session-master-kit/session-master-config.json` on the first successful claim and prints its path. For this new file the kit tries the first heading in `README.md`, then the Git remote repository name, then the project folder name. It removes badge markup from headings and title-cases names derived from slugs. The claim continues if the settings are invalid or read-only.
 - Edit `project_name` in that file to set the home project's display name. Use a single line of 1–120 characters after trimming, or set `project_name` to `null` to keep the folder name in the dashboard. New home tasks and questions use the configured name as their default label. An explicit project or `MASTER_TASK_PROJECT` takes precedence. Registered projects route by ID. `t-set 42 --project "Session Master Kit"` assigns or corrects a label. `t-list|q-list --project NAME` filter the output, and the dashboard project selector hides open tasks, completed tasks and questions of other projects. Legacy questions without a label count as the default project. Questions marked **Master decides** remain visible under all project filters.
@@ -792,6 +800,16 @@ report, is not kept, so a failing launch leaves the first report intact. `result
 `results.keep_runs` (default 10) bounds the runs per job; runs older than `results.keep_days` are removed by the periodic maintenance
 unless the job is on the keep-list. Folders of the earlier flat layout are still listed and read.
 
+### Daily check
+
+Once a day the master's task loop computes from records the kit keeps already where the last 7 days lost time or tokens, and asks at most three questions, the largest expected gain first. No model is called; the texts come from templates.
+
+- Looked at: job-hours queued commands waited (by reason, and for one other job), machine-hours idle while jobs waited, the same queued run on an unchanged tree, slow runs (time times runs), agent runs whose work was lost, queued jobs started again, agents that ended at their context limit, files in which three reviews found faults, the batch review not used. A finding below the threshold (2 hours or 2 million tokens a week) is not shown.
+- The expected gain is the measured cost times a fixed share per kind: an estimate. Once the task of an accepted suggestion has been done for a week, the cost is measured again and the difference is posted to the inbox and shown by `daily-check --all`.
+- Answers: (a) makes a task, (b) asks again after 14 days if the cost is still there (also a bare OK), (c) never again for this kind and object. Only a button counts: the letter, its whole text, or OK; any other text stays with the master and makes no task. A suggestion whose task is open or not yet measured is not asked again, and `max` is a limit per day. A source which could not be read is unknown, not zero.
+- `master.py daily-check` prints today's suggestions, `--all` the whole table with every finding; both write nothing. `--run` (master only) asks now.
+- Settings (project config): `"daily_check": {"enabled": true, "max": 3, "topic": "", "thresholds": {"hours": 2, "tokens": 2000000}, "test_history": "", "test_times": ""}`. `test_history` (`{"tests": {NAME: [[epoch, result], ...]}}`) and `test_times` (`{NAME: seconds}`) name the records of a test runner, absolute or below the state folder; with them single slow tests are found.
+
 ### Periodic maintenance
 
 The task loop of the master keeps the kit's state healthy when a hook does not run or nobody starts a clean-up by hand. It runs the parts below at most once per `maintenance.interval_hours`, and once in its first round after a new master claim. `master.py maintenance [--dry-run] [--part NAME[,NAME]]` runs them now and prints every line; `--dry-run` says what would be done and changes nothing, and `--part` also runs a part that is switched off.
@@ -802,7 +820,7 @@ The task loop of the master keeps the kit's state healthy when a hook does not r
 | `agents` | Repairs bracketed status paths and closes inactive jobs. It skips live processes, protected jobs and unmerged copies. Use `maintenance --part agents --dry-run` to preview. |
 | `archive` | Closes status files for agents marked done with a recorded result and all linked tasks closed. Entries on the keep-list and jobs with live registered processes are skipped. Runs `archive-state` for `inbox`, `stats` and `procs` with `archive_days`. Registry entries with unfinished status reports stay available for review or a later close. The inbox waits while a post is unread. The part reports how many closed ledger items and status or brief files are due for `archive-state --only ledger,files`. Removes [saved job results](#saved-job-results) after `results.keep_days` unless the job is on the keep-list. |
 | `logs` | Rotates `after-demo.log`, `plugins/*/plugin.log` and `spawn.log`, the dashboard logs and the test logs of `merge-copies` when they are larger than `log_max_mb`: old content goes to `NAME.1.gz` (newest), `NAME.2.gz` and so on, `log_keep` files (at least 1). On macOS and Linux the log is cut in place, so running writers continue; on Windows a log that is open waits for a later run, with a warning. The ledger, the inbox, databases, `*.jsonl` data files and unknown logs are never touched. Of the files `plugins/<name>/run-*.stdout.txt` and `run-*.stderr.txt` (long output of plugin commands) the newest 100 per plugin and all of the last hour are kept. |
-| `temp` | Deletes folders that the kit's tools left in the system temp folder for this project when `.smk/tmp/` could not be used (`smk-<project id>-<purpose>-XXXXXXXX`, owned by this user, nothing changed for `temp_days`) and default state folders of projects that no longer exist (nothing changed for `state_days`, no recorded process alive). |
+| `temp` | Nothing in `.smk/` is deleted by age. Deletes folders that the kit's tools left in the system temp folder for this project when `.smk/tmp/` could not be used (`smk-<project id>-<purpose>-XXXXXXXX`, owned by this user, nothing changed for `temp_days`) and default state folders of projects that no longer exist (nothing changed for `state_days`, no recorded process alive). |
 | `stale` | Deletes leases, locks and pid records whose owner process has ended, and marks registry entries of ended processes. Only reports agents without a live owner for more than 24 hours and kit processes older than 1 hour without an owner. |
 | `health` | Warns about damaged ledger lines, a kit database that fails `PRAGMA quick_check` (read-only, at most 5 seconds each; a database that needs longer is not reported), a state folder that is not writable and less free disk space than `disk_min_gb`. These are only reported. Repairs the two search indexes and restarts the index watcher (below). |
 
@@ -1081,6 +1099,8 @@ without a setting gets the neutral default, not the home's value.
 | `reread_guard.search_dir` | folder of the search tools named in read nudges for the project's files | the shared kit |
 | `brief_template`, `pitfalls` | see above | the kit's template; none |
 | `copies.test`, `copies.ignore`, `copies.keep_both`, `copies.hardlink_readonly` | working copies made from the project and merges into it | no test; the kit's defaults |
+| `copies.next` | `agent-done` joins the job's patch to the [next version](#joining-many-patches) | on |
+| `copies.merge_export` | `merge-patches --into NEWDIR --export FILE` writes the conflicts for a model | off |
 | `code_search`, `doc_search` | folders, file types and exclusions of the project's indexes | the kit's defaults |
 
 #### Disk guard
@@ -1278,7 +1298,20 @@ retain their own policies, including the option to deny all Git commands.
 The home hook allows known read commands such as `git status`, `git -C src diff`,
 `log`, `show`, `blame`, `rev-parse`, `remote -v`, `apply --check` and branch or tag listings. It blocks writes
 including staging, branching, tagging, resetting, stashing, rebasing and merging.
-After approval, the claimed master can allow one commit or push.
+After approval, the claimed master can allow one plain commit or push with
+`git-gate open` (below). With `"git": "commit"` there is no such permit: the only
+way at home is `master.py git-commit`.
+
+The checks read a call the same way whatever its host names the tool and its
+fields: a shell call is `Bash` with `command`, a new file `Write`, a changed one
+`Edit`. A plugin's `hook_check` gets a patch as one call per file: an added file
+and the target of a move as `Write` with `content`, others as `Edit` with
+`old_string` and `new_string`.
+
+A name that is only data does not count: in the text of a here-document that `cat`
+stores in a document or data file (`.md`, `.txt`, `.log`, `.csv`), in a printed text, and
+in a pipeline that only reads. When another command of the line may run that text, or
+the line has a block, a loop, `eval`, `exec` or an alias, all of it counts.
 
 With `"git": "commit"`, the top-level list `git_write_repos` names further
 repositories (absolute paths, `~` allowed; default empty) in which the claimed
@@ -1327,7 +1360,11 @@ python3 -I session-master-kit/master.py git-gate open --for push --minutes 2
 The defaults are `--for commit` and `--minutes 5`. Use a positive whole number
 of minutes. With `--for both`, the first commit or push consumes the single
 permit. Opening again replaces it. Only the same master claim can use it,
-in a standalone command such as `git -C . push`. Reads, mismatches and compound
+in a standalone command such as `git -C . push`. A permit covers `git commit`
+with `-m`, `-F`, `-a`, `-q` and paths, and `git push` with `-q`, `-u`, a remote's
+name and one branch or tag; `--force`, `+REF`, `--delete`, `--mirror`, `--amend`,
+`--no-verify`, an address as the remote and every other option stay refused.
+Reads, mismatches and compound
 commands leave it intact. Consumption occurs before Git runs, even if Git fails.
 The state directory's `git-gate.jsonl` records opening, use and expiry on the
 next check, without command arguments. The gate cannot relax agent PATH guards,
@@ -1431,10 +1468,12 @@ A wrong value of the home in `folders` or `write_folders` is named in a warning 
 
 `.smk/` in the top folder of a project is the only place for temporary files inside its repository. Each project has its own.
 
-- `.smk/tmp/`: temporary files. An agent uses `.smk/tmp/<job>/`. The kit writes the temporary file of a safe replacement here when it changes a file of the project, also during an installation and a merge.
+- `.smk/agents/<job>/`: the work folder of an agent job, its temporary files in `tmp/` below it (see [Work folders](#work-folders-in-smk)).
+- `.smk/master/`: the master's own work files (home project only).
+- `.smk/tmp/`: short files of kit commands, which each command deletes at its end. The kit writes the temporary file of a safe replacement here when it changes a file of the project, also during an installation and a merge.
 - `.smk/db/`: databases of the kit: the code and document indexes of the project, in the coordination home also the embedding cache and the ledger database. Agents do not write there and do not remove or move a folder above it, and the clean-up leaves it alone.
 
-The folder is made when the kit or an agent first writes there, with a `.gitignore` of its own that hides everything in it. An entry `.smk/` in the `.gitignore` of the project is still useful: it keeps the folder out of other tools that read only that file. Agents write into the `.smk/` of their own project, whatever `write_folders` says, and into no other one. Code and document search, work copies and the scans for changed files leave it out. The [periodic maintenance](#periodic-maintenance) removes what a closed job left in `.smk/tmp/<job>/` (and `<job>.*`) and every file that was not changed for 14 days. What a running job uses stays. Kit code asks `smk.project.folders.project_temp(project)` and `database_folder(project, fallback)`. Temporary folders of the kit and the temporary files of `hook.sh` are made here too, and every agent process gets `TMPDIR`, `TMP` and `TEMP` = `.smk/tmp/<job>/` of the project of its job; when `.smk/tmp/` cannot be used the system temporary folder serves. A Unix socket path holds at most about 104 bytes, so a long project path leaves little room below `TMPDIR`.
+The folder is made when the kit or an agent first writes there, with a `.gitignore` of its own that hides everything in it. An entry `.smk/` in the `.gitignore` of the project is still useful: it keeps the folder out of other tools that read only that file. Agents write into the `.smk/` of their own project, whatever `write_folders` says, and into no other one. Code and document search, work copies and the scans for changed files leave it out. Nothing in it is deleted by age; what goes at the end of a job is in [Work folders](#work-folders-in-smk). Kit code asks `smk.project.folders.project_temp(project)` and `database_folder(project, fallback)`. Temporary folders of the kit and the temporary files of `hook.sh` are made here too, and every agent process gets `TMPDIR`, `TMP` and `TEMP` = `.smk/agents/<job>/tmp` of the project of its job (`.smk/tmp/<short name>` where that path is too long for a Unix socket). A Unix socket path holds at most about 104 bytes, so a long project path leaves little room below `TMPDIR`.
 
 ### Ending processes
 
@@ -1471,6 +1510,20 @@ python3 -I session-master-kit/master.py merge-copies JOB1 JOB2 --test "python3 -
 - **Stops.** The plan of a copy is made before anything is written; a copy that cannot be merged writes nothing and the merge names the files: a file the copy changed but the target deleted, a file the copy deleted but the target changed, a new file that already exists in the target with other content, a text file over 1 MiB or a binary file changed on both sides, markers left in a file the copy touches. Conflicts are written as markers and stop the merge after that copy; failing tests stop it too.
 - **Resume.** After resolving the markers, run the same command again: copies applied with the same changes are skipped, the resolved copy is tested and the merge continues. A copy that changed after it was applied is refused unless `--force`.
 - **Dry run.** `--dry-run` scans every copy and checks it against the current target (each on its own, not in sequence); exit 1 when any copy would not apply cleanly.
+
+### Joining many patches
+
+For jobs which deliver patch files. `agent-done` saves beside each patch `NAME.patch` of the job's work folder the folder `NAME.start/`: the content, before the patch, of every file it changes (taken from the job's copy or a folder of the work folder in which every hunk fits at its place).
+
+| Command | What it does |
+|---|---|
+| `merge-patches TARGET PATCH...` | Hunks which fit are applied as before. Otherwise the change is merged three-way from the start version (markdown keeps both additions); the output names these files. Any conflict: nothing is written. Without a start version such a patch is refused. |
+| `merge-patches ... --into NEWDIR` | Writes everything into a new copy of TARGET, conflicts with markers, for one joining agent. After the joiner's tests pass: `merge-memory learn NEWDIR RESULT`. |
+| `merge-memory list \| show ID \| forget ID` | Remembered solutions, used by `merge-patches` and `merge-copies` only for exactly the same conflict and lines around it (`remembered ID file:line`). `--no-memory` switches them off; unused for 90 days they are dropped. |
+| `merge-check TARGET PATCH...` | Lines the patches added which TARGET lacks and removed lines which are back. A report; also printed by `merge-patches`. |
+| `next show \| add PATCH \| reset` | The next version: a private tree to which `agent-done` joins each patch. Running agents whose copy changed a joined code file get one message. Run `next reset` after an install (master only). No test is started. |
+
+After a three-way merge Python and Java files are checked to parse, and a removed name which is still used is reported. Only tests find other breakage across files.
 
 ## Master lock, inbox and handover
 
@@ -1571,22 +1624,37 @@ Then `master.py queue test NAME` for each machine. `claim` starts the service wi
 
 ```
 master.py queue add [--title T] [--task N] [--agent JOB] [--kind K] [--needs TAG,..] [--prefer M,..] [--only M,.. --why-only TEXT] [--not M,..]
-                    [--cpus N|all] [--mem GB]
+                    [--cpus N|--alone] [--mem GB] [--background | --why-main TEXT] [--disk light|heavy] [--repeatable] [--key NAME]
                     [--minutes N] [--priority N] [--after ID,..] [--tree DIR] [--out PATH,..] [--retries N] [--wait] -- COMMAND...
 ```
 
 The number comes back at once. `--tree` copies a folder, as it is when the job starts, into a new private folder on the machine
 (only changed files travel; `.git`, `__pycache__`, `.state` and `.smk` stay behind); `--out` brings files of that folder back.
 Without `--tree` a local job runs in the current folder. `--wait` passes on the output and ends with the job's exit code: run it
-in the background to be told at the end. Also `queue status [--json]`, `show`, `log`, `wait`, `cancel`, `retry`, `first`,
+in the background to be told at the end. While it waits the client is a small process (`queue_waiter.py`, about 6 MB; not on Windows),
+which reads only the job's log and its end note `logs/ID.end`. Also `queue status [--json]`, `show`, `log`, `wait`, `cancel`, `retry`, `first`,
 `pause [MACHINE]`, `resume [MACHINE]`, `machines`.
+
 A program that queued a job only to hold room for work it runs itself ends it with `queue finish ID CODE`: the job is shown
 as done (CODE 0) or failed with that exit code, not as cancelled. A job that was cancelled before stays cancelled. A job whose command begins with `env QUEUE_HOLD=1` is such a reservation (two equal ones are two jobs, never merged): released with a non-zero code it ends as done and keeps the code, and at its time limit it ends as cancelled (the reservation expired), not as failed.
+Such a program names what does the work with `queue works ID NAME`: a container (that name, or names which start with it and
+`-` or `_`) or `pgid:N`, a process group of the machine of the job. The machine metrics read it and report a quiet job from its
+use; a held place without a name, or whose name is not there, is not checked.
 
 **Rules.**
 
-- Highest `--priority` first, then first come. A small job may pass a big one that waits for room; after `starve_minutes` (10)
-  one machine takes no further job, background jobs included, until the big one has started. `--mem` and `--cpus` reserve room.
+- Highest `--priority` first, then first come. A machine with room starts the next job that fits it. `--mem` and
+  `--cpus` reserve room.
+- A job which must have a machine alone, for example a measurement, is added with `--alone` (`--cpus all` means the same). It
+  takes all processors of the machine it gets; with `--cpus N` only a machine with N processors or more. `--cpus N` without
+  `--alone` is a guess, corrected by measured use, and lets others in where processors are left. A main job which takes all
+  processors of a machine starts only when no other job, background jobs included, runs there, and nothing starts beside it.
+- One machine at a time drains for such a job, only while runs stand before it there: after `starve_minutes` (10) while fewer
+  than `drain_when_waiting` (8; 0: any number) jobs wait, else after 90 minutes.
+- A job passes a drained machine when it is over before the running jobs there end. Until the waiting job has waited
+  `wait_bound_minutes` it also passes when its run time is unknown, the end of the running jobs is unknown, or the machine
+  is under half used; a background job passes then only when the end is unknown. Where a place held for outside work has no
+  known end, a job also passes when it is over within `held_wait_minutes` (10), or has waited that long behind the kept room.
 - A job that no machine may ever run is refused when it is added. `--after` waits for success; a failed one cancels the follower.
 - A job has a time limit (`--minutes`, 60). At the end, at a cancel and at the limit, its whole process group is ended.
 - A job with a confirmed start whose machine stops answering for `lost_after` seconds (120), or is taken out of the machine
@@ -1604,11 +1672,13 @@ as done (CODE 0) or failed with that exit code, not as cancelled. A job that was
 - Only the folders and containers of the queue's own runs are removed. Logs are cut at `log_mb` (5) and, with the finished
   jobs, dropped after `keep_days` (7).
 - A failed job that nobody waits for is posted into the inbox of its project's master.
+- A word of a command longer than 3000 bytes is kept once in `blobs/` beside the queue file, named by its content; the job
+  names it. A file no job names is removed an hour after its last use.
 - Timing values go under `machine.queue`: `interval` (seconds between looks, 12) and the names above.
 
 **Why a job waits.** `queue show ID`, `queue status` and the panel name the reason and the time spent on each: no free place,
 processors, memory, load or pressure, disk, `--only` / `--not` while another machine had room, room kept for another job,
-another job goes first, waits for a faster machine, paused, not reachable, waits for another job.
+another job goes first, paused, not reachable, waits for another job.
 
 **Limits.** A Linux machine reports processor, disk and memory pressure (the share of the last 10 seconds in which some task
 waited). Processor pressure of `max_pressure` (50) or more closes the machine; its load average is then not used, because it
@@ -1619,31 +1689,40 @@ also counts programs that wait for a disk. Set `"pressure": false` on a machine 
 memory, bytes read and written (a container job writes the lines of its cgroup to `.smk-usage` in its folder; else the process
 times count). The last 5 runs of a command of a project replace `--cpus`, raise `--mem` when the measured peak is higher (`--mem` is the least a job is planned with) and predict the run on each machine; a
 machine never used for it is predicted from the machines' measures (processor speed and synced writes, taken weekly while the
-queue has nothing there). A job goes where it ends first and, among machines within 10 %, where it fits the free share best (`best_fit`, off by default: set it to 1 once the run records hold measured memory and disk weights).
+queue has nothing there). A job goes where it ends first and, among machines within 10 %, where it fits the free share best (`best_fit`, off by default: set it to 1 once the run records hold measured memory and disk weights). With `"in_order": 1` in `machine.queue` the order of the list decides instead: a job takes the first machine that can take it now (one it prefers before it), never waits for a later one to end sooner, and no last-resort machine is taken for being quicker. Off by default.
 A measured memory peak limits what shares a machine; a job alone on a machine is judged by its `--mem`. Where the free memory cannot be read, a job with `--mem` above 0 does not start.
 **Grooming.** On every change and at least every 30 seconds all waiting jobs are planned over all machines together: the longest
 first to the machine where it ends first, with up to 6 jobs every order, then single moves, for at most `search_ms`. The plan
 with the least time beyond `wait_bound_minutes` wins, then the least time in which a machine runs nothing while a job it may run
-waits (steps of 90 seconds), then the lowest slowdown. A job waits for a busy machine only when every run time is recorded,
-until `starve_minutes`; after that one machine is also drained for it. Priority and `--after` are always kept, and past
-`wait_bound_minutes` (60) the oldest job goes first, also when another order would leave less idle time:
-`starve_minutes` is no hard limit on the wait, `wait_bound_minutes` is where forcing begins. A run time comes from the last runs of the same command, else of the same title,
-else from `--minutes`.
+waits (steps of 90 seconds), then the lowest slowdown. A job does not wait for a busy machine when another has room for it.
+Priority and `--after` are always kept, and past `wait_bound_minutes` (60) the oldest job goes first, also when another order
+would leave less idle time. A run time comes from the last runs of the same command, else of the same title (a job with
+`--key` has no title entry), else of the same `--kind`, else from `--minutes`.
 
 **Machine wishes.** `--prefer` names machines the plan may leave. `--only` binds with `--why-only` (image, tag, macOS, timing);
 without a reason it counts as `--prefer`, and another machine with the tags and the room may take the job. The job's record
 (`moved`) and the panel say "moved from X to Y, why". `--needs` and `--not` always bind. Say a reason for a job that depends on
 a folder or program of one machine. A running job is never moved; a job that waits again prefers the machine that has its files,
-unless the gain elsewhere exceeds the copy. `--cpus all` takes every processor of the machine the job gets. A `last_resort` machine also
+unless the gain elsewhere exceeds the copy. A `last_resort` machine also
 takes a measured job that is short or writes much, when it would end in under half the time and its load is low.
 
-**Background jobs.** `--background` marks a job nobody waits for. On a machine with cgroup v2 it takes no place and no
-processors (at most `background` of them, 2, bounded by memory and disk), gets the lowest processor weight (the queue sets
-`SMK_QUEUE_CLASS=background` and `SMK_QUEUE_MEM_GB` for a script that starts its own container) and is ended, the youngest
-first, when memory runs below `min_mem_gb`. It then waits again; after three times until the machine runs nothing else. The
-watch ends only the processes of the run and containers named after it. Elsewhere it is a main job. A main job counts on the
-memory that the processes of background jobs hold now, not on what they asked for. Before going back to 15.6.0, let the queue run
-empty: it runs waiting background jobs as main jobs and does not put ended ones back.
+**Background jobs.** `--background` marks a job which is not sensitive to timing. On a machine with cgroup v2 it takes no
+place and no processors (at most `background` of them, 2, bounded by memory and disk), gets the lowest processor weight (the
+queue sets `SMK_QUEUE_CLASS=background` and `SMK_QUEUE_MEM_GB` for a script that starts its own container) and is ended, the
+youngest first, when memory runs below `min_mem_gb`. It then waits again; after three times until the machine runs nothing
+else. The watch ends only the processes of the run and containers named after it. Elsewhere it is a main job. A main job
+counts on the memory that the processes of background jobs hold now, not on what they asked for. Before going back to 15.6.0,
+let the queue run empty: it runs waiting background jobs as main jobs and does not put ended ones back.
+
+Background jobs of the same priority: first those which waited `wait_bound_minutes`, the oldest first; then the job whose
+`--agent` has the fewest jobs running, of equals the oldest (`fair_agents` 0: only the oldest). While an overdue one waits for
+memory that running jobs hold, no younger background job starts on that machine; this holds for one machine at a time.
+
+**Main jobs and their reason.** A job without `--background` is a main job. A job of kind `test` is refused unless it has
+`--background` or `--why-main TEXT`, why it cannot run in the background, with 15 letters or more. `"queue": {"require_why_main": [..]}`
+names the kinds that need a reason (`true`, the default: `test`; `false`: none). Jobs of other kinds and agent jobs need none; a
+reason they give is kept too. `queue show` and the Queue panel name the reason, `queue status` names it for a job that has not ended
+and counts the main jobs of the last 24 hours with their three most frequent reasons.
 
 **Repeats.** The same command, folder and options from the same `--agent` while it waits is one job, and one `cancel` of it
 leaves it for the other caller. With other options the newer job replaces the waiting one, in its place; a job with another
@@ -1680,8 +1759,11 @@ conditions hold and there is room. Off by default. Switch it on in the project's
 | `queue cancel ID`, `queue retry ID` | Remove a waiting job, end a running one (an agent job: the launcher which the queue started is ended while it runs in the foreground; after it has ended or detached, only a process of the run with the run id of that start, matching process id and start time, else end the agent by hand; a launcher of the settings has such a run id only when it takes over `SMK_QUEUE_RUN_ID`); start it again. No retry of an agent job whose agent runs or finished well |
 
 `--when` is a comma separated list, and all of it must hold: `T5` (task done), `Q8` (answered), `Q8=a` (answered with choice a and
-nothing else), `agent JOB` (ended well: exit code 0, `STATUS: DONE`, no question), `job N` (a job of the queue), `date ISO`,
+nothing else), `agent JOB` (ended well: exit code 0, `STATUS: DONE`, no question, its posts to the master read), `job N` (a job of the queue), `date ISO`,
 `version X.Y.Z` (installed), `file PATH`, `patch FILE in DIR` (the patch is in that folder).
+An agent job which ended with `STATUS: DONE` while a post of it to the master is unread is shown as failed with that reason; once
+the master has read the posts (`ack`) it counts as done and its followers start. `queue release ID` of a follower accepts the
+unread posts for this run at once.
 
 **Room.** Before each start the load, the free memory, the free disk and the number of running agents are read. An agent that
 started a short time ago does not show in the load yet, so a share is added for it. A value that cannot be read counts as "no
@@ -1710,7 +1792,7 @@ room"; after 10 minutes the master is told. The keys of `machine.agents`:
 
 ## Context limits and compaction
 
-Every provider has one hard context limit for the master session, one for sub-agents and one for deep research. Each is valid for all models of the provider, so a new model version needs no new setting. There are no soft limits and no limits per model. At the hard limit the master can compact instead of handing over to a new session. The kit's own session statistics can recommend other values. Code: `smk/providers/limits.py` (`role_limit()`), `context_tuning.py`; hook: `main-context-hook.py`. Without `main_context.auto_compact` the hard limit keeps the new-session banner.
+Every provider has one hard context limit for the master session, one for sub-agents, one for deep research and one for reviews. Each is valid for all models of the provider, so a new model version needs no new setting. There are no soft limits and no limits per model. At the hard limit the master can compact instead of handing over to a new session. The kit's own session statistics can recommend other values. Code: `smk/providers/limits.py` (`role_limit()`), `context_tuning.py`; hook: `main-context-hook.py`. Without `main_context.auto_compact` the hard limit keeps the new-session banner.
 
 ### Role limits
 
@@ -1719,10 +1801,13 @@ Every provider has one hard context limit for the master session, one for sub-ag
 | Master session | `master_context` | 150000 |
 | Sub-agent | `agent_context` | 150000 |
 | Sub-agent on deep research | `research_context` | `max` (model window - 34000) |
+| Review agent | `review_context`, or `context_cap.review` in the configuration file | `max` (the largest window the model can have, also above the default window) |
 
 The defaults in this table apply where nothing is saved or configured. A first install saves its own values for some providers ([First install](#providers)).
 
-    "provider_rules": {"claude": {"master_context": 150000, "agent_context": 150000, "research_context": "max"}}
+**Review.** Context limit of review agents. A coding agent that overruns its context goes on from its brief and the changed files; a reviewer loses what it has read, even when the context is compacted, and the review misses faults without showing it. Keep this at max. `--context-limit` of a job wins; a smaller one needs `--context-reason`. Design: "Context overrun: coding and reviews" in `ARCHITECTURE.md`.
+
+    "provider_rules": {"claude": {"master_context": 150000, "agent_context": 150000, "research_context": "max", "review_context": "max"}}
 
 Priority, highest first:
 
@@ -1796,7 +1881,7 @@ A role with fewer than `min_sessions` (3) sessions gets no recommendation, only 
 
 **Applying a recommendation:**
 
-- Dashboard: the Limits dialog of a provider has one row each for Master, Sub-agent and Deep research: the limit in use, the recommendation with the change in cost per request, and an Apply button. Apply saves that role at once and keeps the dialog open. Typed values are saved with "Save limits"; an empty field returns to the default. Deep research has no recommendation: it takes `max` or a number from the host's smallest limit to the model window.
+- Dashboard: the Limits dialog of a provider has one row each for Master, Sub-agent, Deep research and Review (with its description): the limit in use, the recommendation with the change in cost per request, and an Apply button. Apply saves that role at once and keeps the dialog open. Typed values are saved with "Save limits"; an empty field returns to the default. Deep research and Review have no recommendation: they take `max` or a number from the host's smallest limit to the model window (Review: the largest one).
 - CLI: `master.py context-tune --apply PROVIDER:master` or `--apply PROVIDER:agent` (`--dry-run` shows it only).
 - Both write `provider_rules.<provider>.master_context` or `agent_context` into the saved settings. A master limit of Claude Code also moves the compaction window of the host settings file, when the file already holds one. Open sessions need a restart to read it.
 
@@ -1806,7 +1891,7 @@ A role with fewer than `min_sessions` (3) sessions gets no recommendation, only 
 - Rows recorded before the measured restart data existed use estimates. `master.py stats backfill` records them again from the transcripts that still exist.
 - With `context_tuning.enabled`, `main-context-hook.py` recomputes on a prompt when the result is older than `max_age_hours` (24) and the ledger changed since. It changes no limit and no host setting.
 - A provider row of the dashboard shows the badge "New limits" while a role has a recommendation that differs by more than `change_threshold` (10 %) from the limit in use and from the value last shown. Opening the Limits dialog records the shown values in `<state>/context-limits-seen.json` and removes the badge.
-- Prompt cache lifetime: `context-tune` and the Limits dialog show per provider the lifetime in use (the settings file), the choice, the recommendation and how to set it. Claude: `promptCacheTtl` (master) and `subagentPromptCacheTtl` (sub-agents), values `5m` or `1h`; Apply or Save in the dialog writes them, `context-tune --apply-host` too (the dialog's choice, for the sub-agents else `"subagentPromptCacheTtl"` of the config file; no choice = the key is left alone). The recommendation compares, over the sessions of the role with recorded pauses of 5 to 60 minutes (`cache_pauses` in the statistics, at least `min_sessions`), the price of the cache writes with either lifetime. For a session that ran with 5 minutes only, the 5-minute price counts the tokens it did write again, and the rest of the context as read. Rows recorded before need `master.py stats backfill`.
+- Prompt cache lifetime: `context-tune` and the Limits dialog show per provider the lifetime in use (the settings file), the choice, the recommendation and how to set it. Claude: `promptCacheTtl` (master) and `subagentPromptCacheTtl` (sub-agents), values `5m` or `1h`; Apply or Save in the dialog writes them, `context-tune --apply-host` too (the dialog's choice, for the sub-agents else `"subagentPromptCacheTtl"` of the config file). Without a choice the lifetime is `1h`: it is written, also by the installer where the host's settings folder exists, only where the project's and the user's settings hold no value; taking a choice back in the dialog writes `1h`. A measured recommendation of `5m` is shown and never applied by itself. The recommendation compares, over the sessions of the role with recorded pauses of 5 to 60 minutes (`cache_pauses` in the statistics, at least `min_sessions`), the price of the cache writes with either lifetime. For a session that ran with 5 minutes only, the 5-minute price counts the tokens it did write again, and the rest of the context as read. Rows recorded before need `master.py stats backfill`.
 - A `context-limits.json` with limits per model (written by an older version) is ignored, and `context-tune` says so in one line.
 
 ### Compacting at the hard limit (`main_context.auto_compact`)
@@ -1882,7 +1967,17 @@ An opt-in hook (`context-cap-hook.py`, PostToolUse) watches sub-agents. Merge `e
 
 The cap is the sub-agent limit of the provider, or the limit of the job when it has one (see [Role limits](#role-limits)). The dashboard, the hook and `agent-run` use the same value. The hook needs transcript token counts and a host that accepts text after a tool call.
 
-**Limit of one job.** `brief`, `brief-launch` and `agent-add` accept `--context-limit N|research|max`: a token count, the provider's research limit, or the model window - 34000. Jobs on a top or deep model must name it; without it the command stops before it writes anything and shows an example. Mid and light models use the sub-agent limit, and a model without a known tier counts as mid. A value below the host's minimum (Claude Code 100000, others 20000) or above the model window is refused with the allowed range. The brief gives the limit, its reason and the handoff instruction. Continuations (`brief JOB --continue`) and follow-ups inherit the limit unless a new one is given. `agent-run` passes it to the host as the compaction point of that run.
+**Limit of one job.** `brief`, `brief-launch` and `agent-add` accept `--context-limit N|research|max|max-window`: a token count, the provider's research limit, the model window - 34000, or the largest window the host can give the model (see [Larger windows and reviews](#larger-windows-and-reviews)). Jobs on a top or deep model must name it; without it the command stops before it writes anything and shows an example. Mid and light models use the sub-agent limit, and a model without a known tier counts as mid. A value below the host's minimum (Claude Code 100000, others 20000) or above the model window is refused with the allowed range. The brief gives the limit, its reason and the handoff instruction. Continuations (`brief JOB --continue`) and follow-ups inherit the limit unless a new one is given. `agent-run` passes it to the host as the compaction point of that run.
+
+### Larger windows and reviews
+
+- A Codex model has a default window and a larger possible one, both listed in the models file of Codex (`models_cache.json` in `$CODEX_HOME`, else `~/.codex`; the kit's tables are the reserve). `max` stays the default window. A `--context-limit` above the default window, or `max-window`, starts that run with `model_context_window` set to the possible window. Codex compacts at 90 % of a window at the latest, so the highest limit is that point - 34000 (872,000 gives 750,800); a larger number is lowered to it and the brief says so. A number above the possible window is refused.
+- A review (`--kind review`) gets the Review limit without `--context-limit` (default `max`: the largest window of its model), with every provider, also on top and deep models. A smaller limit needs `--context-reason TEXT` (20 to 500 characters).
+- Price: above 272,000 input tokens the list price of the whole request of a gpt-6 model is 2x for input and cache and 1.5x for output. Cost estimates count it per request. A subscription can count differently.
+- `reviews.prefer_codex` (default `false`): a review without `--provider` goes to Codex while Codex is installed and has allowance left.
+- A joint review is at most `batch.review_group` (8) changes, `batch.review_max_kb` (300) KB of diff and `batch.review_max_files` (100) files. `batch review N` refuses a larger group and names the split; `batch review N --split` writes the orders for it. A single change above a limit is reviewed with a warning.
+- A review that `agent-run` or the queue started and that was compacted, or ended at its context limit, never passes: `GATE: PASS` in its report becomes `GATE: NOT COUNTED`, `batch review N --done` refuses its changes and the master gets its findings. Where the session log cannot show this, the verdict is `unknown` and it does not pass either. A joint review (its brief holds or names the `JOINT REVIEW:` line of the review order) is queued again as two parts of about equal size, related changes together; a part that overruns is split again, a single change goes to the master. `reviews.repeat_on_overrun: false` switches the repeat off. See "Context overrun: coding and reviews" in `ARCHITECTURE.md`.
+- Every review writes each fault at once to `faults.md` in its work folder (a fixed line of its brief). A report that names faults beside an empty `faults.md` is not accepted (`faults.md missing`). The reviewer is reminded after 10 minutes, or on passing half of its context, without a new line, and after a compaction its first text names the file (both need the kit's hooks in the host).
 
 Set `context_cap.estimate_per_agent: true` to let briefs without a limit of their own raise it using recent runs of the same kind or category. The estimate uses peak context when recorded, falls back to recorded token usage and adjusts for comparable planned duration or recorded change size when available. Without comparable data the sub-agent limit applies. The model window - 34000 is the upper bound.
 
@@ -2165,6 +2260,8 @@ Beside these lines of the page, **Apply** shows the command and, on a second pre
 
 The same panel shows a hint for each optional developer tool that is not found: `rg` (ripgrep, text search), `ugrep` (archives, fuzzy search), `ast-grep` (code by its structure) and `hyperfine` (run times of commands). The kit never needs or runs them. The tools are searched in the dashboard's `PATH` and that of a login shell (Windows: the registry `PATH`), at most every 10 minutes. macOS with Homebrew and Windows with winget: **Apply** shows the command and, on a second press, runs it (one install at a time, stopped after 10 minutes; the panel shows the end of the output and the exit code). Linux: the package manager's command is only shown, since it needs `sudo`. Without a package manager or a package: the project page. `"tool_hints": {"ignore": ["ugrep"]}` silences single tools, `"tool_hints": false` all; no hints with the environment variable `SMK_NO_TOOL_HINTS=1` or `CI`.
 
+**`.smk` out of backups and indexes.** `.smk` holds databases and agents' work files that change all the time. The panel warns when a registered project's `.smk` is copied by the system backup or indexed: macOS asks `tmutil isexcluded` and `mdfind -onlyin`; Windows reads the attribute "not content indexed" with `attrib` (File History is only named in the text); Linux shows a hint when `updatedb` is present and `PRUNENAMES` lacks `.smk` (the `sudo` edit is never run). Apply runs `tmutil addexclusion` or `attrib +I` on the registered folders only, after a preview, and checks again; Spotlight has no such command (System Settings > Spotlight > Search Privacy). An excluded folder is not in the backup: work of agents that is not merged yet, the master's files and the databases then exist only once. Nothing is excluded without the click. The result is kept for 10 minutes; a new `.smk` is checked at once. Editors (VS Code family, JetBrains, Zed, Sublime Text, pyright) are only looked at: each project whose editor does not exclude `.smk` gives the master one inbox item per state, with the usual setting. `master.py exclude-check` (or `kit_cli.py exclude-check --dir PROJECT`) prints the same and exits 1 when something is open or could not be checked. `"tool_hints": false`, or `"smk-exclude"` in its `ignore` list, silences the warning and the inbox items.
+
 Read `master.py inbox` after takeover. The `master-hooks` post identifies the receiving master and fence and lists each settings path, result, command count and events. Inspect the files before trusting them in the host. Changes may require a reload. The old text of each changed file lies in the [side folder](#side-files) of its folder. Invalid or linked settings are reported individually and left alone. A failed merge does not undo the claim.
 
 Hooks connect the kit to the host. Copy the entries from the provider files in `session-master-kit/templates/` (`hooks.claude.example.json`, `hooks.claude.windows.example.json`, `hooks.codex.example.json`, `hooks.antigravity.example.json`, `hooks.cursor.example.json`, `hooks.windsurf.example.json`, `hooks.devin-desktop.example.json`, `hooks.copilot.example.json`), or use `smk setup`. More examples are in `examples/hooks/` (for example `claude.settings.hooks.example.json` and its `.windows.` variant, which match the Claude Code template). Validate a settings file after editing (a broken file silently disables every hook). Hooks may take effect only in sessions started after the change.
@@ -2203,15 +2300,19 @@ The Gemini program is Antigravity CLI `agy` (macOS: `brew install --cask antigra
 
 Environment variables of the hooks: `MAIN_CONTEXT_POLICY_BUDGET` (seconds, default 3) bounds the provider policy part of the prompt hook (the context banner is still emitted when it does not finish), `SMK_QUOTA_CACHE_ONLY=1` makes quota reads use cached values only, `MASTER_NO_PLUGINS=1` loads no plugin, `MASTER_NO_INBOX_HINT=1` and `MASTER_NO_BUILD_CHECK=1` silence the matching `claim` lines.
 
+### Evidence at `agent-done`
+
+`agent-done` refuses to close a job that finished (its status file ends with `STATUS: DONE`, or its final report was kept as `report.md` in the work folder) without what its brief asks for: the line `Hard rules read:` among the first five lines of the status file, and in a kept report (or the status file) the fields `JUDGEMENT CALLS` and `QUESTIONS`. No check for `STATUS: FAILED`, `HANDOFF` or `BLOCKED`, `--result bad|partial`, `--force` or a job without a brief. `brief JOB --continue` names the `faults.md` of the work folder where there is one.
+
 ### Docs first
 
-With the setting `docs_first` (on for a new project from its first install; off otherwise, an upgrade changes nothing) the pre-tool hook `hook` refuses a sub-agent's first change of a code file until its session has searched with `doc-search.py` or `code-search.py` (`q`, `section`, `outline`, `def`, `callers`, `uses`, `refs`, `hier`), or opened a file of `docs/` other than the hard rules, a brief or a status file. The refusal names the rule and the search to run. After one look-up the way is free for the whole session, also after a compaction or a resume; each agent is counted on its own. Set `"docs_first": true` to switch it on, `false` to switch it off.
+With the setting `docs_first` (on for a new project from its first install; off otherwise, an upgrade changes nothing) the pre-tool hook `hook` refuses a sub-agent's first change of a code file until its session has searched with `doc-search.py` or `code-search.py` (`q`, `section`, `outline`, `def`, `callers`, `uses`, `refs`, `hier`), or opened a file of `docs/` other than the hard rules, a brief or a status file. The refusal names the rule and the search to run. A look-up counts for the project it was made for: `--project KEY` of the search (else the job's or the folder's project), or the project of the opened document; `--project all` counts for every project. After one look-up the way is free in that project for the whole session, also after a compaction or a resume; each agent is counted on its own. Set `"docs_first": true` to switch it on, `false` to switch it off.
 
 - Never refused: the master and other plain sessions, documents, briefs, status files, `.smk/`, files in the agent's work folder, files outside the registered projects, projects without `docs/`, reads and commands that write no code file.
 - A search counts when it is run, whatever it finds. A search in the same command as the first code change does not count for that command: run it on its own.
 - Seen: searches and reads of `docs/` in shell commands (`cat`, `head`, `tail`, `sed`, `awk`, `grep`, `rg` and similar; only a file operand counts, not a pattern, a script or an option value, and with an option the check does not know it may not count: search then), and the `Read` and `Grep` calls in an agent's own Claude Code transcript. On other hosts a file opened with the host's read tool is not seen: search instead.
 - Not seen: a program that writes files itself, and the native sub-agents of hosts that do not name them in the hook input (Codex, Cursor, Copilot, Windsurf, Devin Desktop); agents started by the kit are checked on every host.
-- Records: one empty file per agent in `<state folder>/docs-first/`. A call is refused only when a file proves that the record can be saved, and no link is followed when writing; otherwise the check has failed. A check that fails lets the call go on, with a line in the hook error log ([When a safety check cannot run](#when-a-safety-check-cannot-run)).
+- Records: one empty file per agent and project in `<state folder>/docs-first/`. A call is refused only when a file proves that the record can be saved, and no link is followed when writing; otherwise the check has failed. A check that fails lets the call go on, with a line in the hook error log ([When a safety check cannot run](#when-a-safety-check-cannot-run)).
 
 ### Hook notices
 
@@ -2346,7 +2447,7 @@ Override individual kinds with a top-level setting such as `"agent_kind_tiers": 
 
 The working directory defaults to the project. With `--root DIR`, keep absolute paths into the original project out of the brief except for the status, work and index paths and the instruction to read the configured hard rules first. Project wrappers can pass `--work-dir DIR`, `--status FILE` and `--ground-rules FILE`. Registered work and status paths must agree with these options. Use `--provider-arg=ARG` once per additional provider argument. The launcher rejects conflicting permission, output and session options.
 
-**Top and deep models** need a reason and a context limit, with every provider: `--model-reason TEXT` (20 to 500 characters; a brief's `MODEL: ... (reason: ...)` line counts) and `--context-limit N|research|max` (the limit of a registered brief or its `CONTEXT:` line counts). `--context-limit` also works on a follow-up.
+**Top and deep models** need a reason and a context limit, with every provider: `--model-reason TEXT` (20 to 500 characters; a brief's `MODEL: ... (reason: ...)` line counts) and `--context-limit N|research|max|max-window` (the limit of a registered brief or its `CONTEXT:` line counts). `--context-limit` also works on a follow-up.
 
 **Ground rules** are the kit template plus the lines the provider adds. A file or `false` in `agent_ground_rules`, or `--ground-rules FILE`, replaces both. `"agent_kind_efforts": {"gpt": {"sweep": "medium", "code": "high"}}` sets the effort by provider and job kind; `--effort` and a brief's `EFFORT:` line win.
 
@@ -2404,7 +2505,7 @@ To disable the sandbox for this project, add the following top-level setting to 
 
 **Warning** — `off` selects `--sandbox danger-full-access`. The agent can write everywhere your account can and use the internet. Both modes put a read-only git guard first on PATH. It prevents accidents only. An absolute path to git bypasses it. Invalid values produce a diagnostic and use `workspace`. The Codex `helper ask` command stays read-only.
 
-The default work folder is `tooling.agent_cache_dir/JOB` or `<state>/agents/JOB`. Inspect `prompt.md`, `codex.log`, `agy.log`, `claude.log` or `kimi.log`, and the final `report.md`. Gemini keeps numbered follow-up and continuation prompts and the latest stdout and stderr in `agy.json` and `agy.err`. Kimi captures its diagnostic output in `kimi.stderr.log`. The launcher prints the exit code, token count, elapsed seconds and report. It appends one record per run to `<state>/agent-runs.jsonl`, including usage across continuations. Use `--runs-log FILE` for a second JSONL destination.
+The default work folder is `.smk/agents/JOB` of the job's project (`tooling.agent_cache_dir/JOB` when that is set). Inspect `prompt.md`, `codex.log`, `agy.log`, `claude.log` or `kimi.log`, and the final `report.md`. Gemini keeps numbered follow-up and continuation prompts and the latest stdout and stderr in `agy.json` and `agy.err`. Kimi captures its diagnostic output in `kimi.stderr.log`. The launcher prints the exit code, token count, elapsed seconds and report. It appends one record per run to `<state>/agent-runs.jsonl`, including usage across continuations. Use `--runs-log FILE` for a second JSONL destination.
 
 After queued messages, the launcher can finish the current unarchived job once the worker exits, the run and launcher still match, history is saved and there is a final status (or a successful `sweep` with no status file). Check the outcome. For incomplete runs reconcile the evidence before manual `agent-done`. Keep manual usage and verdict records where required. Task review, approval, closure and work-folder cleanup remain separate.
 
@@ -2829,3 +2930,17 @@ CPU time covers the script in its own interpreter. Timings are observations with
 - Archiving a session does not end its process; the user closes tabs.
 - Hooks in `.claude/settings.json` may only take effect in sessions started after the change.
 - Plugins run in the `master.py` process with its permissions; the kit does not sandbox them.
+
+## Work folders in .smk
+
+Layout of each project: `.smk/db` (databases), `.smk/agents/JOB` (everything of one job: copies, patches, reports, pictures; temporary files in `JOB/tmp`), `.smk/tmp` (short files of kit commands); the home project also has `.smk/master` (the master's work files). `.smk` hides itself from git with its own `.gitignore`; the search indexes and `copy` leave it out, so a copy never holds another `.smk`.
+
+- **Jobs started before** keep their folder: the kit reads `<state>/agents`, `tooling.agent_cache_dir` and `tooling.old_agent_dirs` (a list of folders; the clean-up deletes nothing there) beside `.smk/agents`. Nothing is moved. A link in the place of `.smk`, `.smk/agents` or `JOB` is refused.
+- **Temporary files:** `agent-run` sets `TMPDIR`, `TMP`, `TEMP`, `SQLITE_TMPDIR`, `GOTMPDIR`, `CLAUDE_CODE_TMPDIR` and `-Djava.io.tmpdir` (in `JAVA_TOOL_OPTIONS`) to `JOB/tmp`. Where that path is too long for a Unix socket the folder is `.smk/tmp/<8 hex digits>`.
+- **`agent-done`** deletes the temporary folder that `agent-run` made for the job, when the job is closed and no process uses the folder. Everything else stays: copies (the command names the path), reports, patches and pictures.
+- **Write check** (hooks): an agent started by `agent-run` writes below its job folder, to its status file and to the files its brief names: absolute paths and paths from its working folder. Folders do not count, nor a sentence that says read-only, "do not change" or only "read". A new run starts with the files of its own brief; a follow-up adds to them. The claimed master writes below `.smk/master`, to `docs/`, `tools/` and top-level `*.md` of the projects, the state folder, `git_write_repos`, memory folders, places in `work_zone.master_write` (patterns relative to a project, or absolute paths) and places allowed with `master.py write-allow`. A program that writes files itself is not seen.
+- **Shared copies:** `cp -c`, `cp --reflink` and `ditto --clone` are refused for agents and the master unless the target lies in a `.smk` folder. The `copy` command and `--work-dir` refuse a target outside `.smk`, `copies.dir`, `tooling.agent_cache_dir` and the state folder.
+- **Commands:** `copy`, `brief --write`, `merge-patches`, `merge-copies --target`, `state-rebuild --to` and `--work-dir` refuse a target outside their allowed places by themselves, without hooks too.
+- **Switch off:** `"work_zone": {"enabled": false}`. The environment variable `SESSION_MASTER_WORK_ZONE=off` is for the kit's test fixtures only: it counts only for a kit project below a temporary folder, in the commands only for a target below one too.
+- **Disk use:** `master.py disk-use [--json]` prints what deleting each folder would free (macOS: APFS private size; other systems: allocated blocks; hard-linked files count nothing). The queue panel of the dashboard shows the last numbers, measured in the background; a file that grew is seen after a day at the latest, by the command at once. `master.py outside` lists work files that lie outside `.smk`.
+- **IDE:** exclude `.smk/` from indexing (IntelliJ: Mark Directory as Excluded; VS Code: `"files.watcherExclude"` and `"search.exclude"`; Eclipse: resource filter).

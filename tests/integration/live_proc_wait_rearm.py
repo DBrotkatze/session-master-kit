@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Session-master kit 9.9.0 tests, any OS (Python 3.8+, stdlib only): q-add option-label warning, q-add --supersedes,
+"""Session-master kit 9.9.0 tests, any OS (Python 3.12+, stdlib only): q-add option-label warning, q-add --supersedes,
 "context_cap_hook": "off" silences the claim warning, proc-wait re-arm hint after SIGTERM (not on Windows), template/doc texts.
 Run via integration/run.py --only live-proc-wait-rearm"""
 import atexit
@@ -34,12 +34,6 @@ def run(*args):
 	"""Run master.py ARGS in the temp project; return (exit code, stdout, stderr)."""
 	r = subprocess.run([sys.executable, "-I", M] + list(args), stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=ENV, cwd=P, timeout=120)
 	return r.returncode, r.stdout.decode("utf-8", "replace"), r.stderr.decode("utf-8", "replace")
-
-
-def text(path):
-	"""Return the text of the file at PATH."""
-	with open(path, encoding="utf-8") as f:
-		return f.read()
 
 
 rc, out, err = run("claim", "tester")

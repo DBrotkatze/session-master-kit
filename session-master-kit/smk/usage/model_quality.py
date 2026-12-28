@@ -4,7 +4,6 @@ import argparse
 import json
 import os
 import re
-import sys
 import time
 
 from smk.base import platform_compat as PC

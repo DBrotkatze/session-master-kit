@@ -131,7 +131,7 @@ def check_write(events, pid):
 		return
 	_record()	# the baseline is older than the first author message saved from now on
 	numbers = [int(ev["id"]) for ev in questions if str(ev.get("id")).isdigit() and (
-		ev["event"] in ("reply", "reopen", "handled") or ev["event"] == "notice" and "task" not in ev or ev["event"] == "edit" and "text" in ev
+		ev["event"] in ("reply", "reopen", "handled", "merge") or ev["event"] == "notice" and "task" not in ev or ev["event"] == "edit" and "text" in ev
 		or ev["event"] in ("close", "answer") and ev.get("closure") == "master")]
 	if not _dashboard():
 		refuse(numbers, pid)

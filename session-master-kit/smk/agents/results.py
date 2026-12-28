@@ -80,6 +80,7 @@ def finish_agent(job, reason, line=None, *, decorated=False, expected=None, forc
 	`agent-done` only. Work folders are not touched here: callers that may delete them do it afterwards."""
 	now = timefmt.format_local()
 	names, ended, send, update = {job}, [], reason == "agent-done", False
+	os.makedirs(os.path.dirname(master_lock.GUARD), exist_ok=True)
 	with open(master_lock.GUARD, "a+") as g:
 		locking.lock_ex(g)
 		procs = running.read_procs()
@@ -328,12 +329,28 @@ def _done_close(a):
 			_submod("ledger")._item_event_saved(a.saved["size"])
 
 
+def _done_next(name, reg):
+	"""Save the start versions of the job's patches and join its patch to the next version (before the work folder goes)."""
+	entry = next((e for e in reversed(reg) if e.get("work_dir")), None)
+	if entry is None:
+		return
+	try:
+		t0 = timefmt.parse_local(entry["added"]) if entry.get("added") else None
+		for line in signals.agent_next(entry.get("agent") or name, entry.get("project_id") or "home", entry["work_dir"],
+		                                       t0 - 1 if t0 is not None else None):
+			print(line)
+	except Exception as ex:	# the next version is a help only: the agent is done whatever happens here
+		print("WARNING: next version: %s" % ex, file=sys.stderr)
+
+
 def _done_finish(a):
 	"""Last steps: index use, clean-up of the work folder, stats brief, build hint."""
 	handoff, name, reg = a.handoff, a.name, a.reg
 	if not _current_run(name, reg):
 		return
 	_submod("index_use").done(name, reg)
+	if not handoff:
+		_done_next(name, reg)
 	if a.stats and os.environ.get("MASTER_NO_STATS") != "1":
 		try:
 			run_stats(["brief"])
@@ -348,6 +365,51 @@ def _done_finish(a):
 		signals.complete(name)	# removes the work folder and the copy of this agent when nothing keeps them; its decision is the last line
 
 
+READ_LINE = "Hard rules read:"	# a brief that holds it asks for this line at the top of the status file
+REPORT_FIELDS = (("JUDGEMENT CALLS", "JUDGEMENT CALLS"), ("QUESTIONS: none", "QUESTIONS"))	# (the brief asks with, the report holds)
+
+
+def _read_text(path):
+	"""The text of the file PATH, "" without one."""
+	try:
+		with open(path, encoding="utf-8", errors="replace") as stream:
+			return stream.read(1 << 20)
+	except (OSError, TypeError):
+		return ""
+
+
+def _done_evidence(a):
+	"""Refuse to close a job that finished (its status file says so, or its final report was kept) without what its brief asks for: the hard rules line at the top of the status file and, where the
+	final report was kept (report.md of the work folder), its fields. Not for a handoff, a FAILED job, --result bad or partial, --force."""
+	entry = a.reg[-1] if a.reg else {}
+	if a.handoff or a.force or a.result in ("bad", "partial") or not entry.get("status"):
+		return
+	path = status_files.status_abspath(entry)
+	if re.match(r"STATUS: (FAILED|HANDOFF|BLOCKED)\b", PC.latest_agent_status(path, decorated=True) or ""):
+		return
+	work = entry.get("work_dir") or ""
+	report = _read_text(os.path.join(work, "report.md")) if work else ""
+	if not report and not status_files.status_final(path, decorated=True):	# nothing says that the agent finished
+		return
+	briefs = [entry.get("brief_path"), status_files.find_brief(entry.get("agent") or a.name, status_files.entry_key(entry)),
+	          work and os.path.join(work, "brief.md")]
+	brief = next((text for text in (_read_text(p) for p in briefs if p) if text), "")
+	status = _read_text(path)
+	missing = []
+	if READ_LINE in brief:
+		top = [line.lstrip("-*#> _`\t") for line in status.splitlines() if line.strip()][:5]
+		if not status:
+			missing.append("no status file %s" % entry["status"])
+		elif not any(line.startswith(READ_LINE) for line in top):
+			missing.append("no line `%s ...` at the top of %s" % (READ_LINE, entry["status"]))
+	if report:
+		missing += ["no %s in the report or the status file" % field for asked, field in REPORT_FIELDS
+		            if asked in brief and not re.search(r"(?m)^\W*%s\b" % field, report + "\n" + status)]
+	if missing:
+		raise KitError("agent-done %s: the brief asks for what is missing: %s. Let the agent add it, or check its work yourself and close with "
+		               "--force; for a job that did not deliver, --result bad or partial." % (a.name, "; ".join(missing)))
+
+
 def agent_done(name, tokens=None, model=None, kind=None, task=None, seconds=None, duration_ms=None, files=None, plus=None, minus=None, assets=None, result=None, rework=None, note=None, *, stats=True, run_id=None, force=False):
 	"""task (10.2.0): "N[,N]" task numbers; explicit wins, else the tasks of the registry entry (agent-add/brief --task). With known
 	tokens or time, every linked task gets a "tokens" event in the tasks ledger (task_tokens_add). Time (10.2.0): --seconds /
@@ -356,6 +418,7 @@ def agent_done(name, tokens=None, model=None, kind=None, task=None, seconds=None
 	a.force = force
 	_done_parse(a)
 	_done_registry(a)
+	_done_evidence(a)
 	_done_tokens(a)
 	if not a.run_id and a.reg:	# an unregistered name is recorded under the guard, after the registry is checked
 		_done_record(a)

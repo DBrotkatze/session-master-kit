@@ -1364,7 +1364,7 @@ document.addEventListener('alpine:init', function () {
       applyClock(key, clock) {
         const data = this.panels[key].data;
         const apply = (own, now) => {
-          for (const row of own.open || []) if (now.rows?.[row.id]) Object.assign(row, now.rows[row.id]);
+          for (const row of own.open || []) if (now.rows?.[row.id]) { delete row.progress_elapsed_seconds; Object.assign(row, now.rows[row.id]); }
           if (own.task_loop && now.observed) own.task_loop.observed = now.observed;
           for (const r of own.task_loop?.recurring || []) Object.assign(r, now.recurring?.[r.id]);
           if (own.verification && 'verified' in now) own.verification.last_verified = now.verified;
@@ -2430,6 +2430,7 @@ document.addEventListener('alpine:init', function () {
         return !this.questionWaits(q) && (q.turn === 'answered' || (q.turn === 'author' && q.master_replied && !q.approval) || (!!q.notice && !q.read));
       },
       questionState(q) {
+        if (q.merged_into) return 'Closed (merged)';
         if (q.turn === 'author' && this.questionHasReply(q)) return 'Needs your choice';
         if (this.questionWaits(q)) return 'Waiting for master';
         return { answered: 'Answered', author: 'Your turn', closed: 'Closed' }[q.turn];
@@ -2522,7 +2523,7 @@ document.addEventListener('alpine:init', function () {
         });
       },
       // An open approval takes its review buttons only; an archived question takes nothing.
-      canWrite(q) { return !q.archived && !(q.open && q.approval); },
+      canWrite(q) { return !q.archived && !q.merged_into && !(q.open && q.approval); },
       /** Share a saved bookmark between the list and any open dialog without touching its draft. */
       async toggleQuestionBookmark(q) {
         if (this.busy || !q.can_bookmark) return;
@@ -2557,7 +2558,7 @@ document.addEventListener('alpine:init', function () {
         const m = this.modal;
         if (m.kind !== 'question' || this.hiding) return;
         const q = m.question, row = this.questionRow(q.id);
-        if (!force && row?.revision === q.revision && row.attachment_count === q.attachment_count) {
+        if (!force && row?.revision === q.revision && row.attachment_count === q.attachment_count && row.link_count === q.link_count) {
           q.bookmarked = row.bookmarked;
           q.read = row.read;
           q.decision_export = row.decision_export;
@@ -2671,32 +2672,126 @@ document.addEventListener('alpine:init', function () {
         finally { this.busy = false; }
         this.showLastMessage(m);
       },
-      questionPictureUrl(picture) {
-        return API + '/questions/' + this.modal.question.id + '/pictures/' + picture.index;
+      // ID: the question the picture or file belongs to, when it is not the one of the dialog (a merged question).
+      questionPictureUrl(picture, id = this.modal.question.id) {
+        return API + '/questions/' + id + '/pictures/' + picture.index;
       },
-      questionFileUrl(reference) {
-        return API + '/questions/' + this.modal.question.id + '/file?reference=' + encodeURIComponent(reference);
+      questionFileUrl(reference, id = this.modal.question.id) {
+        return API + '/questions/' + id + '/file?reference=' + encodeURIComponent(reference);
       },
       // Without the library the question texts show as plain text.
       markdownReady() { return !!window.marked?.Marked; },
-      showMarkdown(element, text, parts) {
-        const html = mdRender(text, parts, (reference) => this.questionFileUrl(reference));
+      showMarkdown(element, text, parts, id) {
+        const html = mdRender(text, parts, (reference) => this.questionFileUrl(reference, id));
         if (element._markdown === html) return;	// an unchanged text keeps its selection and table scroll
         element.innerHTML = element._markdown = html;
       },
-      markdownClick(event) {
+      markdownClick(event, id) {
         const link = event.target.closest('a[data-ref]');
-        if (link) this.openQuestionPath(event, link.dataset.ref);
+        if (link) this.openQuestionPath(event, link.dataset.ref, id);
       },
       /** A Markdown file keeps the link's own action: its text in a new browser tab.
        *  Open a saved path on the dashboard host without changing the question or its draft. */
-      async openQuestionPath(event, reference) {
+      async openQuestionPath(event, reference, id = this.modal.question.id) {
         if (/\.md$/i.test(reference) || event.button !== 0 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
             !['localhost', '127.0.0.1', '::1', '[::1]'].includes(window.location.hostname)) return;
         event.preventDefault();
         try {
-          await api('POST', '/questions/' + this.modal.question.id + '/open-path', { reference, server_id: this.meta.server_id });
+          await api('POST', '/questions/' + id + '/open-path', { reference, server_id: this.meta.server_id });
         } catch (e) { this.toast(e.message, 'danger'); }
+      },
+      // ---- merge and split ----
+      openMerge(id = 0) {
+        const m = this.modal;
+        m.split = null;
+        m.merge = { query: '', items: null, chosen: null, loading: false, error: '' };
+        if (id) return this.chooseMerge(id);
+        this.$nextTick(() => document.getElementById('merge-query')?.focus());
+      },
+      chooseSimilar(select) {
+        const id = Number(select.value);
+        select.value = '';
+        if (id) return this.openMerge(id);
+      },
+      cancelMerge() {
+        this.modal.merge = null;
+        this.$nextTick(() => document.getElementById('merge-open')?.focus());
+      },
+      async searchMerge() {
+        const m = this.modal, merge = m.merge, query = merge.query.trim();
+        if (!query || merge.loading) return;
+        merge.loading = true;
+        merge.error = '';
+        merge.chosen = null;
+        try {
+          const data = await api('GET', '/questions/search?q=' + encodeURIComponent(query) + '&for=' + m.question.id, undefined, false, READ_TIMEOUT_MS);
+          if (this.modal !== m || m.merge !== merge) return;
+          merge.items = data.items.slice(0, 20);
+          merge.error = data.busy ? 'The search is busy: try again.' : '';
+        } catch (e) { merge.error = e.message; } finally { merge.loading = false; }
+      },
+      async chooseMerge(id) {
+        const m = this.modal, merge = m.merge;
+        merge.error = '';
+        try {
+          const other = await api('GET', '/questions/' + id);
+          if (this.modal !== m || m.merge !== merge) return;
+          merge.chosen = other;
+          this.$nextTick(() => {
+            const button = document.getElementById('merge-confirm');
+            button?.scrollIntoView({ block: 'nearest' });
+            button?.focus({ preventScroll: true });
+          });
+        } catch (e) { merge.error = e.message; }
+      },
+      async confirmMerge() {
+        const m = this.modal, q = m.question, merge = m.merge, other = merge?.chosen;
+        if (!other || this.busy) return;
+        const body = { other: other.id, revision: q.revision, other_revision: other.revision };
+        const saved = await this.act('POST', '/questions/' + q.id + '/merge', body);
+        if (this.modal !== m) return;
+        if (!saved) { merge.error = m.error; return; }	// a cancelled search has no line of its own: the dialog shows the error
+        if (m.merge === merge) m.merge = null;
+        await this.refreshQuestion(true);
+      },
+      startSplit() {
+        const m = this.modal;
+        if (!m.answer.trim()) return;
+        m.merge = null;
+        m.split = { title: m.answer.trim().split('\n')[0].slice(0, 90) };
+        this.$nextTick(() => document.getElementById('split-title')?.select());
+      },
+      cancelSplit() { this.modal.split = null; },
+      async confirmSplit() {
+        const m = this.modal, q = m.question, text = m.answer;
+        if (!m.split || this.busy || !text.trim()) return;
+        const saved = await this.act('POST', '/questions/' + q.id + '/split', { text, title: m.split.title, revision: q.revision });
+        if (!saved || this.modal !== m) return;
+        m.split = null;
+        m.answer = '';
+        await this.refreshQuestion(true);
+        if (this.modal === m) await this.openQuestion(saved.question_id);
+      },
+      mergedTabs() { return this.modal.question.merged || []; },
+      // The tab of a merged question loads it once; it is shown whole and read only.
+      async showMerged(id) {
+        const m = this.modal;
+        m.tab = m.tab === id ? 0 : id;
+        if (!m.tab || m.tabs?.[id]) return;
+        try {
+          const question = await api('GET', '/questions/' + id);
+          if (this.modal === m) m.tabs = { ...m.tabs, [id]: question };
+        } catch (e) { m.error = e.message; }
+      },
+      // Arrow keys, Home and End move between the tabs of the merged questions.
+      tabKey(event) {
+        const tabs = [...event.currentTarget.querySelectorAll('[role="tab"]')], at = tabs.indexOf(event.target);
+        const to = { ArrowLeft: at - 1, ArrowRight: at + 1, Home: 0, End: tabs.length - 1 }[event.key];
+        if (at < 0 || to === undefined) return;
+        event.preventDefault();
+        const next = tabs[(to + tabs.length) % tabs.length];
+        next.focus();
+        if (next.getAttribute('aria-selected') !== 'true') next.click();
       },
       // Splits a text at its question numbers ("waits for Q15"), so the page can show each number as a link to the question dialog.
       questionParts(text) {
@@ -2714,7 +2809,7 @@ document.addEventListener('alpine:init', function () {
         try {
           const question = await api('GET', '/questions/' + m.id);
           if (waiting && (this.modal !== m || this.hiding)) return;	// closed, or another dialog is open now
-          this.openModal('question', { question, answer: question.options.includes(m.answer) ? m.answer : '', topic: question.topic, option: '', titleEdit: false, titleDraft: '', showEarlier: false, from: firstShownMessage(question.messages) });
+          this.openModal('question', { question, answer: question.options.includes(m.answer) ? m.answer : '', topic: question.topic, option: '', titleEdit: false, titleDraft: '', merge: null, split: null, tab: 0, tabs: {}, showEarlier: false, from: firstShownMessage(question.messages) });
           if (waiting) this.followEnd(this.modal);
           this.markOpenedRead(question);
         } catch (e) { if (!waiting) this.toast(e.message, 'danger'); else if (this.modal === m) m.error = e.message; }
@@ -2754,7 +2849,7 @@ document.addEventListener('alpine:init', function () {
         const enabled = this.catalog().filter(function (x) { return x.id === pc.id ? on : x.enabled; }).map(function (x) { return x.id; });
         if (!enabled.length) { this.toast('Select at least one provider.', 'danger'); if (box) box.checked = !on; this.refresh(); return; }
         const body = { enabled_providers: enabled, follow_master_only: false };
-        if (on && !pc.is_master && !(pc.instructions || '').trim() && !(pc.complexity || '').trim()) body.apply_default_rules = [pc.id];
+        if (on && !pc.is_master) body.apply_default_rules = [pc.id];	// the server fills only what is not saved
         this.act('PATCH', '/settings', body);
       },
       settings(body, okText) { return this.act('PATCH', '/settings', body, okText); },
@@ -2925,7 +3020,7 @@ document.addEventListener('alpine:init', function () {
       },
       cacheText(c) {
         if (!c.offered) return c.note + (c.recommended ? ' (recommended ' + c.recommended + ')' : '');
-        return 'In use: ' + (c.in_use || 'host default') + '. Recommended: ' + (c.recommended || 'none yet') + '. ' + c.reason;
+        return 'In use: ' + (c.in_use || 'host default') + (c.chosen ? '' : '. No choice: 1 hour is written where none is set') + '. Recommended: ' + (c.recommended || 'none yet') + '. ' + c.reason;
       },
       // The Apply button of one cache lifetime: saves and writes the recommended value at once.
       async applyCache(r) {

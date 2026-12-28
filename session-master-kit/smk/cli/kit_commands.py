@@ -291,6 +291,11 @@ def cmd_recurring(name, args):
 	sys.exit(_submod("recurring_nudges").cli(args))
 
 
+def cmd_daily_check(name, args):
+	"""daily-check [--all] [--run]: the largest losses of the last 7 days and the suggestions made from them."""
+	sys.exit(_submod("daily_check").cli(args))
+
+
 def cmd_maintenance(name, args):
 	"""maintenance [--dry-run] [--part NAME[,NAME]]: the periodic maintenance parts by hand."""
 	sys.exit(_submod("maintenance").cli(args))

@@ -75,11 +75,11 @@ class Contract(unittest.TestCase):
 		self.assertEqual(defaults, dict(claude=None, gpt=None, gemini=180, kimi=60))
 
 	def test_gemini_five_hour_window(self):
-		"""The short window refuses below 2% and only there."""
+		"""The short window refuses below 5% and only there."""
 		gemini = providers.get_provider("gemini")
-		low = {"windows": [{"slot": "gemini-5h", "remaining_pct": 1}]}
-		self.assertIn("1% remaining", gemini.agent_quota_refusal(low))
-		self.assertEqual(gemini.agent_quota_refusal({"windows": [{"slot": "gemini-5h", "remaining_pct": 2}]}), "")
+		low = {"windows": [{"slot": "gemini-5h", "remaining_pct": 4}]}
+		self.assertIn("4% remaining", gemini.agent_quota_refusal(low))
+		self.assertEqual(gemini.agent_quota_refusal({"windows": [{"slot": "gemini-5h", "remaining_pct": 5}]}), "")
 		self.assertEqual(providers.get_provider("claude").agent_quota_refusal(low), "")
 
 	def test_no_provider_name_in_a_condition(self):
@@ -138,7 +138,8 @@ class Launch(unittest.TestCase):
 		return self.run_job(job, self.brief, "--provider", provider, *extra, *args)
 
 	def work(self, job):
-		return self.state / "agents" / job
+		added = self.other / ".smk" / "agents" / job	# a job of the added project works below its .smk
+		return added if added.is_dir() else self.root / ".smk" / "agents" / job
 
 	def argv(self, job):
 		return json.loads((self.work(job) / "argv.json").read_text(encoding="utf-8"))

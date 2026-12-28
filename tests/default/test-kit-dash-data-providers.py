@@ -260,9 +260,11 @@ def test_t145_3_running_agent_without_label_matches_its_transcript():
 
 def test_subagent_work_folder_in_context_panel():
 	"""T170: the sub-agent row shows its registry work_dir (path + size) and `Work folder: —` when the entry has none."""
-	assert F.api("/panels/context")["context"]["subagents"][0]["work_dir"] == ""
 	procs_path = os.path.join(F.STATE, "procs.json")
 	entries = json.load(open(procs_path, encoding="utf-8"))
+	entries[0].pop("work_dir", None)
+	with F.changed_files({procs_path: json.dumps(entries)}):
+		assert F.api("/panels/context", fresh=True)["context"]["subagents"][0]["work_dir"] == ""
 	wd = os.path.join(F.PROJ, "docs", "agent-status")
 	entries[0]["work_dir"] = wd
 	with F.changed_files({procs_path: json.dumps(entries)}):

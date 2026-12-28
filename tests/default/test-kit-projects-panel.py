@@ -105,8 +105,16 @@ class Panel(unittest.TestCase):
 		reply = json.loads(raw)
 		return reply["data" if reply["ok"] else "error"]
 
+	def settle(self):
+		"""Let the background reads of the configured folders end: a panel read shows "reading" for one that takes longer than its short
+		wait, as git does on a loaded machine."""
+		self.p.panel(None, {})
+		for thread in list(self.p._READING.values()):
+			thread.join()
+
 	def rows(self):
-		"""The rows of the panel by key."""
+		"""The rows of the panel by key, the folders read."""
+		self.settle()
 		return {r["key"]: r for r in self.api("GET", "/panels/projects")["rows"]}
 
 	def switch(self, key, commit, expected=200, change=(), origin="http://127.0.0.1:8000"):
@@ -201,6 +209,7 @@ class Panel(unittest.TestCase):
 	# ---- the rows ----
 	def test_rows(self):
 		"""Home first, then every project of the file with name, folder, date, setting and the stamp of the file that decides it."""
+		self.settle()
 		rows = self.api("GET", "/panels/projects")["rows"]
 		self.assertEqual([r["key"] for r in rows], ["home", "one", "two", "listed"])
 		stamp = hashlib.sha256(self.text.encode()).hexdigest()

@@ -556,6 +556,15 @@ class Conversations(unittest.TestCase):
 		self.assertIn("One last detail?", F.cli("q-list", "--full", check=True)[1])
 		self.call("/1/close", {"reason": "complete"})
 
+	def test_a_close_is_no_approval(self):
+		"""Close in the dashboard records no answer: a task that waits for the question stays blocked."""
+		n = int(F.cli("q-add", "--title", "Ship it now?", "Ship it? (a) yes (b) no", check=True)[1].split("added Q")[1].split(":")[0])
+		t = F.cli("t-add", "--title", "Waits for the yes", "--category", "board", "Waits", check=True)[1].split("T")[1].split()[0].strip(":.")
+		F.cli("t-block", t, "--on", f"Q{n}", check=True)
+		self.call(f"/{n}/close", {"revision": self.call(f"/{n}")["revision"]})
+		self.assertEqual(self.call(f"/{n}")["turn"], "closed")
+		self.assertIn("closed without an answer", F.cli("t-list", "--full", check=True)[1])
+
 	def test_offline(self):
 		"""A new project can receive a question before its first claim and recover it after ack."""
 		state = Path(F.TMP) / "unclaimed"

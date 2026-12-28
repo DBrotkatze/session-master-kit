@@ -5,6 +5,7 @@ Usage: python3 -I tests/default/test-kit-queue-metrics.py [KIT_ROOT]"""
 import os
 import sys
 import time
+import types
 from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -183,6 +184,38 @@ put("proc/56/stat", "56 (java) S 55 56 56 0 -1 0 0 0 0 0 %d 0 0 0 20 0" % os.sys
 put("proc/57/stat", "57 (java) S 56 57 57 0 -1 0 0 0 0 0 %d 0 0 0 20 0" % os.sysconf("SC_CLK_TCK"))
 put("proc/58/stat", "58 (other) S 1 58 58 0 -1 0 0 0 0 0 999 0 0 0 20 0")
 check("children in a new group count for the job, others do not", lambda: reader.take()["jobs"]["smk-q-1"]["cpu_seconds_total"] == 7.0)
+
+# a held place: its work runs in a container or a process group of its own
+def held(works):
+	reader.works = {"smk-q-1": works}
+	try:
+		return reader.take()["jobs"].get("smk-q-1", {}).get("cpu_seconds_total")
+	finally:
+		reader.works = {}
+
+
+put("proc/60/stat", "60 (java) S 1 60 60 0 -1 0 0 0 0 0 %d 0 0 0 20 0" % (3 * os.sysconf("SC_CLK_TCK")))
+check("a held place reads the container it names", lambda: reader.output(None) and held("smk-q-1-db") == 7.0)
+check("and the process group it names", lambda: held("pgid:60") == 10.0)
+check("a container named as the run itself", lambda: held("smk-q-1") == 7.0)
+two_runs = {run: {"cpu_seconds_total": 0.0} for run in ("r1", "r2")}
+reader.works = {"r1": "smk-q-1", "r2": "smk-q-1-db"}
+check("of two names the longer one that fits owns the container", lambda: (reader.container_use(two_runs), two_runs["r1"]["cpu_seconds_total"]) == ({"r2"}, 0.0))
+reader.works = {}
+check("a name which is not there gives no use, so no quiet job", lambda: held("elsewhere") is None and held("pgid:61") is None)
+
+
+
+def told():
+	place = {"__name__": "agent"}
+	with open(os.path.join(os.path.dirname(sampler.__file__), "agent.py"), encoding="utf-8") as f:
+		exec(f.read().replace("\nserve()\n", "\n"), place)	# the program of the machine, without its loop
+	machine = place["Machine"](tkit.temp_dir("metrics-work-"))
+	machine.sampler = types.SimpleNamespace(take=lambda: dict(machine.sampler.works))
+	return [machine.op_sample(req)["sample"] for req in ({"works": {"r": "box-1"}}, {})] == [{"r": "box-1"}, {}]
+
+
+check("the machine is told at each sample which work belongs to a held place", told)
 
 # disks
 def disk(reads, writes, read_s=0.0, write_s=0.0, busy_s=None, kind="SSD"):

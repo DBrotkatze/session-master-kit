@@ -50,11 +50,6 @@ def master(args, payload=None, pid=None, **extra):
 	return r.returncode, r.stdout.decode("utf-8", "replace"), r.stderr.decode("utf-8", "replace")
 
 
-def denied(res):
-	"""True when the (rc, out, err) of a Claude-protocol PreToolUse hook is a deny (exit 2, reason on stderr)."""
-	return res[0] == 2
-
-
 class DirectHooks(unittest.TestCase):
 	"""Exercise the hook functions directly, without host services or elapsed time."""
 

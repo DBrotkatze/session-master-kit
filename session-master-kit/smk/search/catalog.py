@@ -5,10 +5,12 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import stat as stat_module
 import time
 
+from smk.base import platform_compat as PC
 from smk.base.errors import KitError
-from smk.search import data_index, queries
+from smk.search import data_index, queries, walked
 
 
 DEFAULTS = {
@@ -183,6 +185,29 @@ def byte_limit(role):
     return 32_000_000 if role == "ledger" else data_index.SOURCE_BYTES
 
 
+TREE = re.compile(r"((?:(?!\.\.?/)[^*?\[/]+/)*)\*\*/\*(\.[^*?\[/]+)$")
+
+
+def named_files(root, patterns):
+    """The paths below ROOT (slashes) that PATTERNS name, as Path.glob finds them. Patterns `FOLDERS/**/*.EXT` with the same
+    folders share one walk of them."""
+    shared = {}
+    for pattern in patterns:
+        found = TREE.match(pattern) if not PC.is_windows() else None	# elsewhere the match ignores case
+        if found:
+            shared.setdefault(found.group(1) or "", []).append(found.group(2))
+            continue
+        for item in Path(root).glob(pattern):
+            yield item.relative_to(root).as_posix()
+    head = len(os.path.join(root, ""))
+    for folders, endings in shared.items():
+        endings = tuple(endings)
+        for folder, dirs, files in walked.walk(os.path.join(root, folders.rstrip("/")) if folders else root):
+            for name in (*dirs, *files):
+                if name.endswith(endings):
+                    yield os.path.join(folder, name)[head:]
+
+
 def update(db, root, project, sources, paths, metrics, snapshot=None):
     """Replace changed file ranges inside the caller's transaction. Partial scans retain unrelated rows."""
     prior = db.execute("select v from meta where k='catalog'").fetchone()
@@ -202,20 +227,20 @@ def update(db, root, project, sources, paths, metrics, snapshot=None):
            if paths is None or path in paths}
     files = {}
     for role, patterns in sources.items():
-        for pattern in patterns:
-            for item in Path(root).glob(pattern):
-                rel = item.relative_to(root).as_posix()
-                if paths is not None and rel not in paths:
-                    continue
-                if (data_index.SOURCE_EXCLUDE.search(rel) or not data_index.inside_source(root, rel)
-                        or not item.is_file()):
-                    continue
-                try:
-                    stat = item.stat()
-                except OSError:
-                    continue
-                if stat.st_size <= byte_limit(role):
-                    files[role, rel] = stat
+        for rel in named_files(root, patterns):
+            if paths is not None and rel not in paths:
+                continue
+            if data_index.SOURCE_EXCLUDE.search(rel) or not data_index.inside_source(root, rel):
+                continue
+            path = os.path.join(root, rel)
+            try:
+                found = walked.lstat(path)
+                if stat_module.S_ISLNK(found.st_mode):
+                    found = os.stat(path)
+            except OSError:
+                continue
+            if stat_module.S_ISREG(found.st_mode) and found.st_size <= byte_limit(role):
+                files[role, rel] = found
     first = db.execute("select coalesce(max(rowid),0)+1 from catalog").fetchone()[0]
     for key in sorted(files.keys() | old.keys()):
         role, rel = key

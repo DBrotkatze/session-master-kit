@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import sys
 import tempfile
+import time
 from types import SimpleNamespace
 import unittest
 from unittest import mock
@@ -86,10 +87,15 @@ class SessionStart(unittest.TestCase):
 
 	def test_devin_second_call_of_one_start(self):
 		"""Devin runs the hook of its own file and of `.claude/settings.json`: the second call of one start prints nothing."""
-		def call(sid, source):
-			"""Run the session start hook and tell whether it printed the mark, or None for no output."""
+		now = time.time()
+
+		def call(sid, source, at=None):
+			"""Run the session start hook and tell whether it printed the mark, or None for no output. AT = the time of its clock, else one time for all these calls."""
 			payload = {"hook_event_name": "SessionStart", "session_id": sid, "source": source}
-			code, out, err = tkit.run_script(self.kit / "master.py", "session-hook", env=dict(self.env, DEVIN_PROJECT_DIR=str(self.one)),
+			clock = self.kit.parent / "at-time.py"	# a stopped clock: the time the processes take to start does not count
+			clock.write_text("import runpy, sys, time\nat = float(sys.argv.pop(1))\ntime.time = lambda: at\nsys.argv.pop(0)\n"
+			                 "sys.path.insert(0, %r)\nrunpy.run_path(sys.argv[0], run_name='__main__')\n" % str(self.kit))
+			code, out, err = tkit.run_script(clock, str(now if at is None else at), self.kit / "master.py", "session-hook", env=dict(self.env, DEVIN_PROJECT_DIR=str(self.one)),
 			                                 cwd=str(self.one), stdin=json.dumps(payload))
 			self.assertEqual(code, 0, err)
 			return MARK in out if out.strip() else None
@@ -100,8 +106,9 @@ class SessionStart(unittest.TestCase):
 		rows.write_text(json.dumps({k: t - 11 for k, t in kept.items()}))
 		self.assertTrue(call("t", "startup"), "a later start of the same session gets the handover again")
 		self.assertEqual(list(json.loads(rows.read_text())), ["t startup"], "old rows are dropped")
-		rows.write_text(json.dumps({k: t - 8 for k, t in json.loads(rows.read_text()).items()}))
-		self.assertIsNone(call("t", "startup"), "the two hooks of one start may be some seconds apart")
+		first = json.loads(rows.read_text())["t startup"]
+		self.assertIsNone(call("t", "startup", first + 8), "the two hooks of one start may be some seconds apart")
+		self.assertTrue(call("t", "startup", first + 10), "ten seconds later it is a new start")
 		rows.unlink()
 		rows.mkdir()
 		self.addCleanup(rows.rmdir)

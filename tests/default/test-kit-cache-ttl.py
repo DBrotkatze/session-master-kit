@@ -97,19 +97,19 @@ class Host(Folder):
         return cache_ttl.write_host(P, self.state, config, self.folder, "claude", context_tuning.compact_config, **kw)
 
     def test_unset_leaves_the_keys(self):
-        """Without a configured or saved choice, the keys already in the settings file stay as they are."""
-        self.write(self.settings, {"subagentPromptCacheTtl": "1h", "other": 1})
-        self.assertEqual(self.write_host({}), [])
-        self.assertEqual(self.read(self.settings), {"subagentPromptCacheTtl": "1h", "other": 1})
+        """Without a configured or saved choice a held key stays as it is and a missing one gets the longest lifetime."""
+        self.write(self.settings, {"subagentPromptCacheTtl": "5m", "other": 1})
+        self.assertEqual(self.write_host({}), [("promptCacheTtl", None, "1h")])
+        self.assertEqual(self.read(self.settings), {"subagentPromptCacheTtl": "5m", "promptCacheTtl": "1h", "other": 1})
 
     def test_config_value(self):
         """A configured lifetime is shown by a dry run, written once, and not written again."""
         self.write(self.settings, {"other": 1})
         config = {"subagentPromptCacheTtl": "1h", "promptCacheTtl": "1h"}	# only the sub-agents' key is a config key
-        self.assertEqual(self.write_host(config, dry_run=True), [("subagentPromptCacheTtl", None, "1h")])
+        self.assertEqual(self.write_host(config, dry_run=True), [("promptCacheTtl", None, "1h"), ("subagentPromptCacheTtl", None, "1h")])
         self.assertEqual(self.read(self.settings), {"other": 1})
-        self.assertEqual(self.write_host(config), [("subagentPromptCacheTtl", None, "1h")])
-        self.assertEqual(self.read(self.settings), {"other": 1, "subagentPromptCacheTtl": "1h"})
+        self.assertEqual(self.write_host(config), [("promptCacheTtl", None, "1h"), ("subagentPromptCacheTtl", None, "1h")])
+        self.assertEqual(self.read(self.settings), {"other": 1, "promptCacheTtl": "1h", "subagentPromptCacheTtl": "1h"})
         self.assertEqual(self.write_host(config), [])
 
     def test_saved_choice_wins(self):
@@ -123,7 +123,7 @@ class Host(Folder):
         """The keys go into the settings file the configuration names, not into the default one."""
         config = {"subagentPromptCacheTtl": "1h", "main_context": {"auto_compact": {"claude_settings": "other.json"}}}
         self.write_host(config)
-        self.assertEqual(self.read(os.path.join(self.folder, "other.json")), {"subagentPromptCacheTtl": "1h"})
+        self.assertEqual(self.read(os.path.join(self.folder, "other.json")), {"promptCacheTtl": "1h", "subagentPromptCacheTtl": "1h"})
         self.assertFalse(os.path.exists(self.settings))
 
     def test_invalid_value_writes_nothing(self):
@@ -137,7 +137,7 @@ class Host(Folder):
         """The check accepts an offered choice and refuses wrong values, roles and providers."""
         def check(provider, choice):
             """Check one cache lifetime choice of a provider."""
-            cache_ttl.check(P, {}, self.folder, provider, choice, context_tuning.compact_config)
+            cache_ttl.check(P, self.state, {}, self.folder, provider, choice, context_tuning.compact_config)
 
         check("claude", {"master": "5m", "agent": None})
         for provider, choice in (("claude", {"agent": "30m"}), ("claude", {"research": "1h"}), ("gemini", {"agent": "1h"}), ("nobody", {"agent": "1h"})):
@@ -150,7 +150,7 @@ class Host(Folder):
         os.chmod(self.settings, 0o444)
         self.addCleanup(os.chmod, self.settings, 0o644)
         before = self.read(self.settings)
-        cache_ttl.check(P, {}, self.folder, "claude", {"master": "1h"}, context_tuning.compact_config)
+        cache_ttl.check(P, self.state, {}, self.folder, "claude", {"master": "1h"}, context_tuning.compact_config)
         with self.assertRaises(OSError):
             cache_ttl.apply(P, self.state, {}, self.folder, "claude", {"master": "1h", "agent": "1h"}, context_tuning.compact_config)
         self.assertEqual(self.read(self.settings), before)
@@ -767,7 +767,7 @@ class Page(unittest.TestCase):
         """The dashboard page has the controls of the cache lifetime choice."""
         page = (ASSETS / "index.html").read_text(encoding="utf-8")
         for part in ('x-model="r.cacheValue" :disabled="!r.cache.offered"', 'x-text="cacheText(r.cache)"', '@click="applyCache(r)"',
-                     '<option value="">(no choice)</option><option value="5m">5 minutes</option><option value="1h">1 hour</option>'):
+                     '<option value="">Default (1 hour)</option><option value="5m">5 minutes</option><option value="1h">1 hour</option>'):
             self.assertIn(part, page)
 
 

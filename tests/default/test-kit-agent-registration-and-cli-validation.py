@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Session-master kit 9.3.0 tests, any OS (Python 3.8+, stdlib only): unregistered/quiet agent status files (claim, status-all),
+"""Session-master kit 9.3.0 tests, any OS (Python 3.12+, stdlib only): unregistered/quiet agent status files (claim, status-all),
 `brief` registers the agent, flag-like text refused (after-demo, post, q-add, t-add), detached after-demo watcher, load/agent WARNINGs.
 Usage: python3 test-kit-agent-registration-and-cli-validation.py KIT_FOLDER_OR_ZIP
 Testing a project's own copy of master.py (same code, other project config): KIT_TEST_MASTER=<its master.py> (copied over the kit's),

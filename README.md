@@ -8,7 +8,7 @@
 ![Platforms: macOS, Linux, Windows](https://img.shields.io/badge/platforms-macOS%20%7C%20Linux%20%7C%20Windows-64748b)
 [![Licence: MIT](https://img.shields.io/badge/licence-MIT-4f46e5)](LICENSE)
 
-**Version 15.9.1** · [Technical Report (arXiv)](https://arxiv.org/abs/2612.39690) · [Quick start](#quick-start) · [Handoff](#what-happens-on-handoff) · [Dashboard](#dashboard) · [Providers](#supported-agents) · [Privacy](#data-privacy-and-limits) · [Engineering](#engineering) · [Manual](INSTRUCTIONS.md)
+**Version 15.10.0** · [Technical Report (arXiv)](https://arxiv.org/abs/2612.39690) · [Quick start](#quick-start) · [Handoff](#what-happens-on-handoff) · [Dashboard](#dashboard) · [Providers](#supported-agents) · [Privacy](#data-privacy-and-limits) · [Engineering](#engineering) · [Manual](INSTRUCTIONS.md)
 
 </div>
 
@@ -225,13 +225,16 @@ Run each as `python3 -I session-master-kit/master.py COMMAND`. Use `help COMMAND
 | `workflow [RUN N]` | List workflow runs and name the task of one |
 | `t-add`, `t-amend`, `t-done`, `t-list` | Create, extend, close, and list tasks |
 | `q-add`, `q-list`, `q-answer`, `q-reply`, `q-reopen` | Open, list, answer, and continue numbered question threads |
+| `q-merge`, `q-split`, `q-similar` | Merge questions of one project, split one, find similar ones |
 | `brief JOB --task N` | Write a brief template and register its `tN-` agent name |
 | `agent-done AGENT --result good` | Close an agent run and record a verdict |
 | `copy JOB`, `merge-copies JOB...` | [Parallel working copies](INSTRUCTIONS.md#parallel-working-copies) and three-way merge |
+| `next show`, `merge-check TREE PATCH...` | The next version that finished patches are joined to, and a check of joined patches for lost lines |
 | `batch add JOB`, `batch run N`, `batch install N` | Finished changes of a project are [joined, tested and reviewed together](INSTRUCTIONS.md#commands) |
 | `t-trace N`, `t-history N` | Print task events, agents, decisions, and token usage |
 | `post`, `inbox` | Send and read durable messages across sessions and providers |
 | `report --weekly --by model`, `t-tokens` | Summarize tokens, duration, and estimated cost |
+| `daily-check`, `disk-use`, `outside`, `exclude-check` | Where time and tokens went, disk use of work files, files outside `.smk`, and whether backup and indexes skip `.smk` |
 | `context-tune` | Recommend [context limits](INSTRUCTIONS.md#context-limits-and-compaction) for master and sub-agents from recorded sessions |
 | `helper status` | Check the [optional local model](INSTRUCTIONS.md#helper-llm-optional-local-model) via `master.py helper status` |
 

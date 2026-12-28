@@ -219,13 +219,15 @@ def add(project, kit_dir, name, aliases=(), folder=None):
 
 def _add(project, kit_dir, paths, name, aliases, folder):
 	"""The reading, merging and replacing of add()."""
+	merged = {}	# as load_config() merges, from the one checked read of each file
 	for p in paths:
 		try:
-			if not isinstance(config_mod.json5_load(p), dict):
+			read = config_mod.json5_load(p)
+			if not isinstance(read, dict):
 				raise ValueError("not an object")
+			merged.update(read)
 		except (OSError, ValueError) as ex:
 			raise KitError("the settings file %s is not readable (%s); nothing was changed" % (p, str(ex)[:120]))
-	merged = config_mod.load_config(project, kit_dir)
 	listed = Names(merged, project)
 	row = listed.find(name, folders=False)
 	for label in (name, *aliases):

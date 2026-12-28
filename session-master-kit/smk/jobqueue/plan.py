@@ -14,6 +14,7 @@ REASONS = {"place": "no free place", "cpus": "processors taken", "memory": "not 
            "never": "no machine may run it now"}
 SEARCH_MOVES = 3000	# orders looked at in one look, at most; search_ms bounds the time as well
 ALL_ORDERS = 6	# up to this many waiting jobs every order is tried first
+DRAIN_AFTER = 90 * 60	# a job for a whole machine has one drained after this wait, however many jobs wait, seconds
 ROUND = 30.0	# waiting jobs are planned again at least this often, seconds
 SHORT = 90.0	# idle time counts in steps of this: a held run is expected to need 60 s more at least, so such a wait is no loss
 
@@ -136,7 +137,7 @@ def weighted(job, history):
 	"""JOB with the processors and memory its last runs really used; --cpus and --mem are only the first guess."""
 	found = estimate.weights(history, job)
 	more = {}
-	if "cpus" in found:
+	if "cpus" in found and not job.get("alone"):
 		more["cpus"] = max(1, round(found["cpus"]))
 	if "mem_gb" in found:
 		more["mem_gb"] = max(job["mem_gb"], round(found["mem_gb"] * 1.1, 2))	# --mem is the least it is planned with
@@ -181,7 +182,7 @@ def why_never(job, m, pins=True):
 		return "takes only jobs of kind " + ", ".join(r["only_kinds"])
 	if job["kind"] and job["kind"] in (r.get("never_kinds") or ()):
 		return "takes no jobs of kind " + job["kind"]
-	if (r.get("cpus") or m["_look"].get("cpus")) and on(job, m)["cpus"] > m["cpus"]:
+	if (r.get("cpus") or m["_look"].get("cpus")) and job["cpus"] > m["cpus"]:	# also a job which takes the machine alone: N is the least it needs
 		return "has %d processors, the job needs %d" % (m["cpus"], job["cpus"])
 	if m["mem_total_gb"] and job["mem_gb"] > m["mem_total_gb"]:
 		return "has %.1f GB memory, the job needs %g" % (m["mem_total_gb"], job["mem_gb"])
@@ -194,6 +195,11 @@ def refused(job, rows):
 
 def _is_background(job, m):
 	return job.get("class") == "background" and bool(m["_look"].get("cgroup2"))
+
+
+def _whole(job, m):
+	"""True for a main job that takes all processors of M: it and background jobs keep away from each other."""
+	return job.get("class") != "background" and (bool(job.get("alone")) or 1 < m["cpus"] <= job["cpus"])
 
 
 def _no_room(job, m, cfg):
@@ -213,6 +219,9 @@ def _no_room(job, m, cfg):
 			return "power", "runs on battery"
 		if m["_disk"]:
 			return "disk", m["_disk"]
+		big = next((j for j in m["_held"] if _whole(j, m)), None)
+		if big:
+			return "quiet", "job %d has the whole machine" % big["id"]
 		if len(m["_background"]) >= r.get("background", 2):
 			return "place", "all %d places for background jobs are taken" % r.get("background", 2)
 	else:
@@ -220,6 +229,8 @@ def _no_room(job, m, cfg):
 			return m["_kind"], m["reason"]
 		if sum(j["cpus"] for j in m["_held"]) + on(job, m)["cpus"] > m["cpus"]:
 			return "cpus", "processors are taken"
+		if m["_background"] and _whole(job, m):
+			return "cpus", "needs the whole machine, %d background jobs run there" % len(m["_background"])
 	mem = m["_mem"] if background else m["_mem_main"]
 	if mem is None and job.get("asked_mem_gb", job["mem_gb"]) > 0:
 		return "memory", "free memory cannot be read"
@@ -235,6 +246,33 @@ def _kept(state, job, m, now, seconds):
 		return None	# nothing kept, its own agent, or short enough to be over before the place is wanted
 	full = len(m["_held"]) + 1 >= m["slots"] or sum(j["cpus"] for j in m["_held"]) + job["cpus"] + row["cpus"] > m["cpus"]
 	return "keeps a place for the next test of %s" % row["agent"] if full else None
+
+
+def _empties(m, history, speeds, now):
+	"""When all running jobs of M have ended; None when that hangs on a held place, whose work runs outside and has no known end."""
+	when = now
+	for j in m["_held"] + m["_background"]:
+		seconds, real = estimate.estimate(history, j, m["name"], speeds)
+		end = (j.get("started_ts") or now) + seconds
+		if j.get("argv", [])[:2] == ["env", "QUEUE_HOLD=1"] and not (real and end > now):
+			return None
+		when = max(when, end, now + 60)
+	return when
+
+
+def _passes(job, seconds, real, first, m, history, speeds, cfg, now):
+	"""True when JOB may start on M although M is drained for the job FIRST: it is over before the machine is empty; or nobody
+	can tell, or M is under half used, and FIRST has not waited wait_bound_minutes; or only a held place, with no known end, stands
+	before FIRST and JOB is over within held_wait_minutes or has waited that long. A background job counts in no use of M: it passes
+	only when it is over in time or the end of a held place is not known."""
+	when = _empties(m, history, speeds, now)
+	if real and when is not None and now + seconds <= when:
+		return True
+	if now - first["waiting_since"] < cfg["wait_bound_minutes"] * 60:
+		if when is None or job.get("class") != "background" and (not real or 2 * sum(j["cpus"] for j in m["_held"]) < m["cpus"]):
+			return True
+	limit = cfg["held_wait_minutes"] * 60
+	return when is None and (real and seconds <= limit or waits(job, now).get("held", 0) >= limit)
 
 
 # ---- the plan: all waiting jobs over all machines, on estimated times ----
@@ -377,41 +415,42 @@ def _usable(job, allowed, now):
 	        or m["_runner"].get("last_resort_minutes") and waited >= m["_runner"]["last_resort_minutes"] * 60]
 
 
+def _overdue(job, cfg, now):
+	return now - job["waiting_since"] >= cfg["wait_bound_minutes"] * 60
+
+
 def _ordered(waiting, rows, history, speeds, disks, cfg, now, state):
-	"""(the waiting jobs in the order they are tried, {job id: (machine, planned start, seconds)}, the ids whose times are all known
-	from runs). Priority is hard, then come the jobs that waited past wait_bound_minutes, oldest first; background jobs come last. After
-	starve_minutes a job also waits for no other machine, meets no kept place and has a machine drained for it."""
+	"""(the waiting jobs in the order they are tried, {job id: (machine, planned start, seconds)}). Priority is hard, then come the
+	jobs that waited past wait_bound_minutes, oldest first. Background jobs come last, among themselves by the same rule and then the job
+	whose agent has the fewest jobs running (fair_agents). After starve_minutes a job meets no kept place."""
 	main = [j for j in waiting if j.get("class") != "background"]
 	rest = [j for j in waiting if j.get("class") == "background"]
+	runs = [j.get("agent") for j in state["jobs"] if j["state"] in ("copying", "running")] if cfg["fair_agents"] else []
+	rest.sort(key=lambda j: (-j["priority"], 0, j["waiting_since"]) if _overdue(j, cfg, now) else (-j["priority"], 1, runs.count(j.get("agent"))))	# stable
 	starve = cfg["starve_minutes"] * 60
-	table, known = {}, set()
+	table = {}
 	for job in main:
 		waited = now - job["waiting_since"]
-		job["_group"] = (-job["priority"], 0, job["waiting_since"], job["id"]) if waited >= cfg["wait_bound_minutes"] * 60 else (-job["priority"], 1)
-		pairs, sure = [], True
+		job["_group"] = (-job["priority"], 0, job["waiting_since"], job["id"]) if _overdue(job, cfg, now) else (-job["priority"], 1)
+		pairs = []
 		for m in _usable(job, [m for m in rows if not why_never(declared(job), m)], now):
 			if m["state"] in ("offline", "paused"):
 				continue
 			why = _no_room(alone(job, m), m, cfg)
-			seconds, real = estimate.estimate(history, job, m["name"], speeds, disks)
+			seconds = estimate.estimate(history, job, m["name"], speeds, disks)[0]
 			if why and why[0] not in ("place", "cpus") or waited < starve and _kept(state, job, m, now, seconds):
 				continue	# nobody knows when this ends
 			if job.get("copied") == m["name"]:	# its files are there already
 				seconds = max(seconds - (job.get("copy_s") or 0), 1)
 			pairs.append((m, seconds))
-			sure = sure and real
 		table[job["id"]] = pairs
-		if pairs and sure:
-			known.add(job["id"])
 	busy = {}
 	for m in rows:
 		busy[m["name"]] = [(now, max(now + 60, (j.get("started_ts") or now) + estimate.estimate(history, j, m["name"], speeds)[0]), j["cpus"])
 		                   for j in m["_held"]]
-		known -= {number for number, pairs in table.items() if any(p[0] is m for p in pairs)
-		          and not all(estimate.estimate(history, j, m["name"], speeds)[1] for j in m["_held"])}
 	main.sort(key=_group)	# stable: the waiting order within a group
 	sequence, narrowed = search(main, table, busy, now, cfg)
-	return sequence + rest, _place(sequence, narrowed, busy, now)[0], known
+	return sequence + rest, _place(sequence, narrowed, busy, now)[0]
 
 
 def plan(state, rows, cfg, now=None, history=None):
@@ -424,7 +463,8 @@ def plan(state, rows, cfg, now=None, history=None):
 	disks = {name: p.get("sync_ms") for name, p in profiles.items()}
 	out = {"start": [], "cancel": {}, "why": {}, "kind": {}, "moved": {}}
 	states = {j["id"]: j["state"] for j in state["jobs"]}
-	taken, held_for, drained = set(), {}, set()
+	taken, held_for = set(), {}
+	short = None	# (machine, job): the memory there waits for this overdue background job
 	waiting = []
 	for job in sorted((j for j in state["jobs"] if j["state"] == "waiting" and "start" not in j), key=order):	# agent rows: starts.py
 		number = job["id"]
@@ -438,7 +478,7 @@ def plan(state, rows, cfg, now=None, history=None):
 			out["why"][number], out["kind"][number] = "the queue is paused", "paused"
 		else:
 			waiting.append(job)
-	sequence, planned, known = _ordered([weighted(j, history) for j in waiting], rows, history, speeds, disks, cfg, now, state)
+	sequence, planned = _ordered([weighted(j, history) for j in waiting], rows, history, speeds, disks, cfg, now, state)
 	for job in sequence:
 		number = job["id"]
 		allowed = [m for m in rows if not why_never(declared(job), m)]
@@ -451,12 +491,17 @@ def plan(state, rows, cfg, now=None, history=None):
 		for m in usable:
 			seconds, real = estimate.estimate(history, job, m["name"], speeds, disks)
 			kept = _kept(state, job, m, now, seconds) if waited < cfg["starve_minutes"] * 60 else None
-			if m["name"] in held_for and (m["name"] in drained or not _is_background(job, m)):
-				why = "held", "keeps room for job %d" % held_for[m["name"]]
+			first = held_for.get(m["name"])
+			room = _no_room(alone(job, m), m, cfg)
+			# the drained machine is named only where the job would have room without that: else the true reason is recorded
+			if first and not room and not _passes(job, seconds, real, first, m, history, speeds, cfg, now):
+				why = "held", "keeps room for job %d" % first["id"]
+			elif short and short[0] == m["name"] and not room:	# only background jobs come after it
+				why = "held", "keeps memory for job %d" % short[1]
 			elif m["name"] in taken:
 				why = "order", "starts another job first"
 			else:
-				why = _no_room(alone(job, m), m, cfg) or (("held", kept) if kept else None)
+				why = room or (("held", kept) if kept else None)
 			if why is None:
 				free.append((now + seconds, real, m))
 				continue
@@ -466,10 +511,10 @@ def plan(state, rows, cfg, now=None, history=None):
 		disk_heavy = estimate.heavy(history, job)
 		# a last-resort machine also takes a job where it is clearly the best: at most one, and while its own programs are quiet
 		extra = None
-		if free:
+		if free and not cfg["in_order"]:
 			soonest = min(end for end, _, _ in free)
 			for m in allowed:
-				if m["last_resort"] and m not in usable and m["name"] not in taken and m["name"] not in held_for and not m["_held"] and not _no_room(alone(job, m), m, cfg):
+				if m["last_resort"] and m not in usable and m["name"] not in taken and m["name"] not in held_for and (not short or short[0] != m["name"]) and not m["_held"] and not _no_room(alone(job, m), m, cfg):
 					seconds, real = estimate.estimate(history, job, m["name"], speeds, disks)
 					quiet = (m["_look"].get("load1") or 0) < m["max_load"] / 2
 					if real and quiet and all(r for _, r, _ in free) and (seconds < 300 or disk_heavy) and seconds < (soonest - now) * 0.5:
@@ -477,18 +522,13 @@ def plan(state, rows, cfg, now=None, history=None):
 						free.append(extra)
 		if free:
 			liked = soft(job)
-			name, start, _ = planned.get(number) or (None, now, 0)
-			# the plan has it wait for a busy machine: followed only when every time comes from runs
-			if start > now and number in known and waited < cfg["starve_minutes"] * 60 and name not in [m["name"] for _, _, m in free]:
-				label = next(m["label"] for m in rows if m["name"] == name)
-				out["why"][number] = "ends sooner on %s when it has room" % label
-				out["kind"][number] = "faster"
-				held_for.setdefault(name, number)
-				continue
+			name = (planned.get(number) or (None,))[0]
 			# else where the plan has it; else where it ends first (the first of equals: the order of the machine list)
 			end, real, best = extra or next((row for row in free if row[2]["name"] == name), None) or min(
 				free, key=lambda row: (row[0], bool(liked) and row[2]["name"] not in liked))
-			if real and cfg["best_fit"]:	# among machines that end about as soon, the best fit
+			if cfg["in_order"]:	# the first machine of the list that can take it, one the job prefers before it
+				end, real, best = min(free, key=lambda row: (bool(liked) and row[2]["name"] not in liked, rows.index(row[2])))
+			elif real and cfg["best_fit"]:	# among machines that end about as soon, the best fit
 				near = [row for row in free if row[0] - now <= (end - now) * 1.1]
 				end, real, best = max(near, key=lambda row: _fit(job, row[2], disk_heavy))
 			if liked and best["name"] not in liked:
@@ -504,14 +544,22 @@ def plan(state, rows, cfg, now=None, history=None):
 		if (job["only"] or job["not"]) and any(m["name"] not in taken and m["name"] not in held_for and not m["last_resort"]
 		                                       and not why_never(declared(job), m, pins=False) and not _no_room(alone(job, m), m, cfg) for m in rows if m not in allowed):
 			out["kind"][number] = "pinned"
-		# a big job must not be passed for ever: one machine drains for it
-		if waited >= cfg["starve_minutes"] * 60 and job.get("class") != "background":
-			for m in usable:
-				# only where running jobs stand before it: their end can make room, an idle machine only waits, and their end
-				# changes nothing about the power or the disk
-				if (m["state"] in ("online", "busy", "over_limit") and m["name"] not in held_for
-				    and (m["_held"] or m["_background"]) and blocked_on.get(m["name"]) not in ("power", "disk")):
-					held_for[m["name"]] = number
-					drained.add(m["name"])
-					break
+		if job.get("class") == "background":
+			if not short and _overdue(job, cfg, now):
+				# where running jobs hold the memory; the same machine at every look
+				found = [m for m in usable if blocked_on.get(m["name"]) == "memory" and (m["_held"] or m["_background"]) and not (
+					m["mem_total_gb"] and job["mem_gb"] + m["_runner"].get("min_mem_gb", 1) > m["mem_total_gb"])]
+				if found:
+					short = max(found, key=lambda m: m["mem_total_gb"] or 0)["name"], number
+			continue
+		# a job which asks for a whole machine must not be passed for ever: one machine at a time drains for it, while few jobs wait
+		few = not cfg["drain_when_waiting"] or len(waiting) < cfg["drain_when_waiting"]
+		if waited >= cfg["starve_minutes"] * 60 and (few or waited >= DRAIN_AFTER) and not held_for:
+			# only where running jobs stand before it: their end can make room, an idle machine only waits, and their end
+			# changes nothing about the power or the disk
+			found = [m for m in usable if on(job, m)["cpus"] >= m["cpus"] and (m["_held"] or m["_background"])
+			         and m["state"] in ("online", "busy", "over_limit") and blocked_on.get(m["name"]) not in ("power", "disk")]
+			if found:
+				m = min(found, key=lambda m: _empties(m, history, speeds, now) or float("inf"))
+				held_for[m["name"]] = job
 	return out

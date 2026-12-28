@@ -22,7 +22,7 @@ HEAD_BYTES = 1 << 16	# no more of a document is read
 KINDS = (".md", ".txt")
 EXCLUDE = ("agent-status/*", "briefs/*", "tasks/*", "open-tasks.md", "open-questions.md", "handovers/*", "decisions/*",
            "task-outcomes/*", "archive/*", "archives/*", "*.history/*", "records/*")
-LEAST, MOST = 3, 15
+LEAST, MOST = 5, 10
 STATE_FILE = "doc-keywords.json"
 DIRTY = "doc-keywords.dirty"
 NAMED = 25	# documents named in a task

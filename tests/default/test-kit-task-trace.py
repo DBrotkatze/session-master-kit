@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""t-trace (any OS, Python 3.8+, stdlib only): the joined history of one task: ledger events, questions with answers, agents of the registry
+"""t-trace (any OS, Python 3.12+, stdlib only): the joined history of one task: ledger events, questions with answers, agents of the registry
 (live and archived), status-file last line, merge record, release event, named missing links, --md / --json, unknown task.
 Usage: python3 test-kit-task-trace.py KIT_PROJECT_ROOT"""
 import atexit
@@ -40,6 +40,9 @@ ENV = dict(os.environ, CLAUDE_PROJECT_DIR=P, SESSION_MASTER_PROJECT_DIR=P, CLAUD
 for _k in ("MASTER_TASK_PROJECT", "CLAUDE_RAG_DIR"):
 	ENV.pop(_k, None)
 KIT = os.path.join(P, "session-master-kit")
+os.makedirs(os.path.join(P, "session-master-kit"), exist_ok=True)
+with open(os.path.join(P, "session-master-kit", "session-master-config.json"), "w", encoding="utf-8") as _f:	# copies in the state folder
+	_f.write('{"copies": {"dir": "%s"}}' % os.path.join(STATE, "copies", "{job}", "repo").replace("\\", "/"))
 
 
 def run(*args):

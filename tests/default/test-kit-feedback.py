@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Session-master kit 9.8.0 tests, any OS (Python 3.8+, stdlib only): feedback-ledger.py (scan, verify pass/fail, waive-before, Stop hook
+"""Session-master kit 9.8.0 tests, any OS (Python 3.12+, stdlib only): feedback-ledger.py (scan, verify pass/fail, waive-before, Stop hook
 block-once then summary, stop_hook_active), short usage errors of master.py, context_cap switched off in the config, model haiku in the token ledger.
 Usage: python3 test-kit-feedback.py KIT_FOLDER_OR_ZIP"""
 import atexit

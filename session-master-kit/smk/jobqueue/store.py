@@ -4,10 +4,13 @@ All of it lies in <state root>/machine/queue (mode 0700), the same for every pro
 temporary or agent work folder, has its own): queue.json (the jobs), machines.json (the last
 look at each machine), runners.json (the machine list of the project that has one), logs/N.log.
 SMK_QUEUE_DIR names another folder, SMK_QUEUE_SETTINGS a JSON file with the "machine" settings."""
+import hashlib
+import collections
 import json
 import marshal
 import math
 import os
+import re
 import shutil
 import tempfile
 import time
@@ -18,11 +21,12 @@ from smk.jobqueue import queue_text
 from smk.session import home
 from smk.session.home import P
 
-FINAL = ("done", "failed", "cancelled")
+FINAL = queue_text.FINAL
 ACTIVE = ("copying", "running")
 DEFAULTS = {"interval": 12.0, "idle_interval": 60.0, "lost_after": 120.0, "lost_max": 3, "keep_days": 7.0, "keep_jobs": 200,
-            "starve_minutes": 10.0, "max_pressure": 50.0, "max_disk_pressure": 40.0,
-            "wait_bound_minutes": 60.0, "search_ms": 100.0, "keep_minutes": 0.0, "best_fit": 0.0, "fresh_seconds": 60.0, "log_mb": 5.0, "minutes": 60.0, "timeout": 30.0, "cache_days": 14.0}
+            "starve_minutes": 10.0, "held_wait_minutes": 10.0, "drain_when_waiting": 8.0, "fair_agents": 1.0, "max_pressure": 50.0, "max_disk_pressure": 40.0,
+            "wait_bound_minutes": 60.0, "search_ms": 100.0, "keep_minutes": 0.0, "best_fit": 0.0, "in_order": 0.0, "fresh_seconds": 60.0, "log_mb": 5.0, "minutes": 60.0, "timeout": 30.0, "cache_days": 14.0,
+            "require_why_main": True}
 AGENTS = {"max": 8, "min_free_mem_pct": 35, "min_disk_gb": 10, "gap_seconds": 90, "settle_seconds": 300, "load_per_agent": 2,
           "mem_per_agent_gb": 0.5, "min_quota_pct": 10}	# "machine": {"agents": {...}}: the start queue of agent jobs (starts.py)
 
@@ -96,7 +100,7 @@ def elsewhere():
 
 def take_over(other):
 	"""Move the waiting jobs of the queue folder OTHER, which no service holds, into this queue, each once; return how many. Left there:
-	running jobs, jobs that wait for one that has not succeeded, and everything of a paused queue."""
+	running jobs, jobs that wait for one that has not succeeded or whose command cannot be read, and everything of a paused queue."""
 	held = lock_service(other)
 	if not held:
 		return 0
@@ -114,6 +118,13 @@ def take_over(other):
 			refs = [(ref, int(ref[4:])) for ref in (start or {}).get("when", ()) if ref.startswith("job ") and ref[4:].isdigit()]
 			if any(n not in numbers and n not in done for _, n in refs):
 				continue
+
+			try:	# the long words of its command, before a job names them here
+				for word in [entry["argv"][i].partition(":")[2] for i in entry.get("blobs") or ()]:
+					os.makedirs(path("blobs"), mode=0o700, exist_ok=True)
+					PC.replace_atomic(shutil.copyfile(os.path.join(other, "blobs", word), path("blobs", word + ".part")), path("blobs", word))
+			except OSError:
+				continue	# it stays there
 
 			def add(state):
 				# named by its source: a move that was cut off after this write does not add the job a second time
@@ -231,7 +242,22 @@ def settings():
 	if not runners:
 		shared = read("runners.json")
 		runners, extra = shared.get("runners") or [], shared.get("queue") or {}
-	return runners, {k: _number(extra.get(k), v) for k, v in DEFAULTS.items()}
+	cfg = {k: _number(extra.get(k), v) for k, v in DEFAULTS.items()}
+	return runners, dict(cfg, require_why_main=_why_kinds(extra.get("require_why_main")))
+
+
+def _why_kinds(value):
+	"""The kinds of job that need a reason to be a main job: true (the default) = test, a list of kinds, false = none."""
+	if value is False:
+		return []
+	return value if isinstance(value, list) and all(isinstance(k, str) for k in value) else ["test"]
+
+
+def main_reasons(ended, since):
+	"""(how many main jobs of ENDED ran and ended after SINCE, [[reason, jobs]] of the three most frequent reasons)."""
+	ran = [j for j in ended if "start" not in j and j.get("class") != "background" and j["started_ts"] and (j["ended_ts"] or 0) > since]
+	said = collections.Counter(j["why_main"] for j in ran if j.get("why_main"))
+	return len(ran), [list(row) for row in said.most_common(3)]
 
 
 # ---- the jobs ----
@@ -266,9 +292,18 @@ def load():
 	return queue_text.load(path("queue.json"), prepared) or _empty()
 
 
+def unfinished(number, seen):
+	"""queue_text.unfinished for the queue."""
+	return queue_text.unfinished(path("queue.json"), number, seen)
+
+
+def mark():
+	return queue_text.mark(path("queue.json"))
+
+
 def update(change):
 	"""Change the queue under its lock: CHANGE(state) returns a value for the caller; an exception keeps the file as it was."""
-	result = []
+	result, ended = [], []
 
 	def apply(state):
 		if not isinstance(state.get("jobs"), list):
@@ -280,14 +315,75 @@ def update(change):
 		_old_place(state)
 		state["id"] = state.get("id") or os.urandom(4).hex()
 		result.append(change(state))
+		ended[:] = [(j["id"], end_text(j["id"], j) if j["state"] in FINAL else None) for j in state["jobs"] if j.get("waiter")]
 		return state if marshal.dumps(state, 2) != before else None
 
 	PC.state_files().update_json(path("queue.json"), apply, codec=queue_text.Codec)
+	_end_notes(ended)
 	return result[0]
 
 
 def job(state, number):
 	return next((j for j in state["jobs"] if j["id"] == number), None)
+
+
+BLOB = 3000	# a word of a command longer than this is kept once beside the queue file, not in every job
+
+
+def shrink(job):
+	"""Keep the long words of JOB's command as files named by their content; the job names them. Nothing while the running service
+	is one which does not read them."""
+	rec = read("service.json")
+	if rec.get("pid") and not rec.get("blobs") and service_alive():
+		return
+	argv, named = list(job["argv"]), []
+	for i, word in enumerate(argv):
+		data = word.encode("utf-8", "surrogateescape")
+		if len(data) <= BLOB:
+			continue
+		sha = hashlib.sha256(data).hexdigest()
+		name = path("blobs", sha)
+		os.makedirs(os.path.dirname(name), mode=0o700, exist_ok=True)
+		if not os.path.exists(name):
+			handle, part = tempfile.mkstemp(dir=os.path.dirname(name))
+			with os.fdopen(handle, "wb") as f:
+				f.write(data)
+			PC.replace_atomic(part, name)
+		os.utime(name)	# the clean-up leaves new ones alone: the job is not in the queue yet
+		argv[i] = "@blob:" + sha
+		named.append(i)
+	if named:
+		job.update(argv=argv, blobs=named)
+
+
+def command(job):
+	"""The words of JOB's command, the long ones read back; OSError when a file is gone."""
+	argv = list(job["argv"])
+	for i in job.get("blobs") or ():
+		try:
+			with open(path("blobs", argv[i].partition(":")[2]), "rb") as f:
+				argv[i] = f.read().decode("utf-8", "surrogateescape")
+		except FileNotFoundError as ex:
+			raise ValueError("a part of the command is gone: %s" % ex.filename)
+	return argv
+
+
+def drop_blobs():
+	"""Remove the files which no job names any more, an hour after their last use."""
+	try:
+		entries = list(os.scandir(path("blobs")))
+	except OSError:
+		return
+	state = load()
+	if not state.get("id"):	# no queue file, or one that cannot be read: nobody knows what is used
+		return
+	used = {j["argv"][i].partition(":")[2] for j in state["jobs"] for i in j.get("blobs") or ()}
+	for entry in entries:
+		try:
+			if entry.name not in used and entry.stat().st_mtime < time.time() - 3600:
+				os.unlink(entry.path)
+		except OSError:
+			pass	# the worker of another machine removed it, or it is no file
 
 
 def reservation(job):
@@ -339,6 +435,7 @@ def requeue(entry, why):
 	entry["copied"] = entry.get("machine")	# its files are cached there
 	entry.pop("away", None)
 	entry.pop("started_mono", None)
+	entry.pop("works", None)
 	if "declared" in entry:	# it asks again for what was declared: the measured need is found anew at the next start
 		entry["cpus"], entry["mem_gb"] = entry.pop("declared")
 	entry.update(state="waiting", machine=None, run=None, unsure=False, exit_code=None, why=why, started_ts=None, ended_ts=None, cancel=False,
@@ -362,6 +459,46 @@ def remember_run(entry, machine):
 		return rows
 
 	PC.state_files().update_json(path("history.json"), change)
+
+
+def note_file(number):
+	return path("logs", "%d.end" % number)
+
+
+def end_text(number, entry):
+	"""(exit code, last line) for the one who waits for job NUMBER; ENTRY None: it is not in the list."""
+	if entry is None:
+		return 1, "queue job %d is not in the queue" % number
+	ended = entry["ended_ts"] or 0
+	took = (ended - (entry["started_ts"] or ended)) / 60
+	code = 0 if entry["state"] == "done" else 130 if entry["state"] == "cancelled" else entry["exit_code"] or 1
+	return code, "\nqueue job %d %s on %s, exit code %s, %.1f min%s" % (
+		number, entry["state"], entry["machine"], entry["exit_code"], took, " (%s)" % entry["why"] if entry["why"] else "")
+
+
+def _end_notes(rows):
+	"""Keep the notes for smk/cli/queue_waiter.py: ROWS are (number, end_text or None while the job has not ended)."""
+	folder_ = path("logs")
+	for number, end in rows:
+		name = os.path.join(folder_, "%d.end" % number)
+		try:
+			if end is None:
+				if os.path.exists(name):	# started again
+					os.remove(name)
+			elif not os.path.exists(name):
+				PC.state_files().write_file(name, ("%d\n%s" % end).encode("utf-8"), fsync=False)
+		except OSError:
+			pass	# the waiter asks again
+
+
+def end_note(number):
+	"""Write or remove the note of job NUMBER as its state in the queue asks."""
+	entry = job(load(), number)
+	try:
+		os.remove(note_file(number))	# a failure may count as done later: written anew
+	except OSError:
+		pass
+	_end_notes([(number, None if entry and entry["state"] not in FINAL else end_text(number, entry))])
 
 
 def log_file(number):
@@ -388,15 +525,61 @@ def brief_copy(number, name):
 	return path("briefs", str(number), name)
 
 
+RECORD = ("id", "run", "title", "state", "attempt", "added_ts", "started_ts", "ended_ts", "after", "blocked", "tree_digest", "start")
+RECORD_DAYS = 8
+RECORD_BYTES = 4 * 1024 * 1024
+
+
+def command_digest(argv):
+	return hashlib.sha1(json.dumps(argv).encode("utf-8")).hexdigest()
+
+
+def keep_record(jobs, now):
+	"""Keep what the daily check reads of the jobs which are dropped, for RECORD_DAYS days (ended.jsonl). Never fails the queue."""
+	if not jobs:
+		return
+	try:
+		name = path("ended.jsonl")
+		if os.path.exists(name) and (os.path.getsize(name) > RECORD_BYTES or not _recent(_first_line(name), now)):
+			with open(name, encoding="utf-8", errors="replace") as f:
+				kept = [line for line in f if _recent(line, now)]
+			while sum(map(len, kept)) > RECORD_BYTES:
+				del kept[:len(kept) // 2 + 1]
+			PC.state_files().write_file(name, "".join(kept))
+		with open(name, "a", encoding="utf-8") as f:
+			for job in jobs:
+				row = {k: job[k] for k in RECORD if k in job}
+				if job.get("argv"):	# the identity of the command, not its text
+					row["command"] = command_digest(job["argv"])
+				if "start" in row:
+					row["start"] = True
+				f.write(json.dumps(row) + "\n")
+	except (OSError, ValueError):
+		pass
+
+
+def _first_line(name):
+	with open(name, encoding="utf-8", errors="replace") as f:
+		return f.readline()
+
+
+def _recent(line, now):
+	try:
+		return (json.loads(line).get("ended_ts") or 0) > now - RECORD_DAYS * 86400
+	except (ValueError, AttributeError):
+		return False
+
+
 def tidy(state, cfg):
 	"""Drop finished jobs, and their logs, beyond the age and number limits."""
 	old = time.time() - cfg["keep_days"] * 86400
 	ended = sorted((j for j in state["jobs"] if j["state"] in FINAL), key=lambda j: j["ended_ts"] or 0, reverse=True)
 	wanted = needed(state)
 	gone = {j["id"] for i, j in enumerate(ended) if (i >= cfg["keep_jobs"] or (j["ended_ts"] or 0) < old) and j["id"] not in wanted}
+	keep_record([j for j in state["jobs"] if j["id"] in gone], time.time())
 	state["jobs"] = [j for j in state["jobs"] if j["id"] not in gone]
 	for number in gone:
-		for name in (log_file(number), path("logs", "%d.base" % number)):
+		for name in (log_file(number), note_file(number), path("logs", "%d.base" % number)):
 			try:
 				os.remove(name)
 			except OSError:
@@ -507,6 +690,13 @@ def action(name, number=None, machine=None, where=None, other=None, code=None):
 			return "job %d waits again" % number
 		if name == "move":
 			return _move(state, entry, where, other)
+		if name == "works":
+			if not reservation(entry) or entry["state"] in FINAL:
+				raise ValueError("job %d holds no place" % number)
+			if not re.fullmatch(r"pgid:[1-9]\d*|[A-Za-z0-9][A-Za-z0-9_.-]*", where or ""):
+				raise ValueError("not the name of a container or pgid:N: %s" % where)
+			entry["works"] = where
+			return "job %d: its work runs in %s" % (number, where)
 		if name in ("hold", "release"):
 			if "start" not in entry or entry["state"] != "waiting":
 				raise ValueError("job %d is no waiting agent job or reminder" % number)
@@ -554,17 +744,19 @@ def view():
 		             "refused": [{"machine": k, "why": v} for k, v in refused.items()], "needs": j["needs"], "cpus": j["cpus"],
 		             "mem_gb": j["mem_gb"] if math.isfinite(j["mem_gb"]) else None, "priority": j["priority"], "after": j["after"], "waiting_for": why,
 		             "position": waiting.index(j) + 1 if j["state"] == "waiting" else None, "attempt": j["attempt"],
-		             "class": j.get("class") or "main", "waits": plan.waits_text(j, now), "wait_seconds": plan.waits(j, now),
+		             "class": j.get("class") or "main", "waits": plan.waits_text(j, now), "wait_seconds": plan.waits(j, now), "why_main": j.get("why_main"),
 		             "exit_code": j["exit_code"], "moved": j.get("moved"),
 		             "give_up": j["state"] in ACTIVE and bool(j.get("unsure") or j.get("away")), "only_why": j.get("only_why"), "added": _iso(j["added_ts"]), "started": _iso(j["started_ts"]), "ended": _iso(j["ended_ts"]),
 		             "expected_s": int(j["minutes"] * 60) if math.isfinite(j["minutes"] * 60) else None, "log_tail": "\n".join(tail.split("\n")[-5:]) or None})
 	day = now - 86400
 	other = elsewhere()
+	main_24h, reasons = main_reasons(ended, day)
 	return {**({"other_queues": other} if other else {}), "now": _iso(now), "paused": bool(state.get("paused")), "service": service_alive(),
 	        "machines": [{k: v for k, v in m.items() if not k.startswith("_")} for m in rows], "jobs": jobs, "agents": starts.section(state),
 	        "counts": {"waiting": len(waiting), "running": len(running),
 	                   "done_24h": sum(j["state"] == "done" and (j["ended_ts"] or 0) > day for j in ended),
-	                   "failed_24h": sum(j["state"] == "failed" and (j["ended_ts"] or 0) > day for j in ended)}}
+	                   "failed_24h": sum(j["state"] == "failed" and (j["ended_ts"] or 0) > day for j in ended), "main_24h": main_24h},
+	        "main_reasons": reasons}
 
 
 def lock_service(other=None):

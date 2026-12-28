@@ -291,6 +291,16 @@ def old_service():
 				f.write(before)
 			store.take_over(other)
 			ok(len(store.load()["jobs"]) == 2, "no job is added twice", str(store.load()["jobs"]))
+			long, sha = "x" * 4000, "a" * 64
+			put(*[{"state": "waiting", "argv": ["echo", "@blob:" + name], "blobs": [1]} for name in (sha, "b" * 64)])
+			os.makedirs(os.path.join(other, "blobs"))
+			with open(os.path.join(other, "blobs", sha), "w") as f:
+				f.write(long)
+			store.update(lambda s: s.update(jobs=[]))
+			taken = store.take_over(other)
+			jobs = store.load()["jobs"]
+			ok(taken == 1 and store.command(jobs[0]) == ["echo", long], "a taken job brings the long words of its command", str(jobs))
+			ok(left() == ["cancelled", "waiting"], "a job whose words are gone stays", str(left()))
 			with open(os.path.join(other, "queue.json"), "w") as f:
 				json.dump({"id": "p", "next": 2, "paused": True, "jobs": [{"id": 1, "state": "waiting", "after": []}]}, f)
 			ok(store.take_over(other) == 0 and left() == ["waiting"], "a paused queue keeps its jobs")
@@ -701,6 +711,8 @@ with fx.Env(Q) as env:
 			worker.start_job(job_)
 			return settle(job_["id"], "running")["id"]
 		number = reserved()
+		works = [env.cli("works", str(number), name)[0] for name in ("no name", "box-1")] + [one(number).get("works")]
+		ok(works == [2, 0, "box-1"], "`queue works` names the work of a held place", str(works))
 		env.cli("finish", str(number), "3")
 		now = settle(number, "done", "failed", "cancelled")
 		ok(now["state"] == "done" and now["exit_code"] == 3 and "released" in str(now["why"]), "a released reservation is not a failed job", str(now))

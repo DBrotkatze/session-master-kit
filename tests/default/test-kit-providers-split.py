@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Contract of the split provider registry (any OS, Python 3.8+, stdlib only): the member set of providers/__init__.py equals the 11.9.0 tree
+"""Contract of the split provider registry (any OS, Python 3.12+, stdlib only): the member set of providers/__init__.py equals the 11.9.0 tree
 except the listed names, a process holds one registry per kit folder (every loader goes through kit_loader.providers), and a name patched on
 the registry module reaches the modules of the package smk.providers that use it.
 Usage: python3 -I tests/default/test-kit-providers-split.py"""

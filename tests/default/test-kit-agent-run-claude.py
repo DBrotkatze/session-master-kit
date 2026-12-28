@@ -89,7 +89,7 @@ class AgentRunClaude(unittest.TestCase):
 		tkit.copy_kit(self.kit, KIT, skip=(".state", "plugins", "session-master*.json", "__pycache__"))
 		self.state = self.root / "state"
 		self.state.mkdir()
-		self.work = self.state / "agents" / "job"
+		self.work = self.root / ".smk" / "agents" / "job"
 		self.brief = self.root / "brief.md"
 		self.brief.write_bytes(b"Do the job.\n")
 		self.env = dict(os.environ, SESSION_MASTER_PROJECT_DIR=str(self.root), SESSION_MASTER_DIR=str(self.state), MASTER_NO_PLUGINS="1",
@@ -228,6 +228,7 @@ class AgentRunClaude(unittest.TestCase):
 		self.env.pop("CLAUDE_CODE_MESSAGING_TOKEN")
 		config = {"agent_env": ["ZZ_HOME_KEY"], "projects": {"other": {"folder": str(Path(other.name).resolve()), "agent_env": ["ZZ_NEEDED_KEY"]}}}
 		result = self.run_job("job", self.brief, "--provider", "claude", config=config)
+		self.work = Path(other.name).resolve() / ".smk" / "agents" / "job"	# a job of an added project works below its .smk
 		err = self.work / "claude.stderr.log"
 		self.assertEqual(result.returncode, 0, result.stderr + (err.read_text() if err.is_file() else ""))
 		self.assertEqual(json.loads((self.work / "names.json").read_text()), ["ZZ_NEEDED_KEY"])
@@ -392,7 +393,7 @@ class AgentRunClaude(unittest.TestCase):
 		for job, options, want, said in (("a", ["--kind", "sweep"], "5m", "short job (kind sweep)"), ("b", ["--kind", "code"], None, "long job (kind code)"),
 		                                 ("c", [], None, "long job (kind unknown)"), ("d", ["--kind", "code", "--length", "short"], "5m", "short job (--length)"),
 		                                 ("e", ["--kind", "sweep", "--length", "long"], None, "long job (--length)")):
-			self.work = self.state / "agents" / job
+			self.work = self.root / ".smk" / "agents" / job
 			result = self.run_job(job, str(self.brief), "--provider", "claude", "--task", "1", *options)
 			self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 			self.assertEqual(self.ttl(), want, job)
@@ -417,7 +418,7 @@ class AgentRunClaude(unittest.TestCase):
 		                                       (self.root / ".claude" / "settings.local.json", {"env": {"ENABLE_PROMPT_CACHING_1H": "1"}}))):
 			place.parent.mkdir(exist_ok=True)
 			place.write_text(json.dumps(doc), encoding="utf-8")
-			self.work = self.state / "agents" / f"set{number}"
+			self.work = self.root / ".smk" / "agents" / f"set{number}"
 			result = self.run_job(f"set{number}", str(self.brief), "--provider", "claude", "--task", "1", "--length", "short")
 			self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 			self.assertIsNone(self.ttl(), place)
@@ -437,7 +438,7 @@ class AgentRunClaude(unittest.TestCase):
 		for job, chosen, want in (("homes", home, None), ("owns", own, "5m")):
 			for path in (own, home):
 				path.write_text(json.dumps({"promptCacheTtl": "1h"} if path == chosen else {}), encoding="utf-8")
-			self.work = self.state / "agents" / job
+			self.work = Path(other.name).resolve() / ".smk" / "agents" / job
 			result = self.run_job(job, str(self.brief), "--provider", "claude", "--project", "other", "--length", "short", config=config)
 			err = self.work / "claude.stderr.log"
 			self.assertEqual(result.returncode, 0, result.stdout + result.stderr + (err.read_text() if err.is_file() else ""))

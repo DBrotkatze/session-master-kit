@@ -9,7 +9,9 @@ import types
 
 from smk.base.errors import KitError
 from smk.base import timefmt
+from smk.agents import launch
 from smk.agents import overview
+from smk.agents import review_run
 from smk.agents import registry
 from smk.agents import status_files
 from smk.agents import workdirs
@@ -90,6 +92,13 @@ def _recommend_brief(provider, model, tasks, kind, previous=None):
 		provider = _brief_provider(provider, tasks)
 		if not protected:
 			return provider, request
+	if not provider and not model and not protected:
+		preferred = _submod("agent_context").is_review(kind) and launch.review_provider()
+		if preferred:
+			try:
+				return _brief_provider(preferred, tasks), request
+			except KitError as ex:	# a task bound elsewhere: the usual choice below
+				print("# review: %s not preferred: %s" % (preferred, ex), file=sys.stderr)
 	master = processes.session_provider() or P.env_provider_hint() or (master_lock.read_lock() or {}).get("provider") or P.DEFAULT_PROVIDER
 	settings = P.saved_settings(home.STATE, home.CONFIG)
 	pq = _submod("provider_quota")
@@ -294,6 +303,7 @@ def _brief_run_context(text, provider, model, registered):
 	"""Resolve the final prompt and registry assignment with the actual launch model."""
 	named = P.BRIEF_CONTEXT_LINE.search(text)
 	limit = P.brief_context_limit(text) if named and named[2] != "environment override" else registered or {}
+	limit = P.narrow_derived_limit(provider, model, home.CONFIG, limit)
 	return (_brief_context_text(text, provider, model, limit) if named or limit else text), limit
 
 
@@ -352,7 +362,7 @@ def _brief_make_copy(job, wdir, source, default, max_bytes, retry, locked=False)
 			return info["path"], info["source"]
 		source = source or default
 		dest = os.path.join(wdir, "copy")
-		exclude = (workdirs._work_root(), wdir)
+		exclude = (*workdirs._work_roots(), wdir)
 		if max_bytes is not None and copies.size_above(source, dest, max_bytes, exclude):
 			command = " ".join(PC.quote_arg(a) for a in [*retry, "--copy", source])
 			raise KitError(f"brief {job}: automatic copy exceeds {max_bytes} bytes; run explicitly: "
@@ -362,6 +372,13 @@ def _brief_make_copy(job, wdir, source, default, max_bytes, retry, locked=False)
 		return dest, source
 	except (OSError, copies.MergeStop) as ex:
 		raise KitError(f"brief {job}: copy failed ({ex})")
+
+
+def _job_project(job, tasks=None):
+	"""The project key of the job JOB with TASKS (without TASKS those of its name)."""
+	if not home.PROJECTS:
+		return "home"
+	return registry.project_for_tasks(list(tasks or registry.infer_tasks(job)[0]))
 
 
 def copy_prewarm(jobs, source=None):
@@ -382,13 +399,12 @@ def copy_prewarm(jobs, source=None):
 		raise KitError(f"copy-prewarm: source {source} is not a folder")
 	for job, default in dict.fromkeys(prepared):
 		previous = _submod("agent_messages")._entry(job) or {}
-		fallback = os.path.join(home.STATE, "agents", job) if not workdirs._work_root() else None
-		wdir = workdirs.make_work_dir(job, previous.get("work_dir") or fallback)
+		wdir = workdirs.make_work_dir(job, previous.get("work_dir"), key=_job_project(job))
 		path, _ = _brief_make_copy(job, wdir, source, default, None, None)
 		print(f"ready: {job} -> {path}")
 
 
-def brief_continue(job, model=None, owner=None, register=True, tasks=None, provider=None, reason=None, write=None, kind=None, effort=None, context_limit=None):
+def brief_continue(job, model=None, owner=None, register=True, tasks=None, provider=None, reason=None, write=None, kind=None, effort=None, context_limit=None, context_reason=None):
 	"""Write the short brief of the agent that continues JOB after `STATUS: HANDOFF` (also FAILED, PARTIAL, or the owner session is gone).
 
 	Job name, status file, work folder, copy and tasks stay the same. The brief goes to briefs_dir/JOB-continue[-N].md (WRITE: to that
@@ -424,7 +440,7 @@ def brief_continue(job, model=None, owner=None, register=True, tasks=None, provi
 		raise KitError(f"brief {job} --continue: the agent is still RUNNING; wait for `STATUS: HANDOFF` in {status}, or stop it and use "
 		         f"`archive {job} --force --keep-dir` first")
 	bdir = status_files.briefs_folder(key)
-	wdir = old.get("work_dir") if os.path.isdir(old.get("work_dir") or "") else workdirs.make_work_dir(job)
+	wdir = old.get("work_dir") if os.path.isdir(old.get("work_dir") or "") else workdirs.make_work_dir(job, key=key)
 	paths = [status_files.find_brief(job, key) or "", os.path.join(status_files.job_tools(job), "brief.md")]
 	if wdir:
 		paths.insert(0, os.path.join(wdir, "brief.md"))
@@ -474,11 +490,17 @@ def brief_continue(job, model=None, owner=None, register=True, tasks=None, provi
 		tasks=", ".join("T%d" % t for t in tasks) or "none linked")
 	if copy_path:
 		text = BRIEF_COPY_LINE.sub(lambda _m: _brief_copy_text(job, copy_path, copy.get("source")), text, count=1)
+	faults = os.path.join(wdir, "faults.md") if wdir else ""
+	if os.path.isfile(faults):
+		text = text.rstrip("\n") + ("\nFAULT LIST: read %s before anything else; your report names every fault in it, or strikes it there with the "
+		                             "reason.\n" % faults)
 	text = _brief_effort_text(text, provider, model, effort)
-	limit = context.choose(provider, model, tasks, kind, manual, old.get("context_limit") or P.brief_context_limit(first))
+	limit = context.choose(provider, model, tasks, kind, manual, old.get("context_limit") or P.brief_context_limit(first), context_reason)
 	text = _brief_context_text(text, provider, model, limit)
 	if kinds:
 		text = _submod("hard_rules").brief_text(text, kinds, key=key)
+	if _submod("agent_context").is_review(kind):
+		text = review_run.with_line(text)
 	if key != "home":
 		text = home.PROJECTS.instructions(key) + text
 	if not write and not home.tooling("brief_write", key):
@@ -570,7 +592,7 @@ def _brief_decide(a):
 		kinds = _brief_rule_kinds(category)
 		kind = category
 	compact = bool(kinds and TEXT_KINDS.issuperset(kinds))
-	provider, model = _recommend_brief(provider, model, tasks, kinds[0] if kinds else kind)
+	provider, model = _recommend_brief(provider, model, tasks, ",".join(kinds) if kinds else kind)
 	tpl_path = _template_path(key)
 	if compact:
 		template = TEXT_BRIEF
@@ -594,7 +616,7 @@ def _brief_decide(a):
 	requested_model = model
 	a.reservation, a.reasons = {}, []
 	model, display, effort = _brief_model(job, model, provider, reason, tasks, register, effort, reasons=None if make_copy else a.reasons)
-	a.context.require(provider, model, a.manual)	# top/deep jobs name their limit; before any state is written
+	a.context.require(provider, model, a.manual, ",".join(kinds) if kinds else kind or category, a.context_reason)	# top/deep jobs name their limit; before any state is written
 	wdir, copy_paths = None, None
 
 	def prepare_copy(name, locked=False):
@@ -604,9 +626,8 @@ def _brief_decide(a):
 		if not copies.JOB_NAME.fullmatch(name):
 			raise KitError(f"brief: invalid copy job name {name!r}")
 		previous = _submod("agent_messages")._entry(name) or {}
-		fallback = os.path.join(home.STATE, "agents", name) if not workdirs._work_root() else None
 		try:
-			wdir = workdirs.make_work_dir(name, work_dir or previous.get("work_dir") or fallback)
+			wdir = workdirs.make_work_dir(name, work_dir or previous.get("work_dir"), key=_job_project(name, tasks))
 		except OSError as ex:
 			raise KitError(f"brief {name}: cannot create work folder ({ex})")
 		requested = copies._abs(copy) if isinstance(copy, str) else None
@@ -635,7 +656,7 @@ def _brief_decide(a):
 		if register:
 			_brief_model(job, requested_model, provider, reason, tasks, True, effort, reasons=a.reasons)
 	if not make_copy:
-		wdir = workdirs.make_work_dir(job, work_dir, no_work_dir)
+		wdir = workdirs.make_work_dir(job, work_dir, no_work_dir, key=_job_project(job, tasks))
 	a.compact, a.copy_paths, a.display, a.effort, a.job, a.kind, a.kinds, a.ledger, a.model, a.provider, a.tasks, a.template, a.wdir = compact, copy_paths, display, effort, job, kind, kinds, ledger, model, provider, tasks, template, wdir
 
 
@@ -676,7 +697,7 @@ def _brief_fill(a):
 			b += "\n\n" + block
 	b = re.sub(r"<(?:top \| sonnet \| haiku(?: \| fable)?|mid \| light \| top \| deep)>", lambda _m: display, b)
 	b = _brief_effort_text(b, provider, model, effort)
-	limit = context.choose(provider, model, tasks, kinds[0] if kinds else kind, manual)
+	limit = context.choose(provider, model, tasks, ",".join(kinds) if kinds else kind, manual, why=a.context_reason)
 	b = _brief_context_text(b, provider, model, limit)
 	# earlier status files of this job / board
 	toks = {workdirs._norm(job), workdirs._norm(job.split("-")[0])} | ({workdirs._norm(board)} if board and not compact else set())
@@ -702,17 +723,17 @@ def _brief_fill(a):
 	if key != "home":
 		pit = list(home.PROJECTS.rows[key].get("pitfalls", []))
 	if pit:
-		extra = "\n   PITFALLS (filled by master.py brief):\n" + "\n".join("   - " + p for p in pit) + "\n"
-		b = re.sub(r"(?m)^7\. REPORT:", lambda mm: extra.lstrip("\n") + "\n7. REPORT:", b, count=1)
+		b = b.rstrip("\n") + "\n\n   PITFALLS (filled by master.py brief):\n" + "\n".join("   - " + p for p in pit) + "\n"
 	if LOW_INSTRUCTIONS:
-		extra = "   LOW-RESERVE INSTRUCTIONS (follow them):\n" + "\n".join("   - " + n for n in LOW_INSTRUCTIONS) + "\n"
-		b = re.sub(r"(?m)^7\. REPORT:", lambda mm: extra + "\n7. REPORT:", b, count=1)
+		b = b.rstrip("\n") + "\n\n   LOW-RESERVE INSTRUCTIONS (follow them):\n" + "\n".join("   - " + n for n in LOW_INSTRUCTIONS) + "\n"
 	if key != "home":
 		b = home.PROJECTS.instructions(key) + b
 	left = sorted(set(re.findall(r"<[^<>\n]{2,60}>", b)))
 	if compact:
 		b = b.replace("<task details>", _text_brief_tasks(ledger, tasks, label), 1)
 		left.remove("<task details>")
+	if _submod("agent_context").is_review(kind):
+		b = review_run.with_line(b)
 	a.text, a.left, a.limit = b, left, limit
 
 
@@ -781,7 +802,7 @@ def _brief_register(a):
 		print(f"# master.py brief: could not register {job} ({ex}): run agent-add by hand", file=sys.stderr)
 
 
-def brief(job, model=None, board=None, owner=None, register=True, continues=None, tasks=None, provider=None, reason=None, repo=None, register_only=False, write=None, work_dir=None, no_work_dir=False, kind=None, effort=None, context_limit=None, copy=None, retry=None, length=None):
+def brief(job, model=None, board=None, owner=None, register=True, continues=None, tasks=None, provider=None, reason=None, repo=None, register_only=False, write=None, work_dir=None, no_work_dir=False, kind=None, effort=None, context_limit=None, copy=None, retry=None, length=None, context_reason=None):
 	"""Create the brief skeleton for the sub-agent `job` from the brief template and, with `register`, register the agent.
 
 	The model tier is resolved for the target provider; top and deep tiers require `reason` and linked `tasks`, which are
@@ -796,7 +817,7 @@ def brief(job, model=None, board=None, owner=None, register=True, continues=None
 	a = types.SimpleNamespace(job=job, model=model, board=board, owner=owner, register=register, continues=continues, tasks=tasks,
 	                        provider=provider, reason=reason, repo=repo, register_only=register_only, write=write,
 	                        work_dir=work_dir, no_work_dir=no_work_dir, kind=kind, effort=effort, context_limit=context_limit,
-	                        copy=copy, retry=retry, length=length)
+	                        copy=copy, retry=retry, length=length, context_reason=context_reason)
 	if length:
 		_length(length, kind)	# refuse before anything is written
 	_brief_parse(a)
@@ -870,8 +891,8 @@ def brief_check(job, path=None):
 def _launch_kinds(text):
 	"""The kinds a ready brief names, else None: a `rules --kind` command, with or without --project, or the kit's job line."""
 	found = re.search(r"""master\.py["']?[ \t]+rules\b[^\n`]*?--kind[ \t]+([\w-]+(?:,[\w-]+)*)""", text) or re.search(
-		r"the hard rules for this job \(kinds: ([\w-]+(?:,[\w-]+)*)\)", text)
-	return found[1] if found else None
+		r"(?i)(?:hard rules|rules areas?)[^\n()]*\(kinds: ([\w-]+(?:, ?[\w-]+)*)\)", text)
+	return found[1].replace(" ", "") if found else None
 
 
 def brief_launch(job, path=None, provider=None, length=None):

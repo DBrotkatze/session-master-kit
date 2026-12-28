@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Session-master kit 9.3.0 tests, any OS (Python 3.8+, stdlib only): unregistered/quiet agent status files (claim, status-all),
+"""Session-master kit 9.3.0 tests, any OS (Python 3.12+, stdlib only): unregistered/quiet agent status files (claim, status-all),
 `brief` registers the agent, flag-like text refused (after-demo, post, q-add, t-add), detached after-demo watcher, load/agent WARNINGs.
 Run via integration/run.py --only live-after-demo-watcher-registration
 Testing a project's own copy of master.py (same code, other project config): KIT_TEST_MASTER=<its master.py> (copied over the kit's),
@@ -44,17 +44,6 @@ def run(*args, env=None, split=False):
 	r = subprocess.run([sys.executable, "-I", M] + list(args), stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env or BASE, cwd=P, timeout=120)
 	o, e = r.stdout.decode("utf-8", "replace"), r.stderr.decode("utf-8", "replace")
 	return (r.returncode, o, e) if split else (r.returncode, o + e)
-
-
-def status_file(name, text, age_s=0):
-	"""Write the status file NAME with TEXT, AGE_S seconds old; return its path."""
-	p = os.path.join(SD, name + ".md")
-	with open(p, "w", encoding="utf-8") as f:
-		f.write(text)
-	if age_s:
-		t = time.time() - age_s
-		os.utime(p, (t, t))
-	return p
 
 
 def procs():

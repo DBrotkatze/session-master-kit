@@ -7,6 +7,7 @@ from smk.base import timefmt
 from smk.base.errors import KitError
 from smk.ledger import host
 from smk.ledger import seen
+from smk.ledger import merge
 from smk.ledger import replay
 from smk.ledger import store
 
@@ -167,7 +168,8 @@ def for_events(old, evs):
 	if not done:
 		return []
 	events = list(old) + list(evs)
-	found = links(events)
+	merged = merge.direct(events)	# the message about a task of a merged question goes where that question went
+	found = {task: {merge.root(merged, q) for q in qs} for task, qs in links(events).items()}
 	if not any(found.get(int(ev["id"])) for ev in done):
 		return []
 	sent = {(int(ev["id"]), ev.get("key", "")) for ev in old if ev.get("kind") == "q" and ev.get("event") == "notice"}

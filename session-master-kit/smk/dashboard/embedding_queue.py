@@ -198,10 +198,10 @@ class _Queue:
 			self.cursor = cursor
 			self.pending.update(changes)
 			self.poll = now + _POLL
-		batch = []
+		batch, changed = [], set()
 		if self.pending:	# saved questions: all their passages at once, the new ones go out in one request
 			batch = list(sources.question_texts(self.pending))
-			self.pending = set()
+			changed, self.pending = self.pending, set()
 		if not batch:
 			batch = list(islice(self.bulk, _BATCH))
 			if not batch and now >= self.sweep:
@@ -214,6 +214,8 @@ class _Queue:
 			_report(self.stop)
 			return _POLL
 		sources.warm_batch(self.key, batch, (self.questions, self.docs))
+		if changed:
+			sources.similar_questions(self.key, changed)
 		return 0.25
 
 
@@ -232,6 +234,10 @@ def _run(stop, wake):
 			_report(stop)
 			wake.wait(_POLL)
 			continue
+		try:
+			shared.ledger.drain_similar()	# lists of similar questions of the questions written since the last tick
+		except Exception as ex:
+			print(f"WARNING: the lists of similar questions were not updated: {ex}")
 		try:
 			key, questions, docs = question_search.embedding_plan()
 			if queue is None or (key, questions, docs) != (queue.key, queue.questions, queue.docs):

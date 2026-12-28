@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Parallel runner for the kit's Python test files (stdlib only, Python 3.8+, macOS / Linux / Windows).
+"""Parallel runner for the kit's Python test files (stdlib only, Python 3.12+, macOS / Linux / Windows).
 
 Every test file runs in its own sandbox folder: a copy of the kit checkout, its own state folder, home folder and temp folder, a fake
 `claude` that exits 1, and the environment variables tests/test-kit.sh exports. The sandbox is deleted when the file ends, also after

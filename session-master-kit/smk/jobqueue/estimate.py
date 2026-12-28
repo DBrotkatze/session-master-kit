@@ -15,7 +15,8 @@ def signature(job):
 def keys(job, machine):
 	"""The history keys of JOB on MACHINE, the closest first."""
 	project = job.get("project") or ""
-	names = [signature(job)] + (["title:" + job["title"]] if job.get("title") else []) + (["kind:" + job["kind"]] if job.get("kind") else [])
+	names = [signature(job)] + (["title:" + job["title"]] if job.get("title") and not job.get("key") else []) + (
+		["kind:" + job["kind"]] if job.get("kind") else [])	# the title of a job with a key changes from run to run
 	return ["%s|%s|%s" % (project, name, machine) for name in names]
 
 

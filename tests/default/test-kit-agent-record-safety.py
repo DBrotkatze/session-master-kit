@@ -89,6 +89,12 @@ class Cleanup(unittest.TestCase):
 			with self.subTest(job):
 				self.assertTrue(self.archive(job, ledger=Ledger("Q7 Keep the folder of %s until review" % job)).exists())
 
+	def test_a_question_keeps_a_folder_of_the_default_root(self):
+		with patch.dict(home.TOOLING):
+			home.TOOLING.pop("agent_cache_dir")
+			self.assertFalse(self.archive("plain-two").exists())
+			self.assertTrue(self.archive("painter-two", ledger=Ledger("Q7 Keep the folder of painter-two until review")).exists())
+
 	def test_registered_report_name_holds_folder(self):
 		report = STATUS / "pending-review.md"
 		report.write_text("ready to install\nSTATUS: DONE\n")

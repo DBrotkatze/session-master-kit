@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Agents belong to tasks (any OS, Python 3.8+, stdlib only): the link from the job name / the description, unassigned markers and share,
+"""Agents belong to tasks (any OS, Python 3.12+, stdlib only): the link from the job name / the description, unassigned markers and share,
 default kind, late link with agent-done, one measurement per run (repeat, parallel appends), orphaned agent that resumes and finishes.
 Usage: python3 test-kit-agent-tasks.py KIT_PROJECT_ROOT"""
 import atexit

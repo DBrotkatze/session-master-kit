@@ -10,15 +10,16 @@ import subprocess
 import sys
 import tempfile
 import time
-from smk.agents import mailbox
+from smk.agents import job_temps, mailbox, review_run
 from smk.base import signals, timefmt
 from smk.project import agent_env
 from smk.session import batching
 from smk.session import identity, locking, observations, processes, running
 from smk.agents import briefs, chain, launch, registry, results, status_files, test_changes, workdirs
 from smk.project import folders
+from smk.jobqueue import starts
 from smk.providers import models as launch_modes
-from smk.session import detach, home
+from smk.session import detach, home, work_zone
 
 
 def _ground_rules(outputs, override, provider):
@@ -62,8 +63,9 @@ def _environment(root, work, index):
 	return env
 
 
-def _record(job, fields, reopen=False, new_run=None, expected_run=None):
-	"""Update the same run under the registry lock and reopen its status for a successor."""
+def _record(job, fields, reopen=False, new_run=None, expected_run=None, adopt=False):
+	"""Update the same run under the registry lock and reopen its status for a successor. ADOPT: nobody asked for the ID
+	NEW_RUN, so a registration that was never started keeps its own."""
 	with open(M.GUARD, "a+") as guard:
 		if new_run:	# a start waits out a busy lock
 			locking.start_retry(M.lock_ex, guard)
@@ -73,7 +75,9 @@ def _record(job, fields, reopen=False, new_run=None, expected_run=None):
 		entry = next((e for e in reversed(rows) if e.get("kind") == "agent" and e.get("agent") == job), None)
 		if entry is None or (expected_run is not None and entry.get("run_id") != expected_run):
 			raise ValueError(f"agent record for {job} changed during the run")
-		if new_run and (any(item.get("run_id") == new_run for item in rows)
+		held = registry.unstarted_run(entry) if adopt and entry.get("project_id") == fields.get("project_id", entry.get("project_id")) else None
+		new_run = held or new_run
+		if new_run and (any(item.get("run_id") == new_run for item in rows if item is not entry)
 		                or entry.get("external") and not entry.get("done")):
 			raise ValueError("conflicting run ID or external registration")
 		if reopen:
@@ -274,6 +278,14 @@ def _runtime_seconds(opts, provider):
 	return opts.limit * 60
 
 
+def _review_provider(opts, entry):
+	"""-> the preferred provider of a review without --provider whose --model, if any, it can run; else None."""
+	if not M._submod("agent_context").is_review(opts.kind or entry.get("job_kind")):
+		return None
+	name = launch.review_provider()
+	return name if name and M.P.infer_provider_from_model(opts.model or "") in (None, name) else None
+
+
 def _context_option(opts, provider, model):
 	"""-> {"tokens", "reason"} of --context-limit, else None."""
 	value = M._submod("agent_context").manual_limit(opts.context_limit)
@@ -292,7 +304,8 @@ def _run(opts, queued=(), dry=False):
 	if source_run and (source_run != entry.get("run_id") or entry.get("launcher_pid") != os.getpid() or entry.get("archived")):
 		raise ValueError(f"agent record for {opts.job} changed before the follow-up")
 	previous = entry.get("agent_run") if follow_up else None
-	name = previous["provider"] if previous else opts.provider or next((p.NAME for p in M.P.iter_providers() if p.AGENT_DEFAULT), None)
+	name = previous["provider"] if previous else opts.provider or _review_provider(opts, entry) or next(
+		(p.NAME for p in M.P.iter_providers() if p.AGENT_DEFAULT), None)
 	provider = M.P.get_provider(M.P.canonical_provider(name))
 	if not provider:
 		raise ValueError(f"unknown provider: {name}")
@@ -329,6 +342,10 @@ def _run(opts, queued=(), dry=False):
 	if M.PROJECTS and M.PROJECTS.selected and key != M.PROJECTS.selected:
 		raise ValueError("project conflicts with registered job")
 	target = M.PROJECTS.folder(key) if M.PROJECTS else M.PROJECT
+	if not (entry.get("work_dir") or opts.work_dir or previous or follow_up):
+		work = Path(workdirs.job_folder(opts.job, key)).absolute()	# a new job: .smk/agents of its project
+	if str(work) != (entry.get("agent_run") or {}).get("work"):	# a job that ran before stays where it is
+		work_zone.require(str(work), "agent-run: work folder", old_jobs=True)
 	saved_root = (previous or saved).get("root") if follow_up else None
 	if saved_root and M.PROJECTS and key != "home" and Path(saved_root).resolve() == Path(M.PROJECTS.folder("home")).resolve():
 		saved_root = None	# the job moved with its project: it resumes in that project's folder
@@ -340,8 +357,10 @@ def _run(opts, queued=(), dry=False):
 		raise ValueError("working directory conflicts with registered status file")
 	if not root.is_dir():
 		raise ValueError(f"no working directory: {root}")
-	brief = ("\n\n".join(row["text"] for row in queued).encode("utf-8") if queued else
-	         opts.brief.expanduser().read_bytes())
+	# the brief file is read once; a resume with queued messages needs it only to judge a review, so it may be gone
+	asked = opts.brief.expanduser().read_bytes() if not queued or opts.brief.expanduser().is_file() else b""
+	brief = "\n\n".join(row["text"] for row in queued).encode("utf-8") if queued else asked
+	assignment = brief	# without the project's instructions and the rules line that are put before it
 	if not queued and not getattr(opts, "follow_up", False):	# before anything is spent; the file as written, without the added lines
 		from smk.agents import prompt_order
 		refusal, hint = prompt_order.check(brief.decode("utf-8-sig", errors="replace"), opts.job)
@@ -352,7 +371,8 @@ def _run(opts, queued=(), dry=False):
 	index = Path(folders.index_folder(str(M.REPO), str(M.STATE))).expanduser().absolute()
 	if M.PROJECTS:
 		index = Path(M.PROJECTS.index(key))
-		if M.PROJECTS.of(str(work)) not in (None, "home"):
+		owner = M.PROJECTS.of(str(work))	# an added project holds work folders below its .smk/agents only
+		if owner not in (None, "home") and not (owner == key and workdirs.in_own_work(str(work / "prompt.md"), opts.job)):
 			raise ValueError("work folder inside added project")
 		if key != "home":
 			plain = M.PROJECTS.instructions(key).encode()
@@ -408,12 +428,21 @@ def _run(opts, queued=(), dry=False):
 				model = M.P.resolve_model_tier(launch.kind_tier(kind, M.CONFIG), provider.NAME, M.CONFIG, settings)
 			effort = M.P.validate_effort(provider.NAME, model, effort)
 		chosen = _context_option(opts, provider, model)
+		if chosen and M._submod("agent_context").is_review(kind):
+			chosen = M._submod("agent_context").review_limit(provider.NAME, model, (chosen["tokens"], chosen["reason"]), why=opts.context_reason)
 		reason = " ".join((opts.model_reason or "").split())
 	else:
-		kind = opts.kind or (None if entry.get("agent_run") else entry.get("job_kind"))
-		model, effort = _launch_selection(opts, provider, brief, entry, kind)
 		brief_text = brief.decode("utf-8-sig", errors="replace")
+		context_of = M._submod("agent_context")
+		kind = opts.kind or (None if entry.get("agent_run") else entry.get("job_kind"))
+		if not opts.kind and context_of.is_review(briefs._launch_kinds(brief_text)):	# `brief --kind code,review` registers the first kind only
+			kind = "review"
+		model, effort = _launch_selection(opts, provider, brief, entry, kind)
 		chosen = _context_option(opts, provider, model)
+		if context_of.is_review(kind):
+			held = M.P.brief_context_limit(brief_text) or entry.get("context_limit")
+			chosen = context_of.review_limit(provider.NAME, model, chosen and (chosen["tokens"], chosen["reason"]), held,
+			                                 opts.context_reason) or None
 		if chosen:
 			launch_text, limit = briefs._brief_context_text(brief_text, provider.NAME, model, chosen), chosen
 		else:
@@ -478,12 +507,15 @@ def _run(opts, queued=(), dry=False):
 	if not queued and opts.brief.expanduser().resolve() in outputs:
 		raise ValueError("brief file conflicts with a job output")
 	rules = b"" if follow_up else _ground_rules(outputs, opts.ground_rules, provider)
-	if rules:
-		rules += mailbox.instructions(provider, opts.job)
+	reviewing = M._submod("agent_context").is_review(kind)
+	if reviewing and not follow_up and review_run.BRIEF_LINE not in brief.decode("utf-8-sig", errors="replace"):
+		rules += review_run.BRIEF_LINE.encode("utf-8") + b"\n\n"
+	mail = mailbox.instructions(provider, opts.job) if rules else b""	# names the job: after the standing text and the brief
 	before = launch.check_quota(provider.NAME)
 	if dry:
 		return None
 	work.mkdir(parents=True, exist_ok=True)
+	faults = review_run.prepare(work, follow_up) if reviewing else None
 	index.mkdir(parents=True, exist_ok=True)
 	args = provider.agent_start_args(args, start, str(root), str(work))
 	if provider.AGENT_MAIL:
@@ -520,20 +552,29 @@ def _run(opts, queued=(), dry=False):
 	print(f"agent-run: {opts.job}: {length} job ({why})" + (f", {cache_choice}" if cache_choice else ""), file=sys.stderr)
 	if M.PROJECTS:
 		env["SESSION_MASTER_PROJECT_ID"] = key
+	named = [str(located(status))] if status else []
+	named += starts.writable_files(assignment.decode("utf-8-sig", errors="replace"), str(root), str(work), opts.job)
+	named = list(dict.fromkeys(named + list((previous or {}).get("may_write") or ())))	# a follow-up adds to what the first brief named
+	env.update({work_zone.WORK_ENV: str(work), work_zone.FILES_ENV: os.pathsep.join(named)})
+	folder = str(M.PROJECTS.folder(key) if M.PROJECTS else M.REPO)
+	temp = job_temps.place(str(work), folder, opts.job)
+	if os.path.lexists(temp) and entry.get("temp") != temp:
+		temp = None	# not made by a run of this job: it is used, but agent-done leaves it
+	for name in (review_run.FAULTS_ENV, review_run.LIMIT_ENV):
+		env.pop(name, None)	# a review's own, never inherited
+	if faults:
+		env.update({review_run.FAULTS_ENV: str(faults), review_run.LIMIT_ENV: str(M.P.safe_int((assigned or {}).get("tokens"), 0))})
 	try:
-		place = folders.project_temp(str(M.PROJECTS.folder(key) if M.PROJECTS else M.REPO))
-		temp = os.path.join(place, folders.job_temp_name(place, opts.job))
-		os.makedirs(temp, exist_ok=True)
-		env.update(TMPDIR=temp, TMP=temp, TEMP=temp)
+		env.update(job_temps.environment(str(work), folder, opts.job, env))
 	except OSError:
-		pass	# the system temp folder, as inherited
+		temp = None	# the system temp folder, as inherited
 	pid = M.session_pid()
 	owner = entry.get("owner") or (M.session_owner_name(pid) if pid else "master")
 	if not entry:
 		entry = M.agent_add(owner, opts.job, f"foreground agent {opts.job}", status, tasks=tasks,
 		                    quiet=True, work_dir=str(work), provider=provider.NAME, model=model, job_kind=kind, prompt=brief_text, status_root=status_root or M.REPO)
 	details = dict(provider=provider.NAME, root=str(root), work=str(work), index=str(index), sandbox=sandbox,
-	               startup=provider.AGENT_STARTUP, follow_up=follow_up, start=start, length=length)
+	               startup=provider.AGENT_STARTUP, follow_up=follow_up, start=start, length=length, may_write=named)
 	context = {"context_limit": limit} if not follow_up and (limit or entry.get("context_limit")) else {}
 	if follow_up and (chosen or assigned and not entry.get("context_limit")):
 		context["context_limit"] = assigned
@@ -547,6 +588,7 @@ def _run(opts, queued=(), dry=False):
 		context["status_root"] = str(root)
 	if M.PROJECTS:
 		context["project_id"] = key
+	context["temp"] = temp
 	context["mail_run"] = mailbox.run_of(box) if provider.AGENT_MAIL else None	# the messages of this run carry it
 	run = _record(opts.job, dict(agent_run=details, owner=owner, tasks=tasks, status=status, worker_rc=None, provider=provider.NAME, work_dir=str(work), log=str(log),
 	                            agent_id=session, requested_model=model, observed_model=model if follow_up or provider.AGENT_REQUIRES_STATUS else None,
@@ -555,8 +597,10 @@ def _run(opts, queued=(), dry=False):
 	                            observed_effort=effort, launch_effort=effort, job_kind=kind, length=length, **context),
 	              reopen=follow_up or bool(entry.get("agent_run") or entry.get("done") or (entry and status_files.status_final(located(status)))),
 	              new_run=(opts.run_id if not queued else None) or os.urandom(12).hex(),
-	              expected_run=entry.get("run_id"))["run_id"]
+	              expected_run=entry.get("run_id"), adopt=not opts.run_id)["run_id"]
 	opts.claim = run
+	if temp:
+		os.makedirs(temp, exist_ok=True)	# until the record above, agent-done of the run before could remove it
 	started = opts.started = time.monotonic()
 	env["SESSION_MASTER_RUN_ID"] = run
 	if provider.AGENT_KEEPS_LOGS and log.is_file():
@@ -568,7 +612,7 @@ def _run(opts, queued=(), dry=False):
 		except OSError:
 			os.unlink(saved_log)
 			raise
-	M.P.write_atomic(str(prompt), rules + brief)
+	M.P.write_atomic(str(prompt), rules + brief + (b"\n\n" + mail if mail else b""))
 	test_changes.keep_brief(work, brief.decode("utf-8-sig", errors="replace"))
 	# Only a copy of the last closing message can be discarded on a manual follow-up.
 	keep_report = queued or (follow_up and report.is_file() and (not final.is_file() or report.read_bytes() != final.read_bytes()))
@@ -651,6 +695,9 @@ def _run(opts, queued=(), dry=False):
 	           seconds=seconds, exit=rc, follow_up=follow_up, session=observed.get("agent_id", session))
 	ended = _record(opts.job, dict(worker_exit=exit_time, worker_rc=rc, worker_seconds=seconds, worker_tokens=tokens,
 	                               pending_history=row), expected_run=run)
+	if reviewing:
+		_settle_review(opts, provider, ended, asked=asked, run=run, work=work, root=root, log=log, session=row["session"], tasks=tasks, project=key,
+		               model=row["model"], limit=M.P.safe_int((assigned or {}).get("tokens"), 0), status=located(status))
 	_publish(ended, opts.runs_log)
 	_record(opts.job, dict(pending_history=None), expected_run=run)
 	print(f"{args[0]} exit {rc}, {tokens if tokens is not None else 'unknown'} tokens, {M.PC.format_seconds(seconds)}")
@@ -658,6 +705,29 @@ def _run(opts, queued=(), dry=False):
 	if shown.is_file() and not getattr(opts, "chain", False):	# a chain ends with one line per job
 		print(shown.read_text(encoding="utf-8", errors="replace"), end="")
 	return rc, ended
+
+
+def _settle_review(opts, provider, entry, *, asked, run, work, root, log, session, tasks, project, model, limit, status):
+	"""Judge an ended review (review_run.settle) and post what does not count; a failure here is told, never fatal."""
+	try:
+		brief = asked.decode("utf-8-sig", errors="replace")
+		compactions = os.path.join(M.STATE, M._submod("context_tuning").COMPACTIONS_FILE)
+		overrun = provider.review_overrun(str(root), session, str(log), compactions, limit)
+		if entry.get("worker_rc") and overrun[0] not in ("limit", "compacted"):
+			return	# a run that failed for another reason gave no review
+
+		def queue(job, path):
+			from smk.jobqueue import agent_job
+			return agent_job.queue_repeat(job, path, tasks, provider.NAME, model, project, str(root))
+
+		message = review_run.settle(job=opts.job, run=run, brief=brief, work=work, tasks=tasks, provider=provider.NAME, model=model,
+		                            overrun=overrun, status_path=status, queue=queue)
+	except Exception as ex:
+		message = "review %s could not be checked (%s: %s): do not count it as a pass." % (opts.job, type(ex).__name__, ex)
+	if message:
+		from smk.session import inbox
+		print(message)
+		inbox.post(opts.job, message, quiet=True, project_id=project)
 
 
 def _run_chain(opts):
@@ -741,7 +811,8 @@ def _job_lock(job):
 
 
 def _check_run_id(opts):
-	if opts.run_id and (_history_contains(opts.run_id) or any(e.get("run_id") == opts.run_id for e in M.read_procs())):
+	if opts.run_id and (_history_contains(opts.run_id) or any(
+		e.get("run_id") == opts.run_id and not (e.get("agent") == opts.job and registry.unstarted_run(e)) for e in M.read_procs())):
 		raise ValueError("run ID already used")
 
 
@@ -841,10 +912,10 @@ def _main(argv):
 	"""Parse agent-run arguments and report configuration and launch errors without a traceback."""
 	parser = argparse.ArgumentParser(prog="master.py agent-run", allow_abbrev=False,
 	                                 usage="%(prog)s JOB BRIEF_FILE [--provider P] [--model M] [--effort LEVEL] [--root DIR] [--task N] [--kind K] [--length short|long] [--limit MINUTES | --no-runtime-limit]\n"
-	                                       "       [--context-limit N|research|max] [--model-reason TEXT] [--startup-timeout SECONDS] [--run-id ID]\n"
+	                                       "       [--context-limit N|research|max|max-window] [--context-reason TEXT] [--model-reason TEXT] [--startup-timeout SECONDS] [--run-id ID]\n"
 	                                       "       [--with-tools TOOL[,TOOL]] [--with-mcp NAME[,NAME]] [--full]\n"
 	                                       "       [--then JOB BRIEF_FILE KIND]... [--group NAME]\n"
-	                                       "       %(prog)s --follow-up JOB TEXT_FILE [--limit MINUTES | --no-runtime-limit] [--context-limit N|research|max]")
+	                                       "       %(prog)s --follow-up JOB TEXT_FILE [--limit MINUTES | --no-runtime-limit] [--context-limit N|research|max|max-window] [--context-reason TEXT]")
 	parser.add_argument("job", metavar="JOB")
 	parser.add_argument("brief", type=Path, metavar="BRIEF_FILE")
 	parser.add_argument("--follow-up", action="store_true")
@@ -866,7 +937,8 @@ def _main(argv):
 	parser.add_argument("--provider", help="gpt (default), gemini, kimi or claude; claude runs `claude -p` on the account's own login")
 	parser.add_argument("--model")
 	parser.add_argument("--effort")
-	parser.add_argument("--context-limit", metavar="N|research|max", help="hard context limit of the job (top and deep models need one)")
+	parser.add_argument("--context-reason", metavar="TEXT", help="why a review gets less than the largest window")
+	parser.add_argument("--context-limit", metavar="N|research|max|max-window", help="hard context limit of the job (top and deep models need one)")
 	parser.add_argument("--model-reason", metavar="TEXT", help="why the job needs a top or deep model (required for them)")
 	parser.add_argument("--root", type=Path)
 	parser.add_argument("--with-tools", type=_names, default=[], metavar="TOOL[,TOOL]", help="Claude: built-in tools added to the lean start")

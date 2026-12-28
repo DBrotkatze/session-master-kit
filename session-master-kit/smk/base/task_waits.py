@@ -11,7 +11,7 @@ def dependency(tid, refs, reason):
 	dates = []
 	for ref in refs:
 		if re.fullmatch(r"Q[0-9]+", ref):
-			conditions.append(ref + " is answered or closed")
+			conditions.append(ref + " is answered")
 		elif re.fullmatch(r"T[0-9]+", ref):
 			conditions.append(ref + " closes or reaches pre-release")
 		elif ref.startswith("agent "):

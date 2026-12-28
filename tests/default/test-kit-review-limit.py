@@ -1,0 +1,426 @@
+#!/usr/bin/env python3
+"""The review role limit, the bounds of a joint review, the cache lifetime without a choice, a review that overran and faults.md."""
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import types
+import unittest
+from unittest import mock
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import kit as tkit  # noqa: E402  (shared test helper)
+sys.path.pop(0)
+
+KIT = Path(__file__).resolve().parents[2] / "session-master-kit"
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(KIT))
+import master  # noqa: E402,F401  (sets up the kit's modules)
+
+from smk.base.errors import KitError  # noqa: E402
+from smk.session import home  # noqa: E402
+
+P = home.P
+SESSION = "12ab3456-1234-4567-89ab-0123456789ab"
+
+
+class Temp(unittest.TestCase):
+	"""A temporary project and state, no limit in the environment."""
+
+	def setUp(self):
+		tmp = tempfile.TemporaryDirectory()
+		self.addCleanup(tmp.cleanup)
+		self.root = Path(tmp.name).resolve()
+		self.state = self.root / "state"
+		self.state.mkdir()
+		env = mock.patch.dict(os.environ, {"CODEX_HOME": str(self.root / "codex"), "HOME": str(self.root / "user")})
+		env.start()
+		self.addCleanup(env.stop)
+		for key in ("MAIN_CONTEXT_HARD", "CONTEXT_CAP_TOKENS", "SMK_REVIEW_FAULTS"):
+			os.environ.pop(key, None)
+
+	def patch(self, target, name, value):
+		patcher = mock.patch.object(target, name, value, create=True)
+		patcher.start()
+		self.addCleanup(patcher.stop)
+
+
+class RoleLimit(Temp):
+	"""The `review` role beside master, agent and research."""
+
+	def context(self, config=None):
+		module = tkit.load("agent_context", folder=KIT)
+		module.M = types.SimpleNamespace(P=P, CONFIG=config or {}, STATE=str(self.state))
+		return module
+
+	def test_every_provider_has_max_as_the_default(self):
+		self.assertIn("review", P.ROLES)
+		for owner in P.iter_providers():
+			model = next(iter(owner.MODEL_WINDOWS), None)
+			with self.subTest(owner.NAME):
+				got = P.role_limit(owner.NAME, "review", {}, {}, model=model)
+				self.assertTrue(got["source"].startswith("max"), got)
+				if got["window"]:
+					self.assertGreaterEqual(got["tokens"], got["window"] - P.HOST_MARGIN)
+
+	def test_max_reaches_above_the_default_window_of_codex(self):
+		got = P.role_limit("gpt", "review", {}, {}, model="gpt-6.3-astra")
+		self.assertGreater(got["tokens"], got["window"])
+
+	def test_a_saved_number_wins_over_the_default_and_the_config(self):
+		settings = {"provider_rules": {"claude": {"review_context": 180000}}}
+		config = {"context_cap": {"review": 190000}}
+		self.assertEqual(P.role_limit("claude", "review", config, settings, model="opus")["tokens"], 180000)
+		self.assertEqual(P.role_limit("claude", "review", config, {}, model="opus")["tokens"], 190000)
+		self.assertEqual(self.context(config).review_limit("claude", "opus", None)["tokens"], 190000)
+
+	def test_context_limit_wins_with_a_reason(self):
+		context = self.context()
+		got = context.review_limit("claude", "opus", 160000, why="a small follow-up review of two lines")
+		self.assertEqual(got["tokens"], 160000)
+		with self.assertRaises(KitError):
+			context.review_limit("claude", "opus", 160000)
+
+	def test_the_dashboard_keeps_the_key(self):
+		module = P  # the rule keys are checked where the dashboard saves them
+		self.assertIsNotNone(module)
+		from smk.dashboard import provider_limits
+		self.assertEqual(provider_limits._context_rule({"review_context": "max"}), {"review_context": "max"})
+
+
+class LaunchRules(Temp):
+	"""The smaller-window reason holds at every start, also for a queued or written limit."""
+
+	def context(self):
+		module = tkit.load("agent_context", folder=KIT)
+		module.M = types.SimpleNamespace(P=P, CONFIG={}, STATE=str(self.state))
+		return module
+
+	def test_max_asks_for_no_smaller_window(self):
+		context = self.context()
+		full = context.review_limit("gpt", "gpt-6.3-astra", None)
+		parsed = P.parse_context_limit("max", "gpt", "gpt-6.3-astra", {}, {})
+		self.assertEqual(context.review_limit("gpt", "gpt-6.3-astra", parsed)["tokens"], full["tokens"])
+
+	def test_a_smaller_limit_written_in_a_brief_needs_the_reason(self):
+		context = self.context()
+		held = {"tokens": 200000, "reason": "manual override"}
+		with self.assertRaises(KitError):
+			context.review_limit("claude", "opus", None, held)
+		why = "a small diff of one short file"
+		self.assertEqual(context.review_limit("claude", "opus", None, held, why)["tokens"], 200000)
+		kept = {"tokens": 200000, "reason": "manual override, smaller review window: " + why}
+		self.assertEqual(context.review_limit("claude", "opus", None, kept), kept)
+
+	def test_the_queue_passes_the_reason_on(self):
+		from smk.jobqueue import agent_job
+		_, options = agent_job._options(["j", "b", "--context-reason", "a small diff of one short file"], agent_job._VALUES)
+		self.assertIn("context-reason", options)
+		self.assertIn("context-reason", agent_job._LAUNCHER)
+
+	def test_a_preferred_provider_a_task_forbids_is_passed_over(self):
+		from smk.agents import briefs
+		def bound(provider, tasks):
+			if provider == "gpt":
+				raise KitError("task 1 is bound to claude")
+			return provider or "claude"
+		self.patch(briefs.launch, "review_provider", lambda: "gpt")
+		self.patch(briefs, "_brief_provider", bound)
+		self.patch(home, "STATE", str(self.state))
+		self.patch(home, "CONFIG", {})
+		self.patch(briefs._submod("ledger"), "task_only_providers", lambda: {1: "claude"})
+		self.patch(briefs._submod("provider_quota"), "cached_order", lambda *a, **k: (["gpt", "claude"], {}))
+		self.assertEqual(briefs._recommend_brief(None, None, [1], "review")[0], "claude")
+
+
+class PreferredProvider(Temp):
+	"""`reviews.prefer_codex` changes the provider of a review brief and of no other one."""
+
+	def test_a_review_brief_goes_to_the_preferred_provider(self):
+		from smk.agents import briefs
+		self.patch(briefs.launch, "review_provider", lambda: "gpt")
+		self.patch(briefs, "_brief_provider", lambda provider, tasks: provider or "claude")
+		self.patch(briefs.processes, "session_provider", lambda: "claude")
+		self.patch(home, "STATE", str(self.state))
+		self.patch(home, "CONFIG", {})
+		self.assertEqual(briefs._recommend_brief(None, None, [], "review")[0], "gpt")
+		self.assertNotEqual(briefs._recommend_brief(None, None, [], "code")[0], "gpt")
+
+
+class HourlyPrice(Temp):
+	"""Rolling dashboard totals count the long-context rates."""
+
+	def test_hourly_totals_hold_the_extra(self):
+		from smk.dashboard import metrics_hourly, metrics_usage_rows, shared
+		path = self.root / "rollout-x.jsonl"
+		rows = [{"type": "turn_context", "payload": {"model": "gpt-6.3-astra"}},
+		        {"timestamp": "2026-01-01T12:00:00Z", "type": "event_msg", "payload": {"type": "token_count", "info": {
+		            "last_token_usage": {"input_tokens": 272001, "cached_input_tokens": 200000, "output_tokens": 1000}}}}]
+		path.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+		session = {"sid": "s", "provider": "gpt", "files": [(str(path), "session")]}
+		self.patch(shared, "M", types.SimpleNamespace(CONFIG={}, PROJECT=str(self.root), PROJECTS=None))
+		self.patch(shared, "P", P)
+		self.patch(P, "discover_sessions", lambda folder: [session])
+		self.patch(metrics_usage_rows, "_load_usage_rows", lambda: None)
+		series = {}
+		data = metrics_hourly._collect_hourly_tokens_24h([], now=1767268800.0 + 600, usage_events=(), request_windows=series)
+		spent = sum(row["24h"]["est_usd"] for found in series.values() for row in [found["_request_windows"]])
+		self.assertAlmostEqual(spent, (72001 * 16 + 200000 * 0.8 + 1000 * 60) / 1e6, places=5)
+
+
+class JointBounds(Temp):
+	"""A joint review above 8 changes, 300 KB or 100 files is refused with a split."""
+
+	def bounded(self, changes, kb=300, files=100, count=8):
+		from smk.upkeep import batch, batch_review, batch_run
+		values = {"review_max_kb": kb, "review_max_files": files, "review_group": count}
+		part = [{"job": "j%d" % i} for i in range(changes)]
+		sizes = lambda p, s, j: (len(p) * 100 * 1024, len(p) * 30)
+		with mock.patch.object(batch, "setting", lambda name, key: values[name]), mock.patch.object(batch_review, "_size", sizes):
+			batch_review._bounded("1", {"project": "home"}, [part], "a", "b")
+
+	def test_defaults(self):
+		from smk.project import settings
+		got = [settings.DEFAULTS["batch.review_" + n][0] for n in ("group", "max_kb", "max_files")] if hasattr(settings, "DEFAULTS") else None
+		if got is None:
+			text = (KIT / "smk" / "project" / "settings.py").read_text(encoding="utf-8")
+			got = [8, 300, 100] if all('"batch.review_%s": (%d,' % (n, v) in text for n, v in (("group", 8), ("max_kb", 300), ("max_files", 100))) else None
+		self.assertEqual(got, [8, 300, 100])
+
+	def test_each_limit_refuses_with_a_split(self):
+		for name, changes, limits in (("kb", 3, dict(kb=250, files=1000)), ("files", 3, dict(kb=10000, files=70)),
+		                              ("changes", 3, dict(kb=10000, files=1000, count=2))):
+			with self.subTest(name):
+				with self.assertRaisesRegex(KitError, "--split"):
+					self.bounded(changes, **limits)
+
+	def test_inside_the_limits(self):
+		self.bounded(3, kb=300, files=100, count=8)
+
+
+class CacheDefault(Temp):
+	"""Without a choice the lifetime is 1 hour; a saved or held value stays."""
+
+	def setUp(self):
+		super().setUp()
+		(self.root / ".claude").mkdir()
+		self.path = self.root / ".claude" / "settings.local.json"
+		from smk.usage import cache_ttl, context_tuning
+		self.ttl, self.compact = cache_ttl, context_tuning.compact_config
+
+	def apply_default(self, config=None):
+		return self.ttl.apply_default(P, str(self.state), config or {}, str(self.root), self.compact)
+
+	def held(self):
+		return json.loads(self.path.read_text(encoding="utf-8"))
+
+	def test_no_choice_gets_one_hour(self):
+		self.apply_default()
+		self.assertEqual(self.held(), {"promptCacheTtl": "1h", "subagentPromptCacheTtl": "1h"})
+
+	def test_a_held_value_stays(self):
+		self.path.write_text('{"promptCacheTtl": "5m"}', encoding="utf-8")
+		self.apply_default()
+		self.assertEqual(self.held()["promptCacheTtl"], "5m")
+		self.assertEqual(self.held()["subagentPromptCacheTtl"], "1h")
+
+	def test_a_saved_choice_wins(self):
+		(self.state / "general-settings.json").write_text(json.dumps({"provider_rules": {"claude": {"master_cache_ttl": "5m"}}}), encoding="utf-8")
+		self.apply_default()
+		self.assertEqual(self.held()["promptCacheTtl"], "5m")
+
+	def test_a_choice_taken_back_writes_one_hour(self):
+		self.ttl.apply(P, str(self.state), {}, str(self.root), "claude", {"master": "5m"}, self.compact)
+		self.ttl.apply(P, str(self.state), {}, str(self.root), "claude", {"master": None}, self.compact)
+		self.assertEqual(self.held()["promptCacheTtl"], "1h")
+
+	def test_no_host_folder_no_file(self):
+		(self.root / ".claude").rmdir()
+		self.assertEqual(self.apply_default(), [])
+		self.assertFalse((self.root / ".claude").exists())
+
+
+class Overrun(Temp):
+	"""The provider's session log decides; unknown is never clean."""
+
+	def rollout(self, *rows):
+		folder = self.root / "codex" / "sessions" / "2026" / "01" / "01"
+		folder.mkdir(parents=True, exist_ok=True)
+		meta = {"type": "session_meta", "payload": {"cwd": str(self.root), "id": SESSION}}
+		(folder / ("rollout-2026-01-01T00-00-00-%s.jsonl" % SESSION)).write_text(
+			"".join(json.dumps(r) + "\n" for r in (meta,) + rows), encoding="utf-8")
+
+	def tokens(self, total):
+		return {"type": "event_msg", "payload": {"type": "token_count", "info": {"last_token_usage": {"input_tokens": total, "total_tokens": total},
+		                                                                      "total_token_usage": {"input_tokens": total, "total_tokens": total}}}}
+
+	def state_of(self, limit=300000, log=None, provider="gpt"):
+		return P.get_provider(provider).review_overrun(str(self.root), SESSION, log, str(self.state / "compactions.jsonl"), limit)[0]
+
+	def test_clean_compacted_limit_unknown(self):
+		self.assertEqual(self.state_of(), "unknown")
+		self.rollout(self.tokens(1000))
+		self.assertEqual(self.state_of(), "clean")
+		self.assertEqual(self.state_of(limit=900), "limit")
+		self.rollout(self.tokens(1000), {"type": "compacted", "timestamp": "2026-01-01T00:00:01Z", "payload": {}})
+		self.assertEqual(self.state_of(), "compacted")
+
+	def test_an_error_record_counts_and_read_text_does_not(self):
+		log = self.root / "claude.log"
+		log.write_text(json.dumps([{"type": "user", "text": "prompt is too long"}]) + "\n", encoding="utf-8")
+		self.assertEqual(P.get_provider("claude").context_error(str(log)), "")
+		log.write_text(json.dumps([{"type": "result", "is_error": True, "result": "Prompt is too long"}]) + "\n", encoding="utf-8")
+		self.assertEqual(self.state_of(log=str(log), provider="claude"), "limit")
+
+	def test_a_provider_without_a_session_log_is_unknown(self):
+		self.assertEqual(self.state_of(provider="aider"), "unknown")
+
+
+BRIEF = """JOB rev. Status file: docs/agent-status/rev.md
+JOINT REVIEW: batch 3; changes: a b c d
+CHANGE SIZES: {"a": [100, ["x.py"]], "b": [100, ["x.py"]], "c": [150, ["y.py"]], "d": [60, ["z.py"]]}
+| Change | Tasks | Files | Test |
+|---|---|---|---|
+| a | T1 | x.py | - |
+| b | T2 | x.py | - |
+| c | T3 | y.py | - |
+| d | T4 | z.py | - |
+Give the counts `a=PLANTED/CAUGHT b=PLANTED/CAUGHT c=PLANTED/CAUGHT d=PLANTED/CAUGHT`.
+"""
+
+
+class Settle(Temp):
+	"""A review that overran never passes and is queued again in two parts, once."""
+
+	def setUp(self):
+		super().setUp()
+		from smk.agents import review_run
+		self.r = review_run
+		self.patch(review_run.home, "STATE", str(self.state))
+		self.patch(review_run.home, "CONFIG", {})
+		self.queued = []
+
+	def settle(self, job="rev", brief=BRIEF, overrun=("compacted", "compacted 1 time(s)"), report="GATE: PASS\n", faults="no fault so far\n"):
+		work = self.root / job
+		work.mkdir(exist_ok=True)
+		(work / "report.md").write_text(report, encoding="utf-8")
+		(work / "faults.md").write_text(self.r.FAULTS_HEADER + faults, encoding="utf-8")
+		return self.r.settle(job=job, run="run-" + job, brief=brief, work=work, tasks=[1], provider="gpt", model=None, overrun=overrun,
+		                     status_path=None, queue=lambda name, path: self.queued.append((name, Path(path).read_text(encoding="utf-8"))))
+
+	def test_clean_passes(self):
+		self.assertEqual(self.settle(overrun=("clean", "")), "")
+		self.assertEqual(self.r.refusal("3", ["a"]), "")
+
+	def test_split_and_queued_once_without_a_pass(self):
+		message = self.settle()
+		self.assertIn("does not count", message)
+		self.assertIn("faults.md", message)
+		self.assertNotIn("GATE: PASS", (self.root / "rev" / "report.md").read_text(encoding="utf-8"))
+		self.assertIn("overrun", self.r.refusal("3", ["a"]))
+		self.assertEqual([name for name, _ in self.queued], ["rev-a", "rev-b"])
+		changes = [self.r.MARKER.search(text)[2].split() for _, text in self.queued]
+		self.assertEqual(sorted(changes[0] + changes[1]), ["a", "b", "c", "d"])
+		self.assertTrue(any({"a", "b"} <= set(part) for part in changes), changes)
+		for (name, text), part in zip(self.queued, changes):
+			self.assertIn("docs/agent-status/%s.md" % name, text)
+			for change in "abcd":
+				self.assertEqual("| %s |" % change in text, change in part, (name, change))
+				self.assertEqual("%s=PLANTED/CAUGHT" % change in text, change in part, (name, change))
+		self.settle()
+		self.assertEqual(len(self.queued), 2)
+
+	def test_clean_parts_supersede(self):
+		self.settle()
+		for name, text in list(self.queued):
+			self.settle(job=name, brief=text, overrun=("clean", ""))
+		self.assertEqual(self.r.refusal("3", ["a", "b", "c", "d"]), "")
+
+	def test_brief_naming_the_order_file(self):
+		order = self.state / "batch-3" / "review.md"
+		order.parent.mkdir()
+		order.write_text(BRIEF, encoding="utf-8")
+		self.settle(brief="JOB rev. Read %s and review.\n" % order)
+		self.assertEqual(len(self.queued), 2)
+		for name, text in self.queued:
+			own = order.with_name("review-%s.md" % name)
+			self.assertIn(str(own), text)
+			self.assertLess(len(self.r.MARKER.search(own.read_text(encoding="utf-8"))[2].split()), 4)
+
+	def test_single_change_goes_to_the_master(self):
+		message = self.settle(brief='JOINT REVIEW: batch 3; changes: c\nCHANGE SIZES: {"c": [153600, []]}\n')
+		self.assertIn("150 KB", message)
+		self.assertIn("One change alone", message)
+		self.assertEqual(self.queued, [])
+
+	def test_switched_off(self):
+		self.patch(self.r.home, "CONFIG", {"reviews": {"repeat_on_overrun": False}})
+		self.assertIn("off", self.settle())
+		self.assertEqual(self.queued, [])
+
+	def test_unknown_is_no_pass(self):
+		self.assertIn("unknown", self.settle(overrun=("unknown", "no log")))
+		self.assertEqual(self.queued, [])
+		self.assertIn("unknown", self.r.refusal("3", ["a"]))
+
+	def test_faults_in_the_report_beside_an_empty_file(self):
+		for report in ("GATE: FAIL\n", "a | fault | x.py:3 | wrong\n", "broken at smk/x.py:12\n"):
+			with self.subTest(report):
+				self.assertIn("faults.md missing", self.settle(overrun=("clean", ""), report=report, faults=""))
+		self.assertEqual(self.settle(overrun=("clean", ""), report="GATE: PASS\n| Change | a | b |\n|---|---|---|\n", faults=""), "")
+
+
+class Faults(Temp):
+	"""faults.md: made by the launcher, reminded, named after a compaction."""
+
+	def setUp(self):
+		super().setUp()
+		from smk.agents import review_run
+		self.r = review_run
+		self.path = self.r.prepare(self.root / "work", False)
+
+	def test_header_and_fixed_line(self):
+		self.assertEqual(self.r.entries(self.path), [])
+		text = self.r.with_line("Do the review.\n")
+		self.assertIn(self.r.BRIEF_LINE, text)
+		self.assertEqual(self.r.with_line(text), text)
+
+	def test_reminder_after_ten_minutes_and_at_half(self):
+		self.assertIsNone(self.r.reminder(self.path, 10, 1000, now=0))
+		self.assertIsNone(self.r.reminder(self.path, 100, 1000, now=599))
+		self.assertIn("10 minutes", self.r.reminder(self.path, 100, 1000, now=600))
+		self.assertIn("half", self.r.reminder(self.path, 500, 1000, now=700))
+		self.assertIsNone(self.r.reminder(self.path, 600, 1000, now=710))
+		with open(self.path, "a", encoding="utf-8") as f:
+			f.write("no fault so far (a.py)\n")
+		self.assertIsNone(self.r.reminder(self.path, 600, 1000, now=5000))
+
+	def test_compaction_text(self):
+		self.assertIsNone(self.r.compaction_text())
+		os.environ["SMK_REVIEW_FAULTS"] = str(self.path)
+		self.assertIn(str(self.path), self.r.compaction_text())
+
+
+class Queued(Temp):
+	"""The repeat is a queue row of kind review."""
+
+	def test_row(self):
+		from smk.jobqueue import agent_job, starts, store
+		self.patch(home, "STATE", str(self.state))
+		brief = self.root / "b.md"
+		brief.write_text("x", encoding="utf-8")
+		added = []
+		self.patch(starts, "live_lock", lambda: {"fence_token": 7})
+		self.patch(agent_job, "_ready", lambda: {})
+		self.patch(agent_job, "_checked", lambda row, name, cfg: (0, ""))
+		self.patch(agent_job, "_row", lambda kind, what, task, start, *a: {"start": start})
+		self.patch(agent_job, "_hand_in", lambda row, files: added.append(row))
+		self.assertEqual(agent_job.queue_repeat("rev-a", str(brief), [1], "gpt", "m", "home", str(self.root)), "")
+		self.assertEqual(added[0]["start"]["options"], {"kind": "review", "model": "m"})
+		self.patch(starts, "live_lock", lambda: None)
+		self.assertIn("master", agent_job.queue_repeat("rev-b", str(brief), [1], "gpt", None, "home", str(self.root)))
+		self.assertIsNotNone(store)
+
+
+if __name__ == "__main__":
+	unittest.main()

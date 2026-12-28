@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Session-master kit 9.9.0 tests, any OS (Python 3.8+, stdlib only): q-add option-label warning, q-add --supersedes,
+"""Session-master kit 9.9.0 tests, any OS (Python 3.12+, stdlib only): q-add option-label warning, q-add --supersedes,
 "context_cap_hook": "off" silences the claim warning, template/doc texts.
 Usage: python3 test-kit-question-options-and-supersession.py KIT_FOLDER_OR_ZIP"""
 import atexit

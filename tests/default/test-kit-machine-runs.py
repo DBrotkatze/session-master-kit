@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Machine-wide coordination tests (machine_runs.py; any OS, Python 3.8+, stdlib only): registry of live masters of two projects with
+"""Machine-wide coordination tests (machine_runs.py; any OS, Python 3.12+, stdlib only): registry of live masters of two projects with
 different providers, heavy-run slots, queue, stale slots, exit codes, interrupts, inbox posts, quiet runs, the command hook, the agent limit
 and damaged shared files. Every shared file lies in a temp folder (SESSION_MASTER_STATE_ROOT).
 Usage: python3 test-kit-machine-runs.py [KIT_PROJECT_ROOT]"""
@@ -145,11 +145,6 @@ class Project:
 def held():
 	"""Return the slots in the shared file."""
 	return load(HEAVY).get("slots") or []
-
-
-def queued():
-	"""Return the tickets in the shared file."""
-	return load(HEAVY).get("queue") or []
 
 
 A, B = Project("alpha", "claude"), Project("beta", "aider")	# aider has no hooks

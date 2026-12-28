@@ -233,7 +233,7 @@ def _collect_hourly_tokens_24h(stats_rows, now=None, window_days=1, agent_rows=N
 						if ev.get("kind") == "request":
 							_add(s_prov, metrics_usage_rows._iso_to_utc_epoch(ev.get("ts")),
 							     ev.get("input"), ev.get("cache_creation"),
-							     ev.get("output"), ev.get("cache_read"), model=ev.get("model"), measured=measured)
+							     ev.get("output"), ev.get("cache_read"), model=ev.get("model"), measured=measured, extra=ev.get("price_extra"))
 				else:
 					for ts_epoch, inp, cc, out, cr, model, hour, extra in metrics_usage_rows._claude_usage_rows(path, fmt):
 						_add(s_prov, ts_epoch, inp, cc, out, cr, model=model, measured=measured, hour=hour, extra=extra)

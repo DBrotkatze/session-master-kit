@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Session-master kit 9.9.0 ledger tests, any OS (Python 3.8+, stdlib only): append-only JSONL ledger for questions and tasks,
+"""Session-master kit 9.9.0 ledger tests, any OS (Python 3.12+, stdlib only): append-only JSONL ledger for questions and tasks,
 markdown views identical to the pre-ledger layout, history, stats, reopen, ledger-import (idempotent, backups), hand-edit warning,
 corrupt last line, concurrent appends.
 Usage: python3 test-kit-ledger.py KIT_FOLDER"""

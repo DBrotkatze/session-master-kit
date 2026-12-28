@@ -83,7 +83,7 @@ def project_snapshot(snapshot, key, panels=None, name=None):
 	for field in ("tasks_detail", "recent_done_tasks", "questions_detail", "other_questions"):
 		view[field] = [r for r in snapshot.get(field, ()) if labelled(r, "questions" in field)]
 	view["procs"] = [r for r in snapshot.get("procs", ()) if matches(r)]
-	view["file_locks"] = {p: v for p, v in snapshot.get("file_locks", {}).items() if matches(v)}
+	view["file_locks"] = {p: v for p, v in snapshot.get("file_locks", {}).items() if v.get("owner") == "?" or matches(v)}	# "?": the claims are not known
 	view["tokens_by_agent"] = [r for r in snapshot.get("tokens_by_agent", ()) if r.get("project_id") == key]
 	if "sqlite" in snapshot and wants("sqlite"):
 		view["sqlite"] = metrics_sqlite._collect_sqlite_stats(project_id=key)

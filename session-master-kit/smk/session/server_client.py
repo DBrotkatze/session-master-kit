@@ -2,7 +2,6 @@
 at a time. Server down: start it, wait up to 5 s, retry once with the same request id; still down, or the start failed: the
 request waits in the waiting folder for the next start. Also the shared files of client and server: key, record, results, start logs."""
 import contextlib
-import hashlib
 import hmac
 import json
 import os
@@ -25,7 +24,7 @@ _SECRET_OK = {"SESSION_MASTER_FENCE_TOKEN"}
 
 # Built-in commands that write the ledger, the questions/tasks views or the inbox through the ledger: they run in the server.
 WRITES = frozenset((
-	"q-add", "q-picture", "q-edit", "q-answer", "q-asked", "q-done", "q-handled", "q-reply", "q-reopen", "q-read", "q-write", "q-topic",
+	"q-add", "q-picture", "q-edit", "q-answer", "q-asked", "q-done", "q-handled", "q-reply", "q-reopen", "q-read", "q-write", "q-topic", "q-merge", "q-split", "q-similar",
 	"q-note", "ledger-import", "t-reopen", "t-add", "t-done", "t-status", "t-amend", "t-pause", "t-resume", "t-dep-done", "t-block",
 	"t-postrelease", "t-prerelease", "t-project", "t-set", "t-spend", "t-link", "t-topic", "archive"))
 _DRY = ("--dry-run", "--check", "-h", "--help")
@@ -61,7 +60,7 @@ def ensure_key(state):
 	os.makedirs(state, exist_ok=True)	# the dashboard can be the first command of a project
 	path = key_path(state)
 	with _file_lock(path):	# one creator; a file left empty by a crash is written again
-		key = read_key(state)
+		key = _stored_key(state)
 		if key:
 			return key
 		tmp = "%s.%d.tmp" % (path, os.getpid())
@@ -82,11 +81,19 @@ def _file_lock(path):
 		yield	# closing the file releases the lock
 
 
-def read_key(state):
-	"""The key, or None when the server never ran."""
+def _stored_key(state):
+	"""The key, or None without one; OSError when the file is there and cannot be read."""
 	try:
 		with open(key_path(state), encoding="ascii") as f:
 			return f.read().strip() or None
+	except FileNotFoundError:
+		return None
+
+
+def read_key(state):
+	"""The key, or None when the server never ran or the key cannot be read now."""
+	try:
+		return _stored_key(state)
 	except OSError:
 		return None
 
@@ -306,8 +313,3 @@ def forward(home, argv):
 	sys.stderr.write("QUEUED: the SMK server is not running; the write waits in %s and runs when the server starts. Start log: %s\n"
 	                 % (path, failed["log"] if failed else start_log_dir(state)))
 	return QUEUED_EXIT
-
-
-def key_hash(key):
-	"""Short hash of a key, for logs (never the key)."""
-	return hashlib.sha256(key.encode()).hexdigest()[:8] if key else "-"

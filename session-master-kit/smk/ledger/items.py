@@ -1,7 +1,7 @@
 """The facts of single questions and tasks. One item needs only its own records, so opening a question costs no projection of the
 whole ledger. What must be known about all items (the tasks that wait for or name a question, the topic of every question) is kept
 per item and made again only for the items whose records changed. Only the present records are held, none of earlier revisions."""
-from smk.ledger import host, places, records, revisions
+from smk.ledger import host, merge, places, records, revisions
 
 _INDEX = {}	# ledger path -> (state, {head of a record key: [(position, key)]}) of the last restore asked for
 _KEPT = {}	# (ledger path, "T" or "Q") -> (token, {head: (its records, its summary)})
@@ -85,11 +85,13 @@ def _refs():
 
 def waits_for(n):
 	"""The stored waits (ledger_replay `dependencies`) of the tasks which may wait for question N."""
-	ref = "Q%d" % n
-	tasks = {t: waits for t, (waits, _) in _refs().items() if ref in waits}
+	links = merge.stored()	# waits for a merged question are waits for this one
+	numbers = {n, *merge.members(links, n)}
+	refs = {"Q%d" % q for q in numbers}
+	tasks = {t: waits for t, (waits, _) in _refs().items() if refs.intersection(waits)}
 	if not tasks:
 		return {}
-	heads = {"T%d" % t for t in tasks}
+	heads = {"T%d" % t for t in tasks} | refs
 	heads.update(x for waits in tasks.values() for x in waits if x[:1] in ("T", "Q") and x[1:].isdigit())
 	from smk.ledger import replay	# here: it needs the host at import, a loader of the dashboard alone has none
 	dependencies = {}

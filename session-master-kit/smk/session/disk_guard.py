@@ -61,7 +61,14 @@ def _subcommand(name, words, known):
 
 
 # options of build tools that take no value: the word behind one of them is a target
-_NO_VALUE = tuple("-s -k -q -B -n -i -r -e -w -U -X --silent --quiet --offline --no-daemon --stacktrace".split())
+_NO_VALUE = tuple("-s -k -q -B -n -i -r -e -w -U -X --keep-going --always-make --ignore-errors --silent --quiet --offline --no-daemon --stacktrace".split())
+
+
+def _takes_value(option, word):
+	"""True when WORD can be the value of OPTION: not for a flag, nor for an option that has its value attached."""
+	if not option.startswith("-") or option in _NO_VALUE or "=" in option or re.fullmatch(r"-[A-Za-z]\d+", option):
+		return False
+	return option != "-j" or word.isdigit()
 
 
 def _only_cleans(name, words):
@@ -70,7 +77,7 @@ def _only_cleans(name, words):
 	for before, word in zip(["", *words], words):
 		if word in _IDLE_OF.get(name, _IDLE) or word.endswith(":clean"):
 			cleans = True
-		elif not (word.startswith("-") or before.startswith("-") and before not in _NO_VALUE or "=" in word or word == "run" and name in _JS):
+		elif not (word.startswith("-") or _takes_value(before, word) or "=" in word or word == "run" and name in _JS):
 			return False
 	return cleans
 

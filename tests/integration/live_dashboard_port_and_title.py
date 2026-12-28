@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Upgrade hints, part 2: `COMMAND --help` runs nothing, the install lines for hooks, `providers.py` users and plugin examples,
-the takeover skill text, the SessionStart hook templates, and the dashboard port / title texts (any OS, Python 3.8+, stdlib only).
+the takeover skill text, the SessionStart hook templates, and the dashboard port / title texts (any OS, Python 3.12+, stdlib only).
 Temporary projects only. Run via integration/run.py --only live-dashboard-port-and-title"""
 import hashlib
 import http.server
@@ -45,11 +45,6 @@ def run(script, *argv, cwd=None, extra=None, timeout=120):
 def install(target, *extra):
 	"""`master.py install TARGET ...` of the checkout; return (code, output)."""
 	return run(Path(tkit.kit_path("master", folder=KIT)), "install", str(target), "--no-self-test", *extra)
-
-
-def tree(path):
-	"""Sorted relative names of all files under PATH."""
-	return sorted(str(p.relative_to(path)) for p in Path(path).rglob("*") if p.is_file())
 
 
 free_port = tkit.free_port

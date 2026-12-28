@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Import direction of the package smk (any OS, Python 3.8+, stdlib only): every module sits in a layer, an import points to the same package or a
+"""Import direction of the package smk (any OS, Python 3.12+, stdlib only): every module sits in a layer, an import points to the same package or a
 lower layer, no `import *`, no `exec`, no private name across packages, every folder is a package.
 Usage: python3 -I tests/default/test-kit-imports.py [KIT_ROOT]"""
 import ast
@@ -117,6 +117,8 @@ HOST_CALLBACKS = {
 	"imports": "q_default",
 	"item_facts": "P PROJECTS STATE",
 	"items": "PROJECTS",
+	"merge": "PROJECTS post",
+	"similar": "STATE lock_ex",
 	"outcomes": "PROJECT_RECORD REPO TOOLING",
 	"places": "PROJECT_RECORD REPO TOOLING",
 	"progress": "P current_fence_token kit_version",

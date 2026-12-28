@@ -56,7 +56,7 @@ answer = async (m, u, body) => { if (m === 'POST') posts.push(body); return {mes
         self.assertEqual(out.returncode, 0, out.stderr)
         got = json.loads(out.stdout)
         self.assertEqual((got["stays"], got["follows"]), (True, True))
-        self.assertEqual(got["texts"], ["In use: host default. Recommended: 1h. r", "In use: 1h. Recommended: none yet. r",
+        self.assertEqual(got["texts"], ["In use: host default. Recommended: 1h. r", "In use: 1h. No choice: 1 hour is written where none is set. Recommended: none yet. r",
                                         "no setting (recommended 5m)", "none"])
         self.assertEqual(got["opened"], [["5m", "5m"], ["", ""], ["", ""]])
         self.assertEqual(got["calls"], [{"limits": {"master_cache": None}}] + 4 * [{"limits": {"master_cache": "1h"}}])

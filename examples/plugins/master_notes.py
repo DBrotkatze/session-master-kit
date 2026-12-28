@@ -367,7 +367,6 @@ def register(api):
 		row = items.get(ident)
 		if not row:
 			raise ValueError("no such note %s" % ident)
-			return 2
 		if args.action == "comment":
 			text = args.text.strip()
 			if not 1 <= len(text) <= 4000:

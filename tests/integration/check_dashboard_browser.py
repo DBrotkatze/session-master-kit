@@ -2313,7 +2313,7 @@ def _run_browser(view_only=False):
 					with open(procs_path, encoding="utf-8") as stream:
 						procs = json.load(stream)
 					running = next(row for row in procs if row.get("agent") == "t9-running-job")
-					procs.append(dict(running, agent="other-running-job", tasks=[2], project_id="other"))
+					procs.append(dict(running, agent="other-running-job", tasks=[2], project_id="other", work_dir=(running.get("work_dir") or "").replace("t9-running", "other-running")))
 					with open(procs_path, "w", encoding="utf-8") as stream:
 						json.dump(procs, stream)
 					rows, err = _browser(node, False)

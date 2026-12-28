@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Session-master kit loop hand-off tests, any OS (Python 3.8+, stdlib only): (1) the stop hook shows plugin stop text when the
+"""Session-master kit loop hand-off tests, any OS (Python 3.12+, stdlib only): (1) the stop hook shows plugin stop text when the
 payload has no transcript_path, (2) the on_stop docstring describes the stop chain, (3) plugin callback failures are logged to
 STATE/plugin-errors.jsonl and counted by `master.py plugins`.
 Usage: python3 test-kit-loop-handoff.py KIT_ROOT"""

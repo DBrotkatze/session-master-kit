@@ -143,8 +143,8 @@ class Values(Base):
 		           "tooling.skip_dirs": (), "tooling.brief_write": None, "private_marker": "", "messages.blocked_master_only": None,
 		           "messages.blocked_protected": None, "messages.brief_fill": None, "reread_guard.search_dir": None, "master_only_commands": None,
 		           "protected_files": None, "disk_stop_gb": None, "pitfalls": None, "code_search": None, "doc_search": None, "copies.test": None, "copies.ignore": None,
-		           "copies.keep_both": None, "copies.hardlink_readonly": None, "agent_env": None, "batch.quiet_minutes": 10, "batch.max_minutes": 60,
-		           "batch.max_lines": 2000, "batch.review": False, "batch.review_group": 4, "batch.auto_check": True, "batch.check_test": None, "batch.check_minutes": 10}
+		           "copies.keep_both": None, "copies.next": True, "copies.merge_export": False, "copies.hardlink_readonly": None, "agent_env": None, "batch.quiet_minutes": 10, "batch.max_minutes": 60,
+		           "batch.max_lines": 2000, "batch.review": False, "batch.review_group": 8, "batch.review_max_kb": 300, "batch.review_max_files": 100, "batch.auto_check": True, "batch.check_test": None, "batch.check_minutes": 10}
 		values, lines = self.warned(lambda: {name: self.h.own(name, "beta") for name in self.settings.SETTINGS})
 		self.assertEqual((values, lines), (neutral, []))
 		self.assertEqual(self.h.own("private_marker", "not-registered"), "")
@@ -346,7 +346,7 @@ class Values(Base):
 			expected = {"home": (home, ["keep.txt", "old/o.txt"], ["h"]), "alpha": (dict(own, keep_both=["*.alpha"]), ["gen/g.txt", "keep.txt"], ["a"]), "beta": ({}, ["gen/g.txt", "keep.txt", "old/o.txt"], [])}
 			for key, (block, files, linked) in expected.items():
 				folder = str(getattr(self, key) / "part")
-				block = block if key == "home" else {k: v for k, v in block.items() if k != "dir"}
+				block = block if key == "home" else dict({k: v for k, v in block.items() if k != "dir"}, next=True, merge_export=False)
 				self.assertEqual(copies._cfg(folder), block, key)
 				self.assertEqual(sorted(rel for rel, _ in copies._walk(folder)), files, key)
 				self.assertEqual(sorted(rel for rel, _ in copies._walk(str(self.beta / "part"), (), folder)), files, "a copy has the ignore list of its source")
@@ -387,7 +387,7 @@ class Values(Base):
 				with mock.patch.dict(self.h.PROJECTS.rows["alpha"], copies={"ignore": ignore}):
 					self.assertEqual([c["path"] for c in copies.scan_changes(copies.copy_info("n-alpha")) if c["kind"] == "D"], deleted, "a file left out since the copy was made")
 			with mock.patch.dict(self.h.PROJECTS.rows["alpha"], copies={"keep_both": []}):
-				self.assertEqual(copies._cfg(str(source)), {"keep_both": []}, "an empty list is a value")
+				self.assertEqual(copies._cfg(str(source))["keep_both"], [], "an empty list is a value")
 
 	def test_commands_name_wrong_settings(self):
 		"""`projects` keeps its JSON and names every wrong setting; a command that reads one goes on."""

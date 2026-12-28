@@ -86,6 +86,9 @@ class Fx(unittest.TestCase):
 		self.run_k("agent-add", "--from", owner, job, "work", "--status", "docs/agent-status/%s.md" % job)
 		self.age_registry(3600)
 		self.status(job, ["- working"], age=1500)
+		work = os.path.join(self.P, ".smk", "agents", job)	# the job's work folder, as old as the registration: no sign of life
+		if os.path.isdir(work):
+			os.utime(work, (time.time() - 3600,) * 2)
 
 
 class TestWatchdogLiveSigns(Fx):

@@ -1,4 +1,4 @@
-"""Shared fixture for the dashboard data-correctness tests (any OS, Python 3.8+, stdlib only).
+"""Shared fixture for the dashboard data-correctness tests (any OS, Python 3.12+, stdlib only).
 
 Builds an isolated project in a temporary folder: a copy of the kit (without plugins and without the project config, which is
 replaced by a fixed one), a state folder of its own and KNOWN inputs: tasks in every state with token and spend events,
@@ -33,7 +33,8 @@ ENV = dict(os.environ, CLAUDE_PROJECT_DIR=PROJ, SESSION_MASTER_PROJECT_DIR=PROJ,
            CLAUDE_SESSION_PID=str(os.getppid()), SESSION_MASTER_PROVIDER="claude", MASTER_NO_CAFFEINE="1", MASTER_NO_STATS="1", MASTER_NO_SELF_TEST="1",
            MASTER_QUESTIONS_FILE=os.path.join(DOCS, "q.md"), MASTER_TASKS_FILE=os.path.join(DOCS, "t.md"),
            MASTER_LEDGER_FILE=os.path.join(DOCS, "l.jsonl"), SESSION_MASTER_KIT_LEDGER_OK="1", AGY_BIN="none",
-           SMK_QUOTA_CACHE_ONLY="1", SMK_NO_TOOL_HINTS="1", PYTHONIOENCODING="utf-8")
+           SMK_QUOTA_CACHE_ONLY="1", SMK_NO_TOOL_HINTS="1", SESSION_MASTER_NO_TASK_LOOP="1", PYTHONIOENCODING="utf-8")
+# No detached task loop: the claim of the fixture would start one, and every 60 s it writes state and ledger files under a running test.
 ENV.update(HOME=os.path.join(TMP, "home"), USERPROFILE=os.path.join(TMP, "home"), CODEX_HOME=os.path.join(TMP, "home", ".codex"),
            SESSION_MASTER_STATE_ROOT="", SESSION_MASTER_RAG_DIR="")	# no machine state
 for _k in ("MASTER_TASK_PROJECT", "CLAUDE_RAG_DIR"):

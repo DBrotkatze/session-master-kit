@@ -88,6 +88,20 @@ def _assigned_cap(path, agent_id):
 	return None
 
 
+def _review_reminder(data):
+	"""The fault-file reminder of a review the kit launched (its own session, not a sub-agent of it), or None."""
+	faults = os.environ.get("SMK_REVIEW_FAULTS")
+	if not faults or data.get("agent_id"):
+		return None
+	try:
+		from smk.agents import review_run
+		path = os.path.expanduser(data.get("transcript_path") or "")
+		context = last_context(path) if os.path.isfile(path) else 0
+		return review_run.reminder(faults, context, P.safe_int(os.environ.get(review_run.LIMIT_ENV), 0))
+	except Exception:	# a reminder must not stop the cap
+		return None
+
+
 def cap_for(path=None, agent_id=None):
 	"""Return the effective cap and strong factor shared with the brief and dashboard."""
 	prov = P.provider_of_transcript(path) if path else (P.env_provider_hint() or P.DEFAULT_PROVIDER)
@@ -139,11 +153,11 @@ def main():
 		pass
 	raw = json.load(sys.stdin)
 	proto, data = P.normalize_hook_payload(raw)
-	note = None
+	note = _review_reminder(data)
 	if data.get("tool_name") in ("Edit", "Write", "MultiEdit", "apply_patch"):	# imported for edits only: this hook runs after every tool
 		try:
 			from smk.hooks import syntax_check
-			note = syntax_check.nudge(data, _REC)
+			note = "\n".join(filter(None, (note, syntax_check.nudge(data, _REC)))) or None
 		except Exception:	# a failed syntax check must not stop the cap
 			pass
 		try:

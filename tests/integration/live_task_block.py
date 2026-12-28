@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tasks that wait for questions and other tasks (any OS, Python 3.8+, stdlib only): t-block, the derived BLOCKED state in the tasks view
+"""Tasks that wait for questions and other tasks (any OS, Python 3.12+, stdlib only): t-block, the derived BLOCKED state in the tasks view
 and t-list, free by an answer, a closed and a pre-release task, blocked again by a reopen, refusals (syntax, unknown, itself, circle),
 pause / resume / status on a waiting task, archived numbers, an older ledger, the task loop and t-progress --next, dashboard and API v2.
 Run via integration/run.py --only live-task-block"""
@@ -164,8 +164,10 @@ try:
 	ok("block-on-question" in call("GET", "/tasks/6")[1]["actions"], "open task offers Block on question")
 	ok(call("POST", path, {"question_id": 5})[0] == 200 and call("GET", "/tasks/6")[1].get("blocking_questions") == [5]
 	   and events()[-1].get("on") == ["Q5"], "block an open task on an existing question using a block event")
-	ok(call("POST", "/questions/5/close")[0] == 200 and call("GET", "/tasks/6")[1].get("block_kind") == "" and status(6) == "open",
-	   "closing the question without an answer frees the task on the next read")
+	ok(call("POST", "/questions/5/close")[0] == 200 and call("GET", "/tasks/6")[1].get("block_kind") != "" and status(6) != "open",
+	   "closing the question without an answer keeps the task blocked on the next read")
+	ok(run("t-set", "6", "--after", "none")[0] == 0 and call("GET", "/tasks/6")[1].get("block_kind") == "" and status(6) == "open",
+	   "clearing the condition frees the task")
 	before = revisions.load(LEDGER).n
 	ok(call("POST", path, new)[0] == 200 and call("GET", "/tasks/6")[1].get("blocking_questions") == [6]
 	   and call("GET", "/questions/6")[1].get("question") == new["text"]
@@ -219,8 +221,10 @@ try:
 	ok(len(release_posts(15)) == 1 and "Q7 -> b; progress is blocked" in release_posts(15)[0] and 15 not in pending,
 	   "clearing the last dependency posts the earlier answer and preserves the independent progress block")
 	ok(run("q-done", "10")[0] == 0 and not release_posts(16), "closing the second question first keeps the task waiting")
-	ok(run("q-answer", "9", "first")[0] == 0 and len(release_posts(16)) == 1
-	   and "Q9 -> first, Q10 -> closed; start it" in release_posts(16)[0], "the reverse order releases on the last answer and records the closure")
+	ok(run("q-answer", "9", "first")[0] == 0 and not release_posts(16) and call("GET", "/tasks/16")[1]["state"] == "blocked",
+	   "a question closed without an answer still holds the task")
+	ok(run("q-reopen", "10")[0] == 0 and run("q-answer", "10", "second")[0] == 0 and len(release_posts(16)) == 1
+	   and "Q9 -> first, Q10 -> second; start it" in release_posts(16)[0], "the reverse order releases on the last answer")
 	for n in range(11, 15):
 		run("q-add", "--title", f"Decision {n}", "Select a value")
 	run("t-add", "--title", "Concurrent answers", "text")
@@ -251,9 +255,9 @@ try:
 	run("t-add", "--title", "Completed progress", "text")
 	run("t-block", "19", "--on", "Q15")
 	run("t-est", "19", "--state", "done")
-	run("q-done", "15")
+	run("q-answer", "15", "confirmed")
 	ok(len(release_posts(19)) == 1 and "progress is done" in release_posts(19)[0],
-	   "closing the final question reports an existing completed state without suggesting a start")
+	   "the last answer reports an existing completed state without suggesting a start")
 
 	before = revisions.load(LEDGER).n
 	code, _ = call("POST", "/tasks", {"title": "Invalid wait", "after": "T999"})

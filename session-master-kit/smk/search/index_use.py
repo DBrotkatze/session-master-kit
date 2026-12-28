@@ -243,12 +243,40 @@ def scan_kinds(command, cwd):
                 yield "code"
 
 
+TRANSCRIPTS = re.compile(r"\.(?:claude[\\/]projects|codex[\\/](?:archived_)?sessions)\b")
+INLINE = re.compile(r"\bpython[0-9.]*\b[^\n;|&]*?(?:\s-c\b|<<)")
+
+
+def reads_transcripts(command):
+    """A search or an inline script over the conversation logs of the providers."""
+    return bool(TRANSCRIPTS.search(command)
+                and (INLINE.search(command) or any(key == "greps" for key, _, _ in shell_calls(command))))
+
+
+def log_hint(command, sid):
+    """Once per session: the log index, where this project has the tool (tools/search/log-search.py)."""
+    import hashlib
+    tool = os.path.join(M.PROJECT, "tools", "search", "log-search.py")
+    if not reads_transcripts(command) or not os.path.isfile(tool):
+        return ""
+    folder = os.path.join(M.STATE, "index-hints")
+    try:
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, hashlib.sha256(sid.encode()).hexdigest() + "-logs"), "x"):
+            return 'HINT: use log-search.py said "TEXT" (also failed, job, show): python3 -I %s said "TEXT"' % tool
+    except OSError:
+        return ""
+
+
 def hint(data):
     """Claim each indexed kind once per session with an exclusive marker. Never open SQLite in the hook."""
     import hashlib
     sid = data.get("session_id") or data.get("transcript_path")
     if not sid:
         return ""
+    logs = log_hint(data["tool_input"]["command"], sid)
+    if logs:
+        return logs
     from smk.project import folders
     from smk.search import paths
     rag = folders.index_folder(M.PROJECT, M.STATE)

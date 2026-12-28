@@ -322,7 +322,7 @@ class Guard(unittest.TestCase):
 		local = self.root / "local"
 		self.assertEqual(Path(workdirs.agents_folder()), local / "cache")
 		self.check("free", local / "cache" / "t1-start" / "x", agent="id1")
-		self.check("foreign", local / ".state" / "agents" / "t1-start" / "x", agent="id1")
+		self.check("foreign", local / ".state" / "agents" / "t9-other" / "x", agent="id1")
 
 	def test_folder_under_another_name(self):
 		"""A path that only the disk shows to be in a project (a second mount point) counts as that project."""
@@ -373,7 +373,7 @@ class Guard(unittest.TestCase):
 	def test_name_of_the_work_folder(self):
 		"""Only the plain name of a job names a work folder."""
 		agents = Path(workdirs.agents_folder())
-		self.assertEqual(agents, self.root / "state" / "agents")
+		self.assertEqual(agents, self.root / "local" / ".smk" / "agents")
 		for job, path, own in (("t1", "t1/x", True), ("t1", "t1", False), ("t1", "t2/x", False), ("", "x", False), (None, "t1/x", False), (".", "x", False), ("..", "../x", False), ("t1/a", "t1/a/x", False)):
 			for base in (agents, self.root / "state" / "copies"):	# `copy JOB` puts the working copy into the second one
 				self.assertEqual(workdirs.in_own_work(str(base / path), job), own, (job, base, path))
