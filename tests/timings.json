@@ -57,7 +57,6 @@
   "test-kit-dash-double-count.py": 1.81,
   "test-kit-dash-metrics-helpers.py": 0.54,
   "test-kit-dash-providers.py": 0.64,
-  "test-kit-dash-savings.py": 0.25,
   "test-kit-dash-settings-panel-errors-and-snapshots.py": 5.32,
   "test-kit-dash-task-costs-and-agent-matching.py": 0.64,
   "test-kit-dash-task-groups.py": 0.53,

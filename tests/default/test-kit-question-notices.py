@@ -394,11 +394,11 @@ run("t-done", t26, "Sent before the edit.")
 run("q-write", q_edit, "--replace", "I will update you here. (a) yes (b) no")
 ok("Q%d " % q_edit in run("q-promises"), "the edited message is the last one written")
 
-# options after an --action group would be arguments of its script
+# an option of the command ends an --action group; these calls are refused and store nothing
 q_act = question("action")
 for extra in (("--task", t20), ("--note",), ("--replace",)):
 	out = run("q-write", q_act, "--replace", "Now? (a) start (b) stop", "--action", "Run", "demo.sh", *extra, code=1)
-	ok("--action" in out, out)
+	ok("Now?" not in str(texts(q_act)), out)
 
 # two processes at once
 q_two = question("two")

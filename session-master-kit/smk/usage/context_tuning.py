@@ -41,6 +41,7 @@ import os
 import statistics
 import time
 
+from smk.base import reuse
 from smk.base import timefmt
 from smk.base import platform_compat as PC
 from smk.usage import cache_ttl
@@ -323,9 +324,10 @@ def role_samples(rows, index, tune, deep=None, cutoff=None):
 		elif role == "agent" and session_roles.is_research(r, index, "deep" if deep and deep(prov, model) else ""):
 			group["research"] += 1
 		else:
-			restarts = [x for x in map(_request_rows, r.get("restarts") if isinstance(r.get("restarts"), list) else ()) if x]
+			found = reuse.field(r, "restarts")
+			restarts = [x for x in map(_request_rows, found if isinstance(found, list) else ()) if x]
 			group[role].append({"model": model, "base": base, "peak": peak, "requests": n, "out": out_tokens / n,
-			                    "start": _request_rows(r.get("start_requests")), "restarts": restarts,
+			                    "start": _request_rows(reuse.field(r, "start_requests")), "restarts": restarts,
 			                    "writes": r.get("cache_creation") or 0, "writes_1h": r.get("cache_creation_1h") or 0,
 			                    "grown": r["grown"] if type(r.get("grown")) is int and r["grown"] > 0 else None})
 	return out
@@ -748,8 +750,26 @@ def write_snapshot(state, snap, write_atomic):
 	snap = dict(snap)
 	snap.setdefault("ts", time.time())
 	snap["pending"] = True
+	snap["generation"] = os.urandom(8).hex()
 	os.makedirs(state, exist_ok=True)
-	write_atomic(os.path.join(state, SNAPSHOT_FILE), json.dumps(snap, indent=1))
+	with _snapshot_lock(state):
+		write_atomic(os.path.join(state, SNAPSHOT_FILE), json.dumps(snap, indent=1))
+
+
+def _snapshot_lock(state):
+	"""One writer of the snapshot at a time."""
+	from smk.base import platform_compat
+	sf = platform_compat.state_files()
+	return sf.locked(os.path.join(state, SNAPSHOT_FILE), sf.HOOK_WAIT, suffix=".flock")
+
+
+def mark_post(state, sid, write_atomic):
+	"""Note the finished compaction of session SID in its pending snapshot of STATE."""
+	with _snapshot_lock(state):
+		snap = read_snapshot(state)
+		if snap.get("pending") and str(snap.get("session_id") or "") == sid:
+			snap["post_ts"] = time.time()
+			write_atomic(os.path.join(state, SNAPSHOT_FILE), json.dumps(snap, indent=1))
 
 
 def read_snapshot(state):
@@ -762,13 +782,15 @@ def read_snapshot(state):
 		return {}
 
 
-def mark_reinjected(state, write_atomic, now=None):
-	"""Set `pending` to false in the snapshot of STATE (the compacted session has its state back)."""
-	snap = read_snapshot(state)
-	if snap:
-		snap["pending"] = False
-		snap["reinjected"] = time.time() if now is None else now
-		write_atomic(os.path.join(state, SNAPSHOT_FILE), json.dumps(snap, indent=1))
+def mark_reinjected(state, write_atomic, now=None, snapshot=None):
+	"""Set `pending` to false in the snapshot of STATE (the compacted session has its state back). With SNAPSHOT, the one the caller
+	read: a snapshot that another compaction has published since stays pending."""
+	with _snapshot_lock(state):
+		snap = read_snapshot(state)
+		if snap and (snapshot is None or (snap.get("ts"), snap.get("generation")) == (snapshot.get("ts"), snapshot.get("generation"))):
+			snap["pending"] = False
+			snap["reinjected"] = time.time() if now is None else now
+			write_atomic(os.path.join(state, SNAPSHOT_FILE), json.dumps(snap, indent=1))
 
 
 def log_compaction(state, row):

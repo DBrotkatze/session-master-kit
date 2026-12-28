@@ -184,7 +184,7 @@ print(json.dumps([lines, sorted(row["task_id"] for row in activity["stored"])]))
 
 	def test_missing_low_expired_and_invalid_quota(self):
 		"""Check: missing low expired and invalid quota."""
-		for self.snapshot in (None, {}, {"probe": {"remaining_pct": 5}, "fetched_at": 999},
+		for self.snapshot in (None, {}, {"probe": {"remaining_pct": 2}, "fetched_at": 999},
 		                      dict(self.snapshot, fetched_at=940), dict(self.snapshot, reset_epochs=[1000]),
 		                      dict(self.snapshot, error=True)):
 			self.assertIn("quota low or unconfirmed", self.check())
@@ -277,7 +277,7 @@ class LoopPush(unittest.TestCase):
 		self.master.owner_state.return_value = "unknown"
 		self.assertIsNone(self.run_in(self.prompt, "hi", {})[0])
 		self.master.owner_state.return_value = "alive"
-		self.snapshot["probe"]["remaining_pct"] = 3
+		self.snapshot["probe"]["remaining_pct"] = 2
 		self.cache.write_text(json.dumps(self.snapshot))
 		self.assertEqual(self.run_in(self.prompt, "hi", {})[0], [
 			"Waiting: T6, T1 — quota low or unconfirmed",
@@ -844,11 +844,11 @@ class Hardening(unittest.TestCase):
 
 	def test_loop9_status_names_the_skip_reason(self):
 		"""LOOP-9: `task-loop status` says why pushes are skipped."""
-		self.snapshot["probe"]["remaining_pct"] = 3
+		self.snapshot["probe"]["remaining_pct"] = 2
 		self.cache.write_text(json.dumps(self.snapshot))
 		text = self.run_in(self.cmds["task-loop"], ["status"])[1]
 		self.assertIn("pushes skipped: quota low or unconfirmed", text)
-		self.assertIn("gpt quota 3% at or below", text)
+		self.assertIn("gpt quota 2% at or below", text)
 		self.assertIn("retry when the quota check confirms capacity", text)
 		(self.root / "general-settings.json").write_text('{"provider_rules":{"gpt":{"task_loop_enabled":false}}}')
 		self.assertIn("pushes skipped: task loop disabled", self.run_in(self.cmds["task-loop"], ["status"])[1])

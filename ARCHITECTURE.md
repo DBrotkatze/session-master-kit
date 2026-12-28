@@ -62,14 +62,15 @@ The CLI and entry scripts print the diagnostic when present and exit with that s
 
 | Package | Modules |
 |---|---|
-| `agents` | `briefs`, `chain`, `closing`, `demos`, `devices`, `external`, `hints`, `launch`, `listening`, `mailbox`, `native`, `overview`, `registry`, `results`, `state`, `status_files`, `test_changes`, `unregistered`, `workdirs`, `workflows` |
+| `agents` | `briefs`, `chain`, `closing`, `demos`, `devices`, `external`, `hints`, `launch`, `listening`, `mailbox`, `prompt_order`, `native`, `overview`, `registry`, `results`, `state`, `status_files`, `test_changes`, `unregistered`, `workdirs`, `workflows` |
 | `base` | `bounds`, `entry`, `errors`, `facts_cache`, `flat`, `once`, `platform_compat`, `reuse`, `side_files`, `signals`, `state_files`, `task_waits`, `timefmt` |
 | `cli` | `agent_commands`, `checks`, `claim`, `compact`, `context_tune`, `helptext`, `item_commands`, `kit_commands`, `mail_commands`, `main`, `options`, `session_commands`, `status`, `table` |
 | `copies` | `copies`, `merge`, `patches` |
-| `dashboard` | `actions_add`, `actions_core`, `actions_questions`, `actions_tasks`, `api_actions`, `api_core`, `api_panels`, `api_reads`, `api_routes`, `api_views`, `embedding_queue`, `embedding_sources`, `forward`, `hook_api`, `hook_apply`, `hook_notice`, `kit_update`, `machine`, `metrics_hourly`, `metrics_output`, `metrics_runs`, `metrics_sqlite`, `metrics_usage_rows`, `metrics_windows`, `names`, `ownership`, `projects_panel`, `provider_limits`, `question_search`, `queue_api`, `questions`, `receipts`, `render`, `restart`, `server`, `server_v3`, `service`, `settings`, `shared`, `snapshot`, `snapshot_cache`, `snapshot_live`, `snapshot_parts`, `task_dialog`, `task_tokens`, `tasks`, `tool_notice` |
+| `dashboard` | `actions_add`, `actions_core`, `actions_questions`, `actions_tasks`, `api_actions`, `api_core`, `api_panels`, `api_reads`, `api_routes`, `api_views`, `command_apply`, `embedding_queue`, `embedding_sources`, `forward`, `hook_api`, `hook_apply`, `hook_notice`, `kit_update`, `machine`, `metrics_hourly`, `metrics_output`, `metrics_runs`, `metrics_sqlite`, `metrics_usage_rows`, `metrics_windows`, `names`, `ownership`, `panel_clock`, `projects_panel`, `provider_limits`, `question_search`, `queue_api`, `questions`, `receipts`, `render`, `restart`, `revision`, `server`, `server_v3`, `service`, `settings`, `shared`, `snapshot`, `snapshot_cache`, `snapshot_live`, `snapshot_parts`, `task_dialog`, `task_tokens`, `tasks`, `tool_notice` |
+| `gate` | `people`, `search`, `serve`, `shield` |
 | `hooks` | `after_tool`, `agent`, `agent_brief`, `before_tool`, `codex_patch`, `common`, `context_cap`, `edit_paths`, `end_by_name`, `entry`, `events`, `main_context`, `prompt`, `reread_guard`, `served`, `session_start`, `statusline`, `stop`, `syntax_check`, `write_gate` |
 | `install` | `favicon`, `install_check`, `installer`, `kit_files`, `ledger_upgrade`, `master_hooks`, `retired`, `scaffold` |
-| `jobqueue` | `agent`, `agent_job`, `cli`, `estimate`, `metrics`, `plan`, `sampler`, `service`, `starts`, `store` |
+| `jobqueue` | `agent`, `agent_job`, `cli`, `estimate`, `metrics`, `plan`, `queue_text`, `sampler`, `service`, `starts`, `store` |
 | `ledger` | `api`, `append`, `archive`, `busy`, `chat`, `database`, `entries`, `field_cmds`, `format`, `history`, `host`, `imports`, `item_facts`, `items`, `notices`, `outcomes`, `places`, `progress`, `project_history`, `project_lines`, `query_views`, `question_cmds`, `records`, `replay`, `revisions`, `script_actions`, `seen`, `stats`, `store`, `task_cmds`, `timing`, `token_sums`, `views` |
 | `pluginhost` | `drift`, `facade`, `loader`, `names` |
 | `project` | `agent_env`, `config`, `folders`, `names`, `record`, `registry`, `settings` |

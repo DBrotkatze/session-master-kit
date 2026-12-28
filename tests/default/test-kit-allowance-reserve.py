@@ -134,7 +134,7 @@ class Reserve(unittest.TestCase):
 				self.assertFalse(ok)
 				self.assertIn("13% reserved for art, resets in 5 days", why)
 			self.assertEqual(pq.reserve_check("gpt", dict(remaining_pct=13), cfg, "art", self.now), (True, ""))
-			self.assertEqual(pq.reserve_check("gpt", dict(remaining_pct=3), cfg, "art", self.now)[0], False)
+			self.assertEqual(pq.reserve_check("gpt", dict(remaining_pct=2), cfg, "art", self.now)[0], False)
 			self.assertEqual(pq.reserve_check("claude", dict(remaining_pct=1), cfg, "code", self.now), (True, ""))
 			self.assertEqual(pq.reserve_check("gpt", dict(remaining_pct=20), cfg, "code", self.now), (True, ""))
 

@@ -12,7 +12,7 @@ from smk.dashboard import api_panels
 from smk.dashboard import api_views
 from smk.dashboard import kit_update
 from smk.dashboard import machine
-from smk.dashboard import metrics_sqlite
+from smk.dashboard import metrics_sqlite, panel_clock
 from smk.dashboard import provider_limits
 from smk.dashboard import questions
 from smk.dashboard import render
@@ -132,6 +132,7 @@ def _projects_version():
 def get_panels(ctx, query):
 	"""Aggregate panel read with the current page version and server id."""
 	ids = [s for s in (query.get("ids", [""])[0] or "").split(",") if s] or [pid for pid, _t, _f in api_views.PANELS if pid != "usage"]
+	ids = [s for s in ids if s != "savings"]	# removed panel: an older page or address may still name it
 	if len(ids) > 40:
 		raise api_core.ApiError(400, "bad_request", "at most 40 panels per request")
 	known = {}
@@ -140,7 +141,7 @@ def get_panels(ctx, query):
 		if sep and spec:
 			known[spec] = ver
 	try:
-		snap = _panel_snapshot(query, ids, ctx)
+		snap = _panel_snapshot(query, ids, ctx) if ids else {}	# only removed panels asked: nothing to collect
 	except api_core.ApiError:
 		raise
 	except Exception as ex:	# a failed collector: each requested panel gets the error entry and the page keeps its last data
@@ -172,22 +173,21 @@ def get_panels(ctx, query):
 			if name:
 				perf.panel(name, time.monotonic() - start, 0, True)
 			continue
-		body = api_core.encode_json(data)
-		ver = api_core.version_tag(body)
+		ver, body, extra = panel_clock.encode(name, data, known.get(spec))
 		perf.panel(name, time.monotonic() - start, 0 if known.get(spec) == ver else len(body))
 		if known.get(spec) == ver:
-			panels[spec] = {"version": ver, "unchanged": True}
+			panels[spec] = {"version": ver, "unchanged": True, **extra}
 		else:
 			panels[spec], ready[spec] = {"version": ver, "data": data}, body
-	return api_core.Panels({"generated_at": (snap or {}).get("generated_at"), "server_id": ctx.get("server_id"), "page_version": api_core._page_assets()[0],
-	        **({"machine_projects": machine.names(*machine.catalog())} if "tasks" in ids else {}),
-	        **_projects_version(),
-	        "restart_error": ctx.get("restart_error", ""), "panels": panels}, ready)
+	return api_core.Panels({"generated_at": (snap or {}).get("generated_at"), "server_id": ctx.get("server_id"), "page_version": api_core._page_assets()[0], **({"machine_projects": machine.names(*machine.catalog())} if "tasks" in ids else {}),
+	        **_projects_version(), "restart_error": ctx.get("restart_error", ""), "panels": panels}, ready)
 
 
 def get_panel(_ctx, _query, spec):
 	"""One panel's data."""
 	spec = urllib.parse.unquote(spec)
+	if spec.partition(":")[0] not in api_views._PANEL_BY_ID:
+		raise api_core.ApiError(404, "not_found", "unknown panel " + spec.partition(":")[0])
 	snap = _panel_snapshot(_query, [spec], _ctx)
 	start = time.monotonic()
 	data = api_views.panel_data(snap, spec)

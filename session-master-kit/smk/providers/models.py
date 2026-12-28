@@ -6,7 +6,7 @@ import sys
 
 from smk.base import platform_compat as PC
 from smk.providers.detection import env_provider_hint
-from smk.providers.files import keep_damaged, write_atomic
+from smk.providers.files import copy_damaged, write_atomic
 from smk.providers.registry import DEFAULT_MODEL_TIERS, DEFAULT_PROVIDER, iter_providers, provider, providers
 
 
@@ -21,7 +21,7 @@ def saved_settings(state, config, *, path=None):
 			data = json.load(f)
 		if isinstance(data, dict):
 			if isinstance(settings.get("agent_launch_modes"), dict) and isinstance(data.get("agent_launch_modes"), dict):
-				data["agent_launch_modes"] = {**settings["agent_launch_modes"], **data["agent_launch_modes"]}
+				data["agent_launch_modes"] = merge_launch_modes(settings["agent_launch_modes"], data["agent_launch_modes"])
 			settings.update(data)
 		else:
 			settings["self_compaction"] = False
@@ -35,8 +35,8 @@ def saved_settings(state, config, *, path=None):
 def read_or_keep(path):
 	"""Return (saved settings, new name of a damaged file or None) of PATH: the read step of every writer, under the file's lock.
 
-	A missing file is {}. A damaged one (bad JSON, no object) is moved aside and replaced at once by the saved off, so that no later
-	write loses it. Raises OSError where the file cannot be read or moved."""
+	A missing file is {}. A damaged one (bad JSON, no object) is copied aside and then replaced by the saved off, so that no later
+	write loses it. Raises OSError where the file cannot be read, copied or replaced; it then stays."""
 	try:
 		with open(path, encoding="utf-8") as f:
 			data = json.load(f)
@@ -46,9 +46,9 @@ def read_or_keep(path):
 		return {}, None
 	except ValueError:
 		pass
-	aside = keep_damaged(path)
+	aside = copy_damaged(path)
 	if not aside:
-		raise OSError("%s is damaged and cannot be moved aside" % path)
+		raise OSError("%s is damaged and cannot be copied aside" % path)
 	doc = {"self_compaction": False}
 	write_atomic(path, json.dumps(doc))
 	return doc, aside
@@ -69,13 +69,48 @@ def self_compaction_on(settings):
 AGENT_LAUNCH_MODES = ("auto", "native_fresh", "native_inherited", "process")
 
 
-def agent_launch_mode(provider, settings):
-	"""Return this project's preference. The current host determines whether it can honor it."""
+AGENT_LENGTHS = ("short", "long")
+# Jobs of these kinds only read or write a little text; every other kind, and an unknown one, is long.
+SHORT_KINDS = frozenset(("lookup", "summary", "sweep", "text", "translate"))
+
+
+def job_length(length, kind):
+	"""Return (length of a job, why): LENGTH when given, else by KIND (one kind or a comma list); in doubt long."""
+	if length:
+		if length not in AGENT_LENGTHS:
+			raise ValueError("--length must be short or long")
+		return length, "--length"
+	kinds = [word.strip().lower() for word in (kind or "").split(",") if word.strip()]
+	return ("short" if kinds and SHORT_KINDS.issuperset(kinds) else "long"), f"kind {','.join(kinds) or 'unknown'}"
+
+
+def _per_length(value):
+	"""A saved launch value as {length: mode}: a single mode counts for both lengths."""
+	return value if isinstance(value, dict) else dict.fromkeys(AGENT_LENGTHS, value)
+
+
+def merge_launch_modes(base, over):
+	"""BASE with the providers of OVER; a value that names one length keeps the other length of BASE."""
+	merged = dict(base) if isinstance(base, dict) else {}	# a hand-edited value may be no object
+	for pid, value in over.items():
+		merged[pid] = {**_per_length(merged[pid]), **value} if isinstance(value, dict) and pid in merged else value
+	return merged
+
+
+def agent_launch_mode(provider, settings, length="long"):
+	"""Return this project's preference for jobs of LENGTH. The current host determines whether it can honor it."""
 	modes = settings.get("agent_launch_modes")
-	mode = modes.get(provider) if isinstance(modes, dict) else None
+	mode = _per_length(modes.get(provider) if isinstance(modes, dict) else None).get(length)
 	if mode in AGENT_LAUNCH_MODES:
 		return mode
-	return "native_fresh" if provider == "gpt" else "process" if provider == "claude" else "auto"
+	if provider == "gpt":
+		return "native_fresh" if length == "short" else "process"
+	return "process" if provider == "claude" else "auto"
+
+
+def agent_launch_modes(provider, settings):
+	"""Return {length: mode} of PROVIDER."""
+	return {length: agent_launch_mode(provider, settings, length) for length in AGENT_LENGTHS}
 
 
 KNOWN_PROVIDER_MODELS = {p.NAME: list(p.KNOWN_MODELS) for p in providers() if p.KNOWN_MODELS}

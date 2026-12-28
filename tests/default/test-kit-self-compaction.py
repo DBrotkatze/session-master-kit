@@ -376,7 +376,8 @@ class Dashboard(unittest.TestCase):
 	@classmethod
 	def setUpClass(cls):
 		"""One isolated dashboard."""
-		F.build()
+		F.build(data=False)
+		F.write_jsonl(os.path.join(F.STATE, "session-stats.jsonl"), F.stats_rows())	# names the master's provider
 		os.environ.update(F.ENV)
 		cls.client = Client(F.KIT)
 		cls.mod = put_mod(F.PROJ)
@@ -391,7 +392,9 @@ class Dashboard(unittest.TestCase):
 
 	def panel(self):
 		"""The setting of a freshly collected Context window panel."""
-		return F.api("/panels/context")["context"]["self_compaction"]
+		status, data = self.call("GET", "/panels/context")
+		self.assertEqual(status, 200, data)
+		return data["context"]["self_compaction"]
 
 	def test_save_and_show(self):
 		"""On by default; saved as a boolean; a provider without a call is reported with its reason."""
@@ -460,25 +463,25 @@ class Dashboard(unittest.TestCase):
 			os.remove(old)
 
 	def test_save_is_locked_and_never_overwrites_an_unmovable_damaged_file(self):
-		"""The write happens under the file's lock; a damaged file that cannot be moved aside refuses the save and stays as it is."""
+		"""The write happens under the file's lock; a damaged file that cannot be copied aside refuses the save and stays as it is."""
 		saved = os.path.join(F.STATE, "general-settings.json")
 		self.file(saved, "{}")
 		code = ("import sys, contextlib; sys.path.insert(0, sys.argv[1]); import master; from smk.session import home\n"
 		        "from smk.providers import models as M; from smk.base import platform_compat as PC\n"
 		        "files, held, seen = PC.state_files(), [], []; locked, write = files.locked, M.write_atomic\n"
-		        "keep = M.keep_damaged\n"
+		        "keep = M.copy_damaged\n"
 		        "@contextlib.contextmanager\n"
 		        "def lock(path, *a, **k):\n"
 		        "\twith locked(path, *a, **k) as got:\n\t\theld.append(path); yield got; held.remove(path)\n"
 		        "files.locked, M.write_atomic = lock, lambda path, data: (seen.append(path in held), write(path, data))\n"
 		        "M.update_saved_settings(home.STATE, lambda d: d); assert seen == [True], seen\n"
-		        "path = %r; open(path, 'w').write('{broken'); M.keep_damaged = lambda p: None\n"
+		        "path = %r; open(path, 'w').write('{broken'); M.copy_damaged = lambda p: None\n"
 		        "try:\n\tM.update_saved_settings(home.STATE, lambda d: d)\n"
-		        "except OSError as ex:\n\tassert 'cannot be moved aside' in str(ex), ex\n"
+		        "except OSError as ex:\n\tassert 'cannot be copied aside' in str(ex), ex\n"
 		        "else:\n\traise AssertionError('saved over a damaged file')\n"
 		        "assert open(path).read() == '{broken'\n"
 		        "from smk.dashboard import settings as S\n"
-		        "M.keep_damaged = keep; ok, out = S._save_general_settings(semantic_docs=False)\n"
+		        "M.copy_damaged = keep; ok, out = S._save_general_settings(semantic_docs=False)\n"
 		        "assert ok and 'kept as general-settings.json.damaged-' in out['warning'], out") % saved
 		rc, _, err = tkit.run_script("-c", code, F.KIT, env=F.ENV, cwd=F.PROJ)
 		self.assertEqual(rc, 0, err)
@@ -670,4 +673,4 @@ class Installer(unittest.TestCase):
 
 
 if __name__ == "__main__":
-	unittest.main(verbosity=1)
+	unittest.main(verbosity=1, failfast=True)

@@ -135,12 +135,13 @@ for dp, _dn, fn in os.walk(os.path.join(SRC, "session-master-kit")):
 		if n.endswith(".py"):
 			text = open(os.path.join(dp, n), encoding="utf-8", errors="replace").read()
 			bare += [n + ": " + x for x in re.findall(r".*(?:mkdtemp|TemporaryDirectory)\(.*", text) if "def temp_folder" not in x]
-# platform_compat must stay independent of providers. A case rename needs a place on the same filesystem.
+# platform_compat must stay independent of providers.
 restart_call = 'platform_compat.py: \twith tempfile.TemporaryDirectory(prefix="dashboard-restart-", dir=state) as tmp:'
-case_call = 'platform_compat.py: \t\t\tfolder = tempfile.mkdtemp(prefix=CASE_PREFIX, dir=place and place(src) or root)'
-ok(bare.count(restart_call) == bare.count(case_call) == 1 and
-   sorted(x.split(":")[0] for x in bare if x not in (restart_call, case_call)) == ["folders.py", "folders.py", "helper_llm.py"],
-   "only the standalone helper, restart handoff and case rename use local temporary folders", bare)
+# The gate's export stays in the gate's state folder, where the next export removes what an ended call left.
+export_call = 'serve.py: \twith tempfile.TemporaryDirectory(prefix="export-%s." % who, dir=people.folder()) as work:'
+ok(bare.count(restart_call) == bare.count(export_call) == 1 and
+   sorted(x.split(":")[0] for x in bare if x not in (restart_call, export_call)) == ["folders.py", "folders.py", "helper_llm.py"],
+   "only the standalone helper, restart handoff and gate export use local temporary folders", bare)
 
 # ---- temp: what goes and what stays ----
 goes = [folder(OWN + "abcd1234"), folder(OWN.replace("-sweep-", "-helper-") + "ab_d1234")]

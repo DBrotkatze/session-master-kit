@@ -9,6 +9,7 @@ import threading
 import time
 import urllib.parse
 
+from smk.dashboard import revision
 from smk.dashboard import api_actions
 from smk.dashboard import api_core
 from smk.dashboard import api_reads
@@ -97,9 +98,10 @@ def get_ledger_file(handler, query, file_id):
 _SEG = r"([^/]+)"
 ROUTES = (
 	("GET", r"/meta", api_reads.get_meta),
+	("GET", r"/revision", revision.get_revision),
 	("GET", r"/view-settings", api_views.get_view_settings),
 	("PATCH", r"/view-settings", api_views.patch_view_settings),
-	("GET", r"/panels", api_reads.get_panels),
+	("GET", r"/panels", revision.get_panels),
 	("GET", r"/panels/" + _SEG, api_reads.get_panel),
 	("GET", r"/ledgers/([a-f0-9]{20})/file", get_ledger_file),
 	("POST", r"/ledgers/([a-f0-9]{20})/snapshot", post_ledger_snapshot),
@@ -288,7 +290,7 @@ def _project_read(fn, ctx, query, args):
 		query.pop("project")
 		return fn(ctx, query, *args)
 	row = rows[selected]
-	if fn is api_reads.get_panels:
+	if fn in (api_reads.get_panels, revision.get_panels):
 		answer = machine.aggregate(ctx, query, row)
 		answer["machine_projects"] = machine.names(home, rows)
 		return answer

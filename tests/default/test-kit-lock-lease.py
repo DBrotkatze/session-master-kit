@@ -128,6 +128,8 @@ def probe(name):
     setattr(M,name,run)
 os.makedirs(M.STATE,exist_ok=True)
 for n in ('session_pid','session_ids','infer_tasks'): probe(n)
+import smk.install.master_hooks as H
+H.refresh=lambda fields: None   # a claim writes the hook settings of the project that owns the kit: here the tree under test
 M.claim('boss')
 M._submod('ledger').t_add('text','title')
 M.agent_add('boss','t1-job','what','s.md')
@@ -145,7 +147,7 @@ print(json.dumps(seen))
 		"""Fifty claims of one process cost one process lookup; fifty registry entries one read of the process table."""
 		self.assertEqual(self.run_code("count", """
 me=os.getppid()
-M._write_state_json(M.FILE_LOCKS,{'f%d'%i:{'owner':'o','pid':me,'since':'x'} for i in range(50)})
+M.write_file_locks({'f%d'%i:{'owner':'o','pid':me,'since':'x'} for i in range(50)})
 M.write_procs([{'pid':me,'lstart':M.proc_start_time(me),'owner':'old','what':'w'} for i in range(50)])
 n=[0,0]
 row,rows=M.PC.process_row,M.proc_rows
@@ -162,7 +164,7 @@ print(json.dumps([kept,a,live,b]))
 		self.assertEqual(self.run_code("blind", """
 import subprocess
 gone=subprocess.Popen([sys.executable,'-I','-c','pass']); gone.wait(); pid=gone.pid; del gone
-M._write_state_json(M.FILE_LOCKS,{'live.txt':{'owner':'a','pid':os.getppid(),'since':'x'},'dead.txt':{'owner':'b','pid':pid,'since':'x'}})
+M.write_file_locks({'live.txt':{'owner':'a','pid':os.getppid(),'since':'x'},'dead.txt':{'owner':'b','pid':pid,'since':'x'}})
 M.PC.process_row=lambda p: None
 first=sorted(M.read_file_locks())
 print(json.dumps([first,sorted(M.read_file_locks(prune=False))]))
@@ -175,10 +177,115 @@ me=os.getppid()
 M.lock_files('new',['both.txt'])
 M._write_state_json(M.FILE_LOCKS,{p:{'owner':'old','pid':me,'since':'x'} for p in ('both.txt','old.txt')})
 def owners(): return {k:v['owner'] for k,v in M.read_file_locks(prune=False).items()}
-before=owners()
+before=owners(); there=os.path.exists(M.FILE_LOCKS)
 M.unlock_files('nobody')
-print(json.dumps([before,owners(),os.path.exists(M.FILE_LOCKS)]))
-"""), [{"both.txt": "new", "old.txt": "old"}] * 2 + [False])
+print(json.dumps([before,owners(),there,os.path.exists(M.FILE_LOCKS)]))
+"""), [{"both.txt": "new", "old.txt": "old"}] * 2 + [True, False])
+
+	def test_a_claim_of_an_older_kit_saved_meanwhile_is_met_and_kept(self):
+		"""An older kit saves its claim of X after the look for its file and before the claims are compared: a refusal, twice."""
+		self.assertEqual(self.run_code("late", """
+from smk.session import file_locks
+L=M._submod('ledger'); real=L.claims_transaction
+def late(*a):
+    M._write_state_json(M.FILE_LOCKS,{'x':{'owner':'old','pid':os.getppid(),'since':'x'}})
+    L.claims_transaction=real
+    return real(*a)
+M.lock_files('own',['y'])
+L.claims_transaction=late
+said=[]
+for _ in range(2):
+    try: M.lock_files('new',['x']); said.append('locked')
+    except M.KitError as ex: said.append('held by old' in str(ex))
+    said.append(os.path.exists(M.FILE_LOCKS))
+print(json.dumps([said,{k:v['owner'] for k,v in M.read_file_locks(prune=False).items()}]))
+"""), [[True, True, True, True], {"x": "old", "y": "own"}])
+
+	def test_a_read_leaves_the_file_of_an_older_kit(self):
+		"""Its writer may still hold its lock: a read, also one that drops ended claims, changes only the database."""
+		self.assertEqual(self.run_code("readonly", """
+import subprocess
+gone=subprocess.Popen([sys.executable,'-I','-c','pass']); gone.wait()
+M.write_file_locks({'dead.txt':{'owner':'b','pid':gone.pid,'lstart':'x','since':'x'},'own.txt':{'owner':'own','pid':os.getppid(),'since':'x'}})
+M._write_state_json(M.FILE_LOCKS,{'old.txt':{'owner':'old','pid':os.getppid(),'since':'x'},'over.txt':{'owner':'c','pid':gone.pid,'lstart':'x','since':'x'}})
+before=open(M.FILE_LOCKS).read()
+seen=[sorted(M.read_file_locks()) for _ in range(2)]
+print(json.dumps([seen,sorted(M._submod('ledger').file_claims()),open(M.FILE_LOCKS).read()==before]))
+"""), [[["old.txt", "own.txt"]] * 2, ["own.txt"], True])
+
+	def test_an_old_file_that_cannot_be_read_is_no_empty_one(self):
+		"""A disk error while the old claims file is read refuses and leaves it there; a damaged one counts as empty and a copy of it is kept."""
+		self.assertEqual(self.run_code("unreadable", """
+from unittest import mock
+sf=M.PC.state_files()
+M._write_state_json(M.FILE_LOCKS,{'old.txt':{'owner':'old','pid':os.getppid(),'since':'x'}})
+load=sf.load_json
+with mock.patch.object(sf,'load_json',lambda p,*a: ('unreadable',None,'planted') if str(p)==M.FILE_LOCKS else load(p,*a)):
+    said=[]
+    for do in (M.read_file_locks, lambda: M.lock_files('new',['b.txt'])):
+        try: do(); said.append('done')
+        except M.KitError as ex: said.append('planted' in str(ex))
+seen=sorted(M.read_file_locks())
+with open(M.FILE_LOCKS,'w') as f: f.write('{"cut')
+after=sorted(M.read_file_locks())
+kept=[n for n in os.listdir(M.STATE) if n.startswith('file-locks.json.corrupt-')]
+print(json.dumps([said,seen,after,len(kept)]))
+"""), [[True, True], ["old.txt"], [], 1])
+
+	def test_claims_that_cannot_be_read_are_not_an_empty_list(self):
+		"""The database is locked or gives a read error, with and without an old claims file: a refusal, and the claims are there afterwards."""
+		self.assertEqual(self.run_code("unknown", """
+import sqlite3
+from unittest import mock
+from smk.session import file_locks, locking
+L=M._submod('ledger')
+from smk.ledger import database, store
+locking.LOCK_WAIT=0; database.BUSY_MS=1
+M.lock_files('own',['a.txt'])
+db=store._database_for(L.ledger_path())
+def failing(con):
+    ex=sqlite3.OperationalError('disk I/O error'); ex.sqlite_errorcode=sqlite3.SQLITE_IOERR_READ
+    raise ex
+found=[]
+for old in (False,True):
+    for fault in ('locked','read error'):
+        if old: M._write_state_json(M.FILE_LOCKS,{'old.txt':{'owner':'old','pid':os.getppid(),'since':'x'}})
+        said=[]
+        con=sqlite3.connect(db,autocommit=True)
+        if fault=='locked': con.execute('BEGIN EXCLUSIVE')
+        with mock.patch.object(database,'read_claims',failing if fault!='locked' else database.read_claims), \\
+             mock.patch.object(file_locks.database,'read_claims',failing if fault!='locked' else database.read_claims):
+            for do in (lambda: M.read_file_locks(prune=False), lambda: M.lock_files('new',['a.txt']), lambda: M.unlock_files('own')):
+                try: said.append(sorted(do() or ()))
+                except M.PC.state_files().LockTimeout: said.append('locked')
+                except M.KitError: said.append('read error')
+        con.close()
+        found.append(said==[fault]*3 or said)
+        found.append(sorted(M.read_file_locks(prune=False)))
+        M.unlock_files('old',quiet=True)
+print(json.dumps([found,[n for n in os.listdir(os.path.dirname(db)) if '.bad-' in n]]))
+"""), [[True, ["a.txt"]] * 2 + [True, ["a.txt", "old.txt"]] * 2, []])
+
+	def test_a_read_inside_the_transaction_sees_its_writes(self):
+		"""A nested read uses the open transaction: it sees what was written in it, and other processes do not yet."""
+		self.assertEqual(self.run_code("nested", """
+from smk.session import file_locks
+rec={'owner':'own','pid':os.getppid(),'since':'x'}
+def inside():
+    M.write_file_locks({'x':rec})
+    return sorted(M.read_file_locks(prune=False)), sorted(M._submod('ledger').file_claims())
+print(json.dumps([file_locks._with_file_locks_lease(inside),sorted(M.read_file_locks(prune=False))]))
+"""), [[["x"], []], ["x"]])
+
+	def test_an_old_file_written_again_is_taken_in_again(self):
+		"""An older kit writes its file anew after the move: its claims come in with the next write; the database wins for the same path."""
+		self.assertEqual(self.run_code("twice", """
+def rec(o): return {'owner':o,'pid':os.getppid(),'since':'x'}
+for claims in ({'a.txt':rec('a')},{'a.txt':rec('later'),'b.txt':rec('b')}):
+    M._write_state_json(M.FILE_LOCKS,claims)
+    M.unlock_files('nobody', quiet=True)
+print(json.dumps([{p:c['owner'] for p,c in M.read_file_locks(prune=False).items()},os.path.exists(M.FILE_LOCKS)]))
+"""), [{"a.txt": "a", "b.txt": "b"}, False])
 
 	def test_claims_survive_a_new_database_and_a_killed_writer(self):
 		"""A rebuild of the ledger database keeps the claims; a writer killed in its transaction leaves the saved ones and no lock."""
@@ -198,6 +305,93 @@ t=time.monotonic(); M.lock_files('own',['b.txt'])
 print(json.dumps([rebuilt,sorted(M.read_file_locks()),time.monotonic()-t<10]))
 """), [[["a.txt"], True], ["a.txt", "b.txt"], True])
 
+	def test_a_healthy_database_is_never_replaced(self):
+		"""Reads of the database fail for a moment, or every time: it stays where it is with its claims, and a write is refused at most."""
+		self.assertEqual(self.run_code("healthy", """
+import sqlite3
+from unittest import mock
+L=M._submod('ledger')
+from smk.ledger import database, store
+M.lock_files('own',['a.txt'])
+db=store._database_for(L.ledger_path())
+inode=os.stat(db).st_ino
+found=[]
+for code in (sqlite3.SQLITE_IOERR_READ,sqlite3.SQLITE_CANTOPEN,sqlite3.SQLITE_CORRUPT):
+    for times in (1,99):
+        left=[times]
+        def meta(con,real=database._meta):
+            if left[0]:
+                left[0]-=1
+                ex=sqlite3.DatabaseError('planted'); ex.sqlite_errorcode=code
+                raise ex
+            return real(con)
+        with mock.patch.object(database,'_meta',meta):
+            try: M.lock_files('own',['b%d.txt'%times]); done=True
+            except (M.KitError,OSError): done=False
+        found.append(done==(times==1))
+print(json.dumps([found,os.stat(db).st_ino==inode,sorted(M.read_file_locks(prune=False)),[n for n in os.listdir(os.path.dirname(db)) if '.bad-' in n or '.new-' in n]]))
+"""), [[True] * 6, True, ["a.txt", "b1.txt"], []])
+
+	def test_a_damaged_database_is_replaced_as_the_last_step(self):
+		"""The disk is full while the new one is built, while the damaged one is copied, or at the exchange: the damaged one stays with its
+		bytes. Then it is rebuilt with the claims that can be read, and its copy is kept."""
+		self.assertEqual(self.run_code("damaged", """
+import shutil, sqlite3
+from contextlib import closing
+from unittest import mock
+L=M._submod('ledger')
+from smk.ledger import database, store
+L.t_add('text','title'); M.lock_files('own',['a.txt'])
+db=store._database_for(L.ledger_path()); folder=os.path.dirname(db)
+with closing(sqlite3.connect(db,autocommit=True)) as con:
+    root,size=(con.execute(q).fetchone()[0] for q in ("SELECT rootpage FROM sqlite_master WHERE name='meta'","PRAGMA page_size"))
+with open(db,'r+b') as f:
+    f.seek((root-1)*size); f.write(b'z'*size)
+with open(db,'rb') as f: raw=f.read()
+def full(*a,**k): raise OSError(28,'planted')
+def part(src,dst):
+    with open(dst,'wb') as f: f.write(b'part')
+    full()
+found=[]
+for place,name,fault in ((database,'_fill',full),(shutil,'copyfile',part),(database.PC,'replace_atomic',full)):
+    with mock.patch.object(place,name,fault):
+        try: M.lock_files('own',['b.txt']); said='done'
+        except OSError as ex: said=ex.errno
+    with open(db,'rb') as f: found.append([said,f.read()==raw,[n for n in os.listdir(folder) if '.bad-' in n or '.new-' in n]])
+M.lock_files('own',['b.txt'])
+bad=[n for n in os.listdir(folder) if '.bad-' in n]
+with open(os.path.join(folder,bad[0]),'rb') as f: copy=f.read()==raw
+print(json.dumps([found,sorted(M.read_file_locks(prune=False)),len(bad),copy,database._usable(db,L.ledger_path())]))
+"""), [[[28, True, []]] * 3, ["a.txt", "b.txt"], 1, True, True])
+
+	def test_damaged_claims_are_repaired_by_the_next_read(self):
+		"""Only the page of the claims is damaged: they are lost, but the database is rebuilt once and can be used again."""
+		self.assertEqual(self.run_code("lostclaims", """
+import sqlite3
+from contextlib import closing
+L=M._submod('ledger')
+from smk.ledger import store
+L.t_add('text','title'); M.lock_files('own',['a.txt'])
+db=store._database_for(L.ledger_path())
+with closing(sqlite3.connect(db,autocommit=True)) as con:
+    root,size=(con.execute(q).fetchone()[0] for q in ("SELECT rootpage FROM sqlite_master WHERE name='claims'","PRAGMA page_size"))
+with open(db,'r+b') as f:
+    f.seek((root-1)*size); f.write(b'z'*size)
+first=sorted(M.read_file_locks())
+M.lock_files('own',['b.txt'])
+print(json.dumps([first,sorted(M.read_file_locks()),len([n for n in os.listdir(os.path.dirname(db)) if '.bad-' in n])]))
+"""), [[], ["b.txt"], 1])
+
+
+class FullDisk(unittest.TestCase):
+	def test_a_lease_which_cannot_be_written_is_removed(self):
+		from smk.session import leases
+		folder = tempfile.TemporaryDirectory()
+		self.addCleanup(folder.cleanup)
+		path = os.path.join(folder.name, "x.lease")
+		with patch.object(leases.json, "dumps", side_effect=OSError(28, "full")), self.assertRaises(OSError):
+			leases.lease_acquire(path, 30, "test", 1.0)
+		self.assertFalse(os.path.exists(path))
 
 if __name__ == "__main__":
 	unittest.main()

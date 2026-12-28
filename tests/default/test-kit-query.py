@@ -77,6 +77,23 @@ class ViewTests(unittest.TestCase):
 		self.assertEqual(found["v_findings"][0][1], "beta")
 		self.assertEqual(found["v_findings"][0][8], "accepted")
 
+	def test_for_others_only_records_with_a_proven_owner(self):
+		found = values()
+		found.update({"T3": {"ts": TS, "title": "unowned task"}, "Q3": {"title": "unowned question", "turn": "author"},
+		              "Q3/1": {"side": "master", "turn": "add", "ts": TS, "text": "unowned text"}, "R:three": {"tasks": [], "agent": "unowned-run"},
+		              "R:four": {"tasks": [3, 9], "agent": "unowned-shares"}, "R:four/usage": {"tokens": 9, "date": "2026-01-02"},
+		              "T9/tokens/1": {"tokens": 5, "date": "2026-01-02"}, "V:2": {"id": 2, "claim": "unowned finding", "ts": TS},
+		              "V:3": {"id": 3, "tasks": [9], "claim": "finding of no task", "ts": TS},
+		              "V:4": {"id": 4, "claim": "own finding", "project_id": "home", "ts": TS}})
+		for project in ("home", "beta"):
+			for since in (None, ""):
+				text = json.dumps(query_views.rows(found, 9, project, now=0, since=since))
+				for word in ("unowned", "finding of no task"):
+					self.assertNotIn(word, text, (project, since))
+				self.assertEqual("own finding" in text, project == "home")
+		local = json.dumps(query_views.rows(found, 9, now=0))	# the whole database of this computer keeps them as records of the home
+		self.assertIn("unowned finding", local)
+
 	def test_no_path_no_key_no_message(self):
 		text = json.dumps(self.rows(), ensure_ascii=False)
 		for word in ("/Users", "someone", "sk-abcdefghij", "review.png", "nobody exports"):
@@ -259,7 +276,7 @@ class LimitTests(unittest.TestCase):
 	def test_one_query_per_person(self):
 		files = self.q.PC.state_files()
 		held = files.locked(os.path.join(self.folder, "person-" + self.q._digest("ann")), 0, record=False)
-		with held, patch.object(self.q, "database", lambda project=None: self.db):
+		with held, patch.object(self.q, "database", lambda project=None, since=None: self.db):
 			with self.assertRaisesRegex(Exception, "another query of ann"):
 				self.q.run("SELECT 1", "ann")
 			self.assertEqual(self.q.run("SELECT 1", "bob")[1], [(1,)])

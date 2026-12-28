@@ -101,7 +101,8 @@ class GeminiProvider(Provider):
 	CHART_LABEL = "Gemini"
 	DEFAULT_RULE = {
 		"complexity": "very_high",
-		"instructions": "Most suitable for session master, huge context reads, GCP stacks",
+		"instructions": "Very suitable for research, huge context reads, GCP stacks.",
+		"agent_context": 200000,
 	}
 	QUOTA_SOURCE = "antigravity-log"
 	QUOTA_CACHE = ("agy-usage-cache.json", "agy", 120)	# written by _probe_gemini_agy_usage
@@ -160,9 +161,9 @@ class GeminiProvider(Provider):
 		for window in quota.get("windows") or [quota]:
 			if any(window.get(k) in ("gemini-5h", "5h") for k in ("slot", "window")):
 				pct = window.get("remaining_pct")
-				if pct is not None and pct < 5:
+				if pct is not None and pct < 2:
 					reset = window.get("resets_at") or "unknown"
-					return f"Gemini 5h quota {pct:g}% remaining, launch refused below 5%. Reset time {reset}"
+					return f"Gemini 5h quota {pct:g}% remaining, launch refused below 2%. Reset time {reset}"
 		return ""
 
 	def agent_executable(self, program):

@@ -1,8 +1,10 @@
 """Dashboard routes with real fixture files and an in-memory HTTP handler."""
+import contextlib
 import io
 import json
 import os
 from pathlib import Path
+import sqlite3
 import sys
 import tempfile
 import threading
@@ -332,7 +334,11 @@ class Routes(unittest.TestCase):
 		root = Path(F.STATE, "added.sqlite")
 		nested = Path(F.STATE, "extra", "nested.sqlite")
 		nested.parent.mkdir(exist_ok=True)
-		nested.write_bytes(b"SQLite format 3\0")
+		def database(path):
+			with contextlib.closing(sqlite3.connect(path)) as con:
+				con.execute("create table x(y)")
+
+		database(nested)
 		self.addCleanup(nested.unlink)
 		other = nested.with_name("other.sqlite")
 		other.write_bytes(b"SQLite format 2\0")
@@ -343,7 +349,7 @@ class Routes(unittest.TestCase):
 		     patch.object(sql, "_DISCOVER_RUNNING", {}), patch.object(sql.threading, "Thread") as thread:
 			first = sql._discover_sqlite_dbs()
 			self.assertTrue(first.pending)
-			root.write_bytes(b"SQLite format 3\0")
+			database(root)
 			second = sql._discover_sqlite_dbs()
 			self.assertIn(str(root), dict(second).values())
 			thread.assert_called_once()
@@ -359,12 +365,13 @@ class Routes(unittest.TestCase):
 	def test_agent_launch_modes(self):
 		"""Launch preferences stay local, merge per provider and reload identically in briefs and settings."""
 		from smk.dashboard import settings, shared
-		from smk.providers.models import agent_launch_mode
+		from smk.providers.models import agent_launch_modes
 		key = "agent_launch_modes"
 		path = Path(F.STATE, "general-settings.json")
 		with F.changed_files({path: None}):
 			initial = settings._read_general_settings()[key]
-			self.assertEqual(initial, {pid: {"gpt": "native_fresh", "claude": "process"}.get(pid, "auto") for pid in shared.P.PROVIDERS})
+			both = lambda short, long=None: {"short": short, "long": long or short}
+			self.assertEqual(initial, {pid: {"gpt": both("native_fresh", "process"), "claude": both("process")}.get(pid, both("auto")) for pid in shared.P.PROVIDERS})
 			panel = self.call("GET", "/panels/providers")
 			self.assertEqual(panel["settings"][key], initial)
 			native = {"gpt": ["native_fresh", "native_inherited"], "claude": ["native_fresh"]}
@@ -376,19 +383,27 @@ class Routes(unittest.TestCase):
 			with patch.dict(shared.M.CONFIG, general_settings={key: {"gemini": "process"}}):
 				self.call("PATCH", "/settings", {key: {"gpt": "native_inherited"}})
 				result = self.call("PATCH", "/settings", {key: {"claude": "native_fresh"}})
-				self.assertEqual(result[key], dict(initial, gpt="native_inherited", claude="native_fresh", gemini="process"))
+				self.assertEqual(result[key], dict(initial, gpt=both("native_inherited"), claude=both("native_fresh"), gemini=both("process")))
 				self.assertEqual(self.call("GET", "/panels/providers")["settings"][key], result[key])
 				saved = shared.P.saved_settings(F.STATE, shared.M.CONFIG)
-				self.assertEqual({pid: agent_launch_mode(pid, saved) for pid in initial}, result[key])
+				self.assertEqual({pid: agent_launch_modes(pid, saved) for pid in initial}, result[key])
 				other = shared.P.saved_settings(Path(F.TMP, "other-project"), {})
-				self.assertEqual({pid: agent_launch_mode(pid, other) for pid in initial}, initial)
+				self.assertEqual({pid: agent_launch_modes(pid, other) for pid in initial}, initial)
 				before = path.read_bytes()
 				self.assertEqual(json.loads(before)["model_tiers"], tiers)
 				self.assertEqual(json.loads(before)[key], {"gpt": "native_inherited", "claude": "native_fresh"})
-				for bad in (None, [], {"missing": "process"}, {"gpt": "process", "claude": "bad"}, {"claude": None}):
+				for bad in (None, [], {"missing": "process"}, {"gpt": "process", "claude": "bad"}, {"claude": None}, {"claude": {}}, {"claude": {"medium": "auto"}}, {"claude": {"short": "bad"}}):
 					self.call("PATCH", "/settings", {key: bad}, 422)
 				self.assertEqual(path.read_bytes(), before)
-				self.assertEqual(self.call("PATCH", "/settings", {key: {"claude": "auto"}})[key]["claude"], "auto")
+				self.assertEqual(self.call("PATCH", "/settings", {key: {"claude": "auto"}})[key]["claude"], both("auto"))
+				self.assertEqual(self.call("PATCH", "/settings", {key: {"claude": {"short": "process"}}})[key]["claude"], both("process", "auto"))
+				self.assertEqual(self.call("PATCH", "/settings", {key: {"claude": {"long": "native_fresh"}}})[key]["claude"], both("process", "native_fresh"))
+				self.assertEqual(self.call("PATCH", "/settings", {key: {"gemini": {"short": "auto"}}})[key]["gemini"], both("auto", "process"))
+			kept = path.read_bytes()
+			path.write_text("{}", encoding="utf-8")
+			with patch.dict(shared.M.CONFIG, general_settings={key: "process"}):	# hand-edited: no object
+				self.assertEqual(self.call("PATCH", "/settings", {key: {"gpt": {"short": "auto"}}})[key]["gpt"], both("auto", "process"))
+			path.write_bytes(kept)
 
 	def test_ollama_question_embedding_setting(self):
 		"""Selecting or clearing a model preserves provider choices and overrides the project default."""

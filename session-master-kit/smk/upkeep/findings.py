@@ -54,7 +54,7 @@ def read():
 
 
 def _write(make):
-	"""One ledger revision under the ledger lock: MAKE(rows) gives (the keys to put, the result)."""
+	"""One ledger revision under the ledger lock: MAKE(rows, project of the revision) gives (the keys to put, the result)."""
 	places, revisions, store = _ledger()
 	path = places.ledger_path()
 	store.kit_checkout_guard(path)
@@ -63,9 +63,9 @@ def _write(make):
 
 	def run():
 		"""Read, make and publish while no other writer can."""
-		put, result = make(_rows(revisions.load(path, fresh=True).values))
+		project = home.PROJECTS.current() if home.PROJECTS else "home"
+		put, result = make(_rows(revisions.load(path, fresh=True).values), project)
 		if put:
-			project = home.PROJECTS.current() if home.PROJECTS else "home"
 			revisions.publish(path, by=(master_lock.read_lock() or {}).get("session_id") or "unknown", project=project,
 			                  ts=store.ts_now(), op="finding", put=put)
 		return result
@@ -97,15 +97,16 @@ def add(review, found, by, reuse=False):
 	finding of this review with the same change, place and claim and no verdict yet is taken instead of a new one."""
 	places, _, store = _ledger()
 
-	def make(rows):
-		"""Give each finding the next free id."""
+	def make(rows, project):
+		"""Give each finding the next free id; one without a task names the project, which else its tasks give."""
 		known = {(r["review"], r["change"], r["place"], r["claim"]): n for n, r in rows.items() if reuse and r["state"] == "candidate"}
 		number, put, ids = max(rows, default=0), {}, []
 		for row in found:
 			old = known.get((review, row["change"], row["place"], row["claim"]))
 			if old is None:
 				number += 1
-				put["V:%d" % number] = dict(row, id=number, review=review, by=by, ts=store.ts_now())
+				own = {} if row["tasks"] else {"project_id": project}
+				put["V:%d" % number] = dict(row, id=number, review=review, by=by, ts=store.ts_now(), **own)
 			ids.append(number if old is None else old)
 		return put, ids
 	return _write(make)
@@ -117,7 +118,7 @@ def verdict(ids, value, reason, by):
 		raise KitError("finding verdict: give accepted or rejected and a reason")
 	_, _, store = _ledger()
 
-	def make(rows):
+	def make(rows, _project):
 		"""Refuse unknown ids before anything is written."""
 		unknown = [str(n) for n in ids if n not in rows]
 		if unknown:

@@ -5,6 +5,7 @@ import runpy
 import subprocess
 import sys
 import threading
+import traceback
 from unittest.mock import patch
 
 from functools import lru_cache
@@ -64,3 +65,16 @@ def run(cmd, *, cwd, env, entry=None, input=None, text=False, encoding=None, std
 	if options.get("check"):
 		result.check_returncode()
 	return result
+
+
+def code(source, argv, **options):
+	"""Run `python -I -c SOURCE ARGV` in this process: the kit modules of the fixture are loaded anew for the call."""
+	def entry():
+		for name in [n for n in sys.modules if n == "master" or n == "smk" or n.startswith("smk.")]:
+			del sys.modules[name]
+		try:
+			exec(compile(source, "<fixture>", "exec"), {"__name__": "__main__"})
+		except Exception:	# as in a process of its own: a traceback and exit code 1
+			traceback.print_exc()
+			sys.exit(1)
+	return run([sys.executable, "-I", "<fixture>", *argv], entry=entry, **options)

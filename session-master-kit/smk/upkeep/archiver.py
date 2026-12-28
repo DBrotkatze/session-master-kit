@@ -325,7 +325,7 @@ def _archive_files(cutoff_ep, dry_run=False):
 	protected_jobs = {}	# 10.8.1: keep_jobs() is a dict {job: [reasons]}; matched with keep_match (dated and undated job names)
 	try:
 		if hasattr(M, "keep_jobs"):
-			protected_jobs = M.keep_jobs(strict=True)
+			protected_jobs = M.keep_jobs(strict=True, all_folders=False)
 	except Exception as ex:
 		if not dry_run:	# never move files when the keep-list cannot be computed
 			print("archive-state files: keep-list failed (%s): no status/brief file moved" % ex, file=sys.stderr)

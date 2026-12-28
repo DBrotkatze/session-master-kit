@@ -125,15 +125,29 @@ def excluded(rel, patterns):
 	return any(fnmatch.fnmatchcase("/" + rel, "*/" + p) for p in patterns)
 
 
-def documents(folder, docs, patterns):
-	"""The .md and .txt files below FOLDER (inside or equal to the docs folder DOCS) that need the line, sorted."""
+def documents(folder, docs, patterns, lost=None):
+	"""The .md and .txt files below FOLDER (inside or equal to the docs folder DOCS) that need the line, sorted.
+	LOST: a list that gets the errors of the folders that cannot be listed."""
 	found, inside = [], os.path.realpath(docs)
-	for base, dirs, files in os.walk(folder):
+
+	def regular(path):
+		"""Whether PATH is a file; one which cannot be asked about counts as unread."""
+		try:
+			return stat.S_ISREG(os.stat(path).st_mode)
+		except OSError as ex:
+			failed(ex)
+			return False
+
+	def failed(ex):
+		if lost is not None and not isinstance(ex, FileNotFoundError):
+			lost.append(ex)
+
+	for base, dirs, files in os.walk(folder, onerror=failed):
 		dirs[:] = [d for d in dirs if not d.startswith(".")]
 		for name in files:
 			path = os.path.join(base, name)
 			rel = _below(path, docs)
-			if (name.lower().endswith(KINDS) and not (rel is not None and excluded(rel, patterns)) and os.path.isfile(path)
+			if (name.lower().endswith(KINDS) and not (rel is not None and excluded(rel, patterns)) and regular(path)
 			    and _below(os.path.realpath(path), inside) is not None):
 				found.append(path)
 	return sorted(found)
@@ -185,7 +199,7 @@ def cli(args, record, state):
 		sys.stderr.write("unknown project: %s; known: %s\n" % (key, ", ".join(all_rows)))
 		return 2
 	patterns = settings(record)["exclude"]
-	work = []	# (project key or None, project folder, document)
+	work, lost = [], []	# (project key or None, project folder, document); folders that cannot be listed
 	for given in paths:
 		path = os.path.realpath(given)
 		if not os.path.exists(path):
@@ -196,7 +210,7 @@ def cli(args, record, state):
 		            key=lambda k: len(all_rows[k][0]), default=None)
 		root, docs = all_rows[owner] if owner else (os.getcwd(), path)
 		if os.path.isdir(path):
-			work += [(owner, root, p) for p in documents(path, docs, patterns)]
+			work += [(owner, root, p) for p in documents(path, docs, patterns, lost)]
 		elif path.lower().endswith(KINDS):
 			rel = _below(path, docs) if owner else None
 			if rel is None or rel == "." or not excluded(rel, patterns):
@@ -205,9 +219,12 @@ def cli(args, record, state):
 		current = record.registry.current() if record.registry else "home"
 		for k in (all_rows if key == "all" else [key or current]):
 			root, docs = all_rows[k]
-			work += [(k, root, p) for p in documents(docs, docs, patterns)]
+			work += [(k, root, p) for p in documents(docs, docs, patterns, lost)]
 	here = os.path.realpath(os.getcwd())
 	known, listed, since = {}, 0, time.time_ns() - DAY * 10 ** 9
+	unread = len(lost)
+	for ex in lost:
+		sys.stderr.write("cannot read %s: %s\n" % (ex.filename, ex.strerror))
 	for owner, root, path in work:
 		if owner not in known:
 			known[owner] = _known(state, owner, root) if owner else None
@@ -216,13 +233,14 @@ def cli(args, record, state):
 			stamp, differs, found = _look(path, rel, known[owner])
 		except OSError as ex:
 			sys.stderr.write("cannot read %s: %s\n" % (path, ex.strerror))
+			unread += 1
 			continue
 		if not found or (changed and not (stamp[0] > since or (differs and known[owner] is not None))):
 			continue
 		listed += 1
 		print("%s:%d: warning: %s" % (rel if root == here else PC.posix_path(path), found[0], found[1]))
 	sys.stderr.write("keywords: %d of %d documents listed%s\n" % (listed, len(work), "; " + HINT if listed else ""))
-	return 1 if check and listed else 0
+	return 1 if check and (listed or unread) else 0
 
 
 def _task(led, key, name, bad, stale=False):
@@ -277,12 +295,22 @@ def loop_step(record, state, led, post, now=None):
 			if entry:
 				out[key] = entry	# an unmounted folder is not a new project later
 			continue
-		files, bad, fresh, recent = {}, [], [], set()
-		for path in documents(docs, docs, conf["exclude"]):
+		files, bad, fresh, recent, unread = {}, [], [], set(), False
+		lost = []
+		for path in documents(docs, docs, conf["exclude"], lost):
 			rel = _below(path, root) or path
 			try:
 				stamp, differs, found = _look(path, rel, known)
-			except OSError:
+			except FileNotFoundError:
+				continue
+			except OSError:  # not fixed only because it cannot be read: keep what is known and look again next time
+				old = (known or {}).get(rel)
+				if old:
+					files[rel] = old
+				if old and old[1]:
+					bad.append((rel, old[1]))
+				else:
+					unread = True
 				continue
 			old = (known or {}).get(rel)
 			told = old[2] if old and found else None
@@ -293,10 +321,20 @@ def loop_step(record, state, led, post, now=None):
 					recent.add(rel)
 				if known is not None and differs and told != found[1]:
 					fresh.append(rel)
+		for ex in lost:	# an unlisted folder: what is known of its documents stays
+			unread = True
+			under = (_below(ex.filename, root) or ex.filename) + "/"
+			for rel, old in (known or {}).items():
+				if rel.startswith(under) and rel not in files:
+					files[rel] = old
+					if old[1]:
+						bad.append((rel, old[1]))
 		bad.sort(key=lambda item: (item[0] not in recent, item[0]))
 		reminded = entry.get("reminded")
 		listed = sorted(rel for rel, _ in bad)
 		out[key] = {"root": root, "files": files, "reminded": reminded, "listed": entry.get("listed")}
+		if unread and not bad:
+			continue
 		try:
 			name = record.registry.rows[key]["name"] if key != "home" else None
 			number = _task(led, key, name, bad, listed != entry.get("listed"))

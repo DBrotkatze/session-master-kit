@@ -94,6 +94,13 @@ class Findings(BatchCase):
 		self.fail_with("finding", "verdict", "1", "maybe", "r")
 		self.assertIn("0 accepted", self.ok("finding", "list"))
 
+	def test_a_finding_without_a_task_names_its_project(self):
+		"""Only a record with a named project is shown to another person."""
+		self.ok("finding", "add", self.file("- | fault | p | x\n"), "--job", "gate")
+		with open(ledgers()[0], encoding="utf-8") as stream:
+			rows = [json.loads(line)["put"] for line in stream]
+		self.assertEqual([put["V:1"].get("project_id") for put in rows if "V:1" in put], ["home"])
+
 	def test_a_kit_source_checkout_takes_no_finding(self):
 		"""The ledger inside a checkout of the kit is not written."""
 		marker = os.path.join(PROJ, "tests", "test-kit.sh")

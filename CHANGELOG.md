@@ -8,6 +8,146 @@ All notable changes to Session Master Kit. The format follows [Keep a Changelog]
 
 Versions 1.0.0 to 9.0.0 are the numbers given retroactively to the releases before the `VERSION` file existed (9.1.0); they have no date.
 
+## 15.9.0 - 2026-12-28
+
+Upgrade: install and restart the services. No state format changes; records of 15.8.0 are read. An inbox alarm can appear once after the upgrade. A project with `master_orchestrate` `investigate` set to `refuse` also sets `inline` to `refuse`. Read access for other people is off until a person is added. Write waiting continuation briefs of 15.8.0 again with `brief JOB --continue`.
+
+### Added
+
+- Short and long tasks have their own start setting per provider (`agent_launch_modes`, one mode or `short` and `long`), shown side by side in **Model tiers**; `--length short|long` at `brief`, `brief-launch`, `agent-run` and `queue agent`, else by the job's kind (of several tasks: all their kinds). A short Claude Code process asks for the 5 minute prompt cache unless the user chose a lifetime.
+- Script buttons of questions start at normal priority and, on macOS, outside the background state.
+- Read-only access for other people through ssh, off until a person is added: `master.py gate`, `person-add`, `person-list`, `person-off`, `gate-log` (INSTRUCTIONS.md "Read access for other people"). A person's key starts only the gate, which answers a fixed list of searches, `query` and the vector export for the named projects. `gate_leave_out` keeps files of a project back; the log holds no text of the caller. A record which names no project is not shown to anybody else (a finding without a task, recorded before this version, among them), and `query` of another person is built at every call.
+- `master_orchestrate`: setting `inline` (`off`, `hint`, `refuse`; default `hint`) for here-document and `-c` programs of the master longer than `inline_lines`. The refusal names the two ways: give the work to an agent, or `master-allow` for an urgent case.
+- **Apply** beside the lines of the page which ask for `ledger-copies`, `task-loop start` and `perf`: the command stays visible, a preview comes first, only these commands are run, and the output and exit code are shown.
+- The Queue panel offers **Give up** (`queue cancel ID --give-up`), with a confirmation, for a job whose start is not confirmed or whose machine does not answer.
+- Instructions and agent ground rules: a command which the user is asked to run comes with an Apply button where possible.
+
+### Removed
+
+- The **Guard savings** section of the Efficiency panel, its option, the `savings` panel of the dashboard API and `guard_savings` in `dashboard.py --json`. A saved view, an older page or a list of panels which still names it is ignored. The guard events are recorded as before.
+
+### Changed
+
+- Fixed parts of a prompt first: `agent-run`, `brief-launch` and `agent-brief-hook.py` refuse a brief whose rules line comes after the task, or has a date, time, task number, work folder or the job name before it; a late status or report form, or one of these in a title on line 1, gives a hint. `agent-run` reports when the fixed part changed (naming the file) or the first request read much less from the cache than usual, and keeps the first request's cache tokens in the agent's record. The brief template has the standing text first and the job after it. Default rule added to both `hard-rules.md` templates; existing rule files are not changed.
+- Claude jobs of `agent-run` start with the rules and project files in the system prompt, byte-equal for one project and kind, so that they come from the prompt cache; a launched agent gets no handover (INSTRUCTIONS.md "Fixed part of a Claude job").
+- Provider defaults of a new installation (complexity, instructions, role limits of Claude Code, Codex and Gemini), also set by **Load default rules**. Saved values stay. Without a saved or configured quota threshold the kit now warns at 5% and skips at 2% (before: 20% and 5%).
+- Enabling a provider in the dashboard that has neither instructions nor a complexity fills its rules and keeps its other saved values.
+- Built-in start of Codex agents for long tasks is a separate process (short tasks: `native_fresh` as before). `settings.agent_launch_modes` of the dashboard API is `{short, long}` per provider; a saved single mode counts for both.
+- Tests: the files for project names, question flow, ledger facts, self-compaction and session statistics run faster (own small data, commands inside the test process, the first failure ends the file). Two database folder tests no longer depend on load or on the location of `TMPDIR`, and the install migration test passes with `TMPDIR` inside a repository.
+- `master_orchestrate`: long inline programs no longer follow `investigate`. A project with `investigate` set to `refuse` sets `inline` to `refuse` to keep refusing them.
+- `queue cancel` of an agent job can end the run of a launcher of the settings (`launchers`) after it has ended or detached: the launcher gets `SMK_QUEUE_RUN_ID`, and `agent-run` registers its first run under it. Before a process is ended, the run id of the start, the run id of the run seen and of its record, the process id and the start time must match; a process id alone proves nothing, so a run with another run id is left and the row says so. A launcher that does not take the variable over behaves as before.
+
+### Fixed
+
+- `merge-copies` keeps a file whose name differs between copy and target only in the Unicode form of an accent; a case-only rename works where the file system knows no never-replacing rename.
+- The prompt order check accepts the kit's own project and repository lines; a `CLAUDE.md` which is not UTF-8 no longer stops agent starts.
+- A live external worker keeps its file claims; the ledger file can be repaired while the claims cannot be read; a full disk leaves no empty lease file.
+- The Gemini launch refuses a 5-hour quota below 2 %, like the default threshold.
+- Processor time of the services: the queue parses and encodes only the changed contents of its job file; the watchdog of the task loop reads the process table twice instead of four times and lists each folder once for all agents; the example `task_progress` plugin lists each folder once too.
+- `q-add`, `q-reply`, `q-write`, `q-action`: the text after `--` is never read as a script argument, several paths after one `--picture` are all pictures, script arguments end at the next option of the command, and a text beginning with a file's path or a long or multi-line script argument is refused with nothing stored.
+- Open dashboard: the tasks panel is sent again only when something other than the passing of time changed; elapsed times and next dates arrive alone.
+- Memory of the dashboard and the services: a new transcript is read a block at a time instead of as a whole, and the session statistics kept between requests hold their large fields packed and are extended by the appended lines. Ledger snapshot files are compared by digest and no longer stay in memory.
+- `master_orchestrate`: the lines of a `-c` or `-e` program are counted; it was read as one line and never counted as long.
+- `q-show` reads the one question from its own records instead of projecting the whole ledger four times.
+- Every prompt: the provider usage parses only the session statistics appended since the last prompt.
+- Hooks and agent watchdog no longer read the status files of finished registry entries.
+- merge-copies: an unreadable folder or file of a copy stops the run instead of counting as deleted or unchanged.
+- merge-copies, copy-refresh: folders added to copies.ignore after the copy are not reported as deleted.
+- merge-copies: an unreadable target file stops the merge instead of being replaced.
+- merge-copies, merge-patches: one writer per target at a time; every file is checked against the planned content before it is written.
+- merge-copies: an edit with a restored modification time is found by the change time.
+- copy-refresh: its journal no longer shares a path with the base archive of a job named JOB.next.
+- merge-patches: a write that fails in the middle stops the merge; the message names the files already changed and the folder with the originals. Nothing is put back automatically.
+- projects add: a settings file that cannot be parsed is not changed; concurrent adds keep both entries.
+- queue: an old service is stopped only when the recorded start of its process matches.
+- queue: output files are fetched into private files, checked for their length and published only while the run is active.
+- queue: a changed input file with a restored modification time is sent again.
+- queue: `release` acts only on rows of the own installation; reminders wait for the installation that made them.
+- queue: `--when "job N"` of a failed agent job is not met by an earlier run of the same name.
+- queue: a forward step of the wall clock does not expire a running job.
+- queue: a queue file without a job list is left unchanged; a takeover renumbers "job N" conditions.
+- queue: background jobs honour needs_power; a quoted path with spaces in a brief stays whole.
+- queue metrics: no hang alarm for jobs that only hold a place (QUEUE_HOLD=1).
+- Keep-awake: a process is taken as the recorded one only with its start time; a failed end keeps the record.
+- Leases: a deadline on the monotonic clock; creating and writing a lease is one step under the guard.
+- Test machine queue: an unreadable file is retried, never set aside; a cancelled job gets no grant and does not start; a failed background holder releases and reports.
+- File claims: entries carry the process start time; an interrupted migration keeps the old file.
+- Server records: key and record writes under a file lock; queued writes keep their order.
+- Server guard: an adopted server that died is noticed.
+- Self-compaction: one guard lock per session.
+- Script runs: a failed chat line is retried with a delay.
+- Disk guard: a word behind a flag without value is a target.
+- Hooks: served children reap their own children; agent and master ownership checked against live processes; all paths of an edit or patch are gated; each command of a shell line is judged alone; stop chains are kept per session; snapshot writes are locked.
+- Write places: remote syntax only for rsync; many folders are not expanded.
+- Dashboard: queued writes of another project are not run; child output is read to its end and cut; receipts are read from the file under a lock; an unknown task creation result is reported; the port bind has a deadline; chat rows are filtered by project; question collection errors are shown; a damaged metrics database is told apart from a busy one.
+- Search: a new copy prefix removes only the two index files; an interrupted first scan can be repeated; another program's database is not changed; a file whose parser failed is read again.
+- ledger: a cut-off history line no longer counts as a saved request
+- ledger: a saved request is found in sealed history when the database is missing, damaged or behind
+- ledger: history comparison checks a complete last revision that has no newline
+- ledger: restore publishes without overwriting a file made during the copy
+- ledger: a reader never sees a revision whose database commit fails; a changed earlier line refreshes warm readers
+- ledger: status, pause, resume and release marks are refused for a task closed meanwhile
+- ledger: edits of imported tasks and questions show in the views
+- ledger: a picture added after pictures were replaced stays visible
+- ledger: a closed question thread no longer asks for a reply
+- base: case-only rename never overwrites a file made meanwhile; the no-hardlink move never keeps a partial copy
+- base: a cycle of reused process ids no longer hangs the descendant walk
+- base: the inbox does not reuse post numbers after the unread tail was lost; archiving damaged lines keeps numbers
+- usage: quota counts projects apart; a non-finite probe value is an error; a damaged price entry no longer opens a blocked provider
+- usage: a session is priced per model of its requests; an older collector result does not replace a newer one
+- usage: acknowledging one context snapshot leaves a newer one pending
+- usage: the Claude usage check waits longer, so a loaded machine still stores the new value
+- providers: two damaged copies of one second are both kept; a damaged settings file stays in place
+- providers: a line separator character inside a transcript string no longer splits the record
+- providers: a replaced transcript is read again for its folder and mentions
+- readers: unpaired or paired surrogate escapes in entry texts are made valid
+- Archive rechecks the registry and the keep-list under the guard before it removes a work folder.
+- The after-demo watcher records a missing working directory as a failure instead of running the command in the project folder.
+- An unreadable or damaged workflow record is no longer replaced without a backup.
+- A failed read of the after-demo queue no longer empties it.
+- The strict keep-list fails on an unreadable status folder or report.
+- Archive also honors a hold on the registered report name.
+- The keep-list matches short and unhyphenated job names in open questions.
+- Job names with the removal prefix are refused; only real removal folders are purged.
+- A forced status collection verifies the backup of the earlier report before it replaces it.
+- agent-done for an unregistered name does not close a run registered meanwhile.
+- agent-done keeps the file claims of a live external worker.
+- brief --continue releases earlier claims only after the new registration.
+- The after-demo watcher waits while the identity of its process is unknown.
+- agent-add refuses a run ID of another job before it saves anything.
+- Recovery moves the receipt of a dead external worker out of the way.
+- A task link keeps the detached mode and mailbox token of a run.
+- brief --register-only fails when the registration fails.
+- A forwarded report names FAILED also for a decorated status line.
+- The listener raises an alarm for a failed run that ends with a good status line.
+- Archived reports of home jobs are found without added projects.
+- brief --continue refuses a decorated STATUS: DONE.
+- The listener reads start times with a UTC offset.
+- Messages stranded by an interrupted follow-up become unconfirmed, with a warning.
+- A task-only workflow scan no longer drops a booked run with unread usage.
+- Interleaved usage records of one message are counted once.
+- doc-search: a database with other tables is refused before anything is written (unless --force-root); the schema is created in one transaction.
+- moved rebuild: builds in a new file with a kit-only name; a file named <db>.new is no longer removed; a foreign document database is not replaced.
+- vectors export: a file which appeared or changed during the export is not replaced.
+- t-pause --project/--unassigned: a task number list is refused, not read as the reason.
+- t-* and q-* commands: a number with the other kind's letter is refused.
+- close-status: --dry-run works like --dry (--auto, --all); an unknown --auto option is refused.
+- keywords: an unreadable document keeps its task, and --check returns 1.
+- search: brackets in the project folder name are literal (documents and sources).
+- search queries: read one snapshot and refuse an index built from another folder; helper index does the same.
+- helper: the lock is checked, taken over and released under a guard lock.
+- helper: an HTTP error keeps the status code only, no server text.
+- queue: `release all` lifts only the holds which exist when it starts; hold files are kept, so another installation and a stop made meanwhile stay held.
+- queue: outputs are put into place only when all of them have arrived; when one cannot be written, the message names those already in place.
+- File claims: a read never changes or removes the claims file of a kit before 15.0.0; the next write moves it into the database, as before.
+- File claims that cannot be read (locked or unreadable database or old file) refuse the command and block a guarded edit with a message to try again; they no longer count as no claims.
+- Ledger database: only a database which SQLite proves damaged is replaced, and it keeps its place until the new one is complete; its copy is `NAME.bad-TIME`. A read error or a full disk leaves it as it is.
+- merge-copies, copy-refresh: only a file missing in a complete listing counts as deleted; a file or folder that vanishes meanwhile stops the command, also one with a second hard link.
+- A changed letter case of a file or folder is one rename of the system that never replaces, without a temporary folder; a file system that cannot do it refuses, and the entry keeps its name.
+- merge-patches: a new folder is refused when another writer makes a folder or link of that name meanwhile.
+- An agent run is closed only by its recorded exit: a failure recorded after its DONE line was reported is told too.
+- Search: the databases carry a mark of the kit; a database without the mark is used only when its tables, columns and indexes are exactly those of an earlier kit.
+
 ## 15.8.0 - 2026-12-27
 
 Upgrade: install and restart the services. No state format changes; records of 15.7.0 are read. Let the queue run empty before upgrading and before going back to 15.7.0. See the notes under **Changed**.

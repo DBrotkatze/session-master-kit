@@ -282,6 +282,52 @@ class Events(Base):
 
 
 class Repairs(Base):
+	def test_a_run_which_fails_after_its_done_line_was_told(self):
+		"""The process is gone and the launcher has not yet recorded the exit code: the run stays open until it has."""
+		p, _status, _work = self.agent("late", "STATUS: DONE\n", launcher_pid=os.getpid(), detached=True)
+		watch = listening.Watch(False)
+		told = watch.events({"seen": []})
+		seen = [key for _text, keys in told[0] for key in keys] + told[1]
+		self.end(p)
+		between = watch.events({"seen": seen})
+		self.assertEqual([k for k in between[1] if k.endswith("|closed")], [])
+		self.rows[0].update(worker_exit=time.time(), worker_rc=1)
+		self.save()
+		failed = watch.events({"seen": seen + between[1]})[0][0]
+		self.assertIn("FAILED (exit 1)", failed[0])
+		self.assertEqual((told[0][0].kind, failed.kind), ("end", "alarm"))
+
+	def test_only_the_recorded_exit_closes_a_run(self):
+		"""DONE is told while the worker runs or after it is gone; the launcher records exit 1 later, or is gone itself: told once, never lost."""
+		gone = subprocess.Popen([sys.executable, "-c", ""])
+		gone.wait()
+		for launcher in (None, gone.pid, os.getpid()):
+			for told_first in (True, False):
+				with self.subTest(launcher=launcher, told_first=told_first):
+					self.rows = []
+					p, _status, _work = self.agent("late", "STATUS: DONE\n", launcher_pid=launcher, detached=True)
+					watch, seen, texts = listening.Watch(False), [], []
+
+					def look():
+						tell, quiet = watch.events({"seen": seen})
+						texts.extend(text for text, _keys in tell)
+						seen.extend([key for _text, keys in tell for key in keys] + quiet)
+
+					def recorded(_pid):	# the launcher ends between the look at its record and the look at its process
+						self.rows[0].update(worker_exit=time.time(), worker_rc=1)
+						self.save()
+						return False
+					if told_first:
+						look()
+					self.end(p)
+					with mock.patch.object(listening.PC, "pid_alive", recorded if launcher == os.getpid() else listening.PC.pid_alive):
+						look()
+						look()
+					recorded(0)
+					look()
+					look()
+					self.assertEqual((len(texts), "FAILED (exit 1)" in texts[-1]), (2, True), texts)
+
 	def test_asked_then_ended(self):
 		p, _status, _work = self.agent("asker")
 		self.end(p)

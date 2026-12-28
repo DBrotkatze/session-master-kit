@@ -110,6 +110,13 @@ def _question(state, put, get, ref, action, body):
 		put[f"{ref}/close/{_number(body)}"] = body
 	elif action in TURNS:
 		asks = action in ("add", "reopen") or (action == "reply" and body.get("ask"))
+		# as in replay.question_threads: a thread that only an answer made a conversation is a plain one again on a new prompt
+		if action == "reopen" and q.pop("by_answer", False):
+			q["chat"] = False
+		if action == "followup" or action == "reply" and body.get("ask"):
+			q.pop("by_answer", None)
+		if action == "answer" and body.get("stays") and not q.get("chat"):
+			q["by_answer"] = True
 		if asks:
 			q["turn"] = "author"
 			for tid in body.pop("skip_tasks", []):

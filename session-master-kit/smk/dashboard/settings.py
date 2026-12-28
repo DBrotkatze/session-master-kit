@@ -9,7 +9,7 @@ from smk.base import timefmt
 from smk.upkeep import facts
 from smk.dashboard import embedding_queue, provider_limits, question_search
 from smk.dashboard import shared
-from smk.providers.models import AGENT_LAUNCH_MODES, agent_launch_mode
+from smk.providers.models import AGENT_LAUNCH_MODES, AGENT_LENGTHS, agent_launch_modes as launch_modes_of, merge_launch_modes
 from smk.search import embedding_model
 
 _UNSET = object()
@@ -70,7 +70,7 @@ def _read_general_settings(master_provider=None, usage_stats=None, native_provid
 	                               measured_usage=usage_stats is not None) if shared.PQ is not None else {}
 	thresholds = (
 		shared.PQ.resolve_thresholds(config=shared.M.CONFIG, general_settings=raw)
-		if shared.PQ is not None else {"warn_below_pct": 20.0, "block_below_pct": 5.0, "skip_exhausted": True}
+		if shared.PQ is not None else {}
 	)
 	quota_warnings = []
 	catalog = []
@@ -188,7 +188,7 @@ def _read_general_settings(master_provider=None, usage_stats=None, native_provid
 		**switches,
 		"cross_provider_allowed": cross_provider_allowed,
 		"provider_rules": merged_rules,
-		"agent_launch_modes": {pid: agent_launch_mode(pid, raw) for pid in shared.P.PROVIDERS},
+		"agent_launch_modes": {pid: launch_modes_of(pid, raw) for pid in shared.P.PROVIDERS},
 		"default_model_tiers": shared.P.model_tiers(shared.M.CONFIG),
 		"default_model_tier_efforts": shared.P.model_tier_efforts(shared.M.CONFIG),
 		"model_tiers": cfg_tiers,
@@ -249,10 +249,20 @@ def _save_general_settings_locked(
 		for pid, mode in agent_launch_modes.items():
 			if pid not in shared.P.PROVIDERS:
 				return False, {"error": f"unknown provider: {pid}"}
-			if mode not in AGENT_LAUNCH_MODES:
-				return False, {"error": f"agent_launch_modes.{pid} must be one of {', '.join(AGENT_LAUNCH_MODES)}"}
+			named = mode if isinstance(mode, dict) else dict.fromkeys(AGENT_LENGTHS, mode)
+			if not named or any(length not in AGENT_LENGTHS or value not in AGENT_LAUNCH_MODES for length, value in named.items()):
+				return False, {"error": f"agent_launch_modes.{pid} must be one of {', '.join(AGENT_LAUNCH_MODES)}, "
+				               "or an object with short and/or long set to one of them"}
 		modes = doc.get("agent_launch_modes")
-		doc["agent_launch_modes"] = {**(modes if isinstance(modes, dict) else {}), **agent_launch_modes}
+		if not isinstance(modes, dict):
+			modes = {}
+		# a partial object keeps the other length of what is in effect: the saved value, else the project's
+		base = merge_launch_modes((shared.M.CONFIG.get("general_settings") or {}).get("agent_launch_modes") or {}, modes)
+		for pid, mode in agent_launch_modes.items():
+			if isinstance(mode, dict):
+				mode = {**launch_modes_of(pid, {"agent_launch_modes": base}), **mode}
+			modes = {**modes, pid: mode}
+		doc["agent_launch_modes"] = modes
 	cfg_gs = shared.M.CONFIG.get("general_settings")
 	merge_defaults = agent_launch_modes is _UNSET or provider_rules is not None or apply_default_rules or model_tiers is not None
 	if nudge_rows is _UNSET and merge_defaults and isinstance(cfg_gs, dict):
@@ -422,12 +432,13 @@ def _save_general_settings_locked(
 			overwrite = False
 		else:
 			eff = [mp] if (doc.get("follow_master_only") or not doc.get("enabled_providers")) else list(doc.get("enabled_providers") or [])
-			targets = [p for p in eff if p != mp] or list(eff)
+			targets = [p for p in eff if p != mp]	# never the master's own limits
 			overwrite = True
 		for pid in targets:
 			prev = cur_rules[pid] if isinstance(cur_rules.get(pid), dict) else {}
 			if pid in provider_limits._DEFAULT_PROVIDER_RULES and (overwrite or not (prev.get("instructions") or prev.get("complexity"))):
-				cur_rules[pid] = dict(prev, **provider_limits._DEFAULT_PROVIDER_RULES[pid])
+				kept = {} if overwrite else {k: v for k, v in prev.items() if v not in (None, "")}	# enabling a provider keeps what is saved
+				cur_rules[pid] = dict(prev, **dict(provider_limits._DEFAULT_PROVIDER_RULES[pid], **kept))
 		doc["provider_rules"] = cur_rules
 
 	if delegation_instructions is not None:

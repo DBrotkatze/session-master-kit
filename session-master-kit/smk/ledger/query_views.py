@@ -93,9 +93,9 @@ def _epoch(value):
 	return timefmt.parse_local(value) if value else None
 
 
-def _owner(value):
-	"""Project key of a record."""
-	return (value or {}).get("project_id") or "home"
+def _owner(value, unnamed="home"):
+	"""Project key of a record; UNNAMED for a record that names none."""
+	return (value or {}).get("project_id") or unnamed
 
 
 def _group(values):
@@ -185,7 +185,7 @@ def _spent(values, owner):
 	return sums
 
 
-def _runs(values, owner):
+def _runs(values, owner, own):
 	"""v_runs rows: one per run and task (the measurements shared as the ledger shares them), one without a task for a run without."""
 	for key, run in values.items():
 		if not key.startswith("R:") or "/" in key:
@@ -194,11 +194,11 @@ def _runs(values, owner):
 		shares = list(records.allocations(run, usage)) or [dict(run, **{f: usage.get(f) for f in ("tokens", "seconds")}, id=None)]
 		for share in shares:
 			task = share["id"]
-			yield (run.get("agent"), task, _owner(run) if task is None else owner(task), run.get("model"), run.get("provider"),
+			yield (run.get("agent"), task, own(run) if task is None else owner(task), run.get("model"), run.get("provider"),
 			       run.get("agent_kind"), share.get("seconds"), share.get("tokens"), run.get("result"), _when(run.get("time")))
 
 
-def _findings(values, owner):
+def _findings(values, owner, own):
 	"""v_findings rows: one per finding and task, its state that of the last verdict."""
 	verdicts = {}
 	for key, value in values.items():
@@ -212,32 +212,42 @@ def _findings(values, owner):
 		state = max(verdicts[number])[1] if number in verdicts else "candidate"
 		for task in value.get("tasks") or [None]:
 			task = None if task is None else int(task)
-			yield (number, _owner(value) if task is None else owner(task), task, value.get("review"), value.get("change"),
+			yield (number, own(value) if task is None else owner(task), task, value.get("review"), value.get("change"),
 			       value.get("place"), value.get("claim"), value.get("kind"), state, _when(value.get("ts")))
 
 
-def rows(values, revision, project=None, roots=(), now=None, waits=None):
+def rows(values, revision, project=None, roots=(), now=None, waits=None, since=None):
 	"""{view: [row]} of the ledger VALUES at REVISION. PROJECT: only the rows of this project are made, and links to the entries of
-	others are left out. WAITS: {task: references still unmet}; without it every stored dependency counts as unmet."""
+	others are left out, and so is every record whose project is not named (a task, question or run without `project_id`, a finding
+	without a task and `project_id`, anything of a task that is not there): only the database of all projects counts it to the home.
+	WAITS: {task: references still unmet}; without it every stored dependency counts as unmet.
+	SINCE (for another person): None gives every question text; a date gives the turns from that day on and the titles of the
+	questions asked from then; "" gives none. The revision, a count over all projects, is then 0."""
 	now = time.time() if now is None else now
 	items = _group(values)
+	unnamed = "home" if project is None and since is None else None
+
+	def own(value):
+		"""The project a record names."""
+		return _owner(value, unnamed)
 
 	def owner(number, kind="T"):
 		"""The project of an entry."""
-		return _owner((items.get((kind, int(number))) or {}).get(""))
+		return own((items.get((kind, int(number))) or {}).get(""))
 
 	def mine(key):
 		"""True when rows of the project KEY belong in this database."""
-		return project is None or key == project
+		return key == project if project is not None else unnamed is not None or key is not None
 
 	out = {name: [] for name in VIEWS}
-	out["v_about"] = [(VERSION, _when(now), revision, project)]
+	out["v_about"] = [(VERSION, _when(now), revision if since is None else 0, project)]
 	for (kind, number), parts in sorted(items.items()):
 		if not parts.get("") or not mine(owner(number, kind)):
 			continue
 		if kind == "T":
 			waiting = parts[""].get("after") or [] if waits is None else waits.get(number) or []
 			row, links = _task(number, parts, values, waiting)
+			row = (row[0], owner(number), *row[2:])
 			out["v_tasks"].append(row)
 			for link, target in links:
 				other = re.fullmatch(r"([TQ])(\d+)", target)
@@ -245,10 +255,15 @@ def rows(values, revision, project=None, roots=(), now=None, waits=None):
 					out["v_task_links"].append((number, row[1], link, target))
 		else:
 			row, texts = _question(number, parts, values, now)
+			row = (row[0], owner(number, kind), *row[2:])
+			if since is not None:
+				texts = [text for text in texts if since and text[3] and text[3] >= since]
+				if not (since and row[6] and row[6] >= since):
+					row = (*row[:3], None, *row[4:])
 			out["v_questions"].append(row)
 			out["v_question_texts"] += [(number, row[1], *text) for text in texts]
 	out["v_tokens"] = [(*key, *total) for key, total in _spent(values, owner).items() if mine(key[1])]
-	out["v_runs"] = [row for row in _runs(values, owner) if mine(row[2])]
-	out["v_findings"] = [row for row in _findings(values, owner) if mine(row[1])]
+	out["v_runs"] = [row for row in _runs(values, owner, own) if mine(row[2])]
+	out["v_findings"] = [row for row in _findings(values, owner, own) if mine(row[1])]
 	scrub = scrubber(roots)
 	return {name: [tuple(map(scrub, row)) for row in found] for name, found in out.items()}

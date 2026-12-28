@@ -230,7 +230,7 @@ def reinject_after_compaction(sid, ctx):
 		before = int(snap.get("context") or 0)
 		if not snap.get("post_ts") and not (before and ctx and ctx < before * 0.6):
 			return None
-		T.mark_reinjected(STATE, P.write_atomic)
+		T.mark_reinjected(STATE, P.write_atomic, snapshot=snap)
 		return T.reinject_text(snap)
 	except Exception:
 		return None
@@ -476,9 +476,9 @@ def provider_policy_notice():
 	if deleg_instr:
 		notices.append(f"DELEGATION INSTRUCTIONS: {deleg_instr}")
 	if skipped:
-		notices.append(f"QUOTA SKIP: avoid delegating to exhausted provider(s): {', '.join(skipped)} (threshold <= {thresholds.get('block_below_pct', 5):.0f}%).")
+		notices.append(f"QUOTA SKIP: avoid delegating to exhausted provider(s): {', '.join(skipped)} (threshold <= {thresholds['block_below_pct']:.0f}%).")
 	if lows:
-		notices.append(f"QUOTA LOW WARNING: {', '.join(lows)} (warn threshold <= {thresholds.get('warn_below_pct', 20):.0f}%) — check quota before heavy delegation.")
+		notices.append(f"QUOTA LOW WARNING: {', '.join(lows)} (warn threshold <= {thresholds['warn_below_pct']:.0f}%) — check quota before heavy delegation.")
 	try:
 		mq_path = os.path.join(KIT_DIR, "model_quality.py")
 		if os.path.isfile(mq_path):
@@ -503,9 +503,13 @@ def _is_master_session(session_id):
 	try:
 		with open(os.path.join(STATE, "master.json"), encoding="utf-8") as f:
 			lk = json.load(f)
-		owner = str(lk.get("session_id") or lk.get("thread_id") or "") if isinstance(lk, dict) else ""
-	except Exception:
+		if not isinstance(lk, dict):
+			return False
+		owner = str(lk.get("session_id") or lk.get("thread_id") or "")
+	except FileNotFoundError:
 		return True
+	except (OSError, ValueError):
+		return False	# a damaged lock: nobody's inbox is shown
 	return not owner or not session_id or owner == str(session_id)
 
 
@@ -547,7 +551,12 @@ def unread_inbox_notice(session_id=None):
 	sender = str(latest.get("from") or "unknown")
 	snip = " ".join(str(latest.get("text") or "").split())[:100]
 	ids = f"#{last_id}, " if len(unread) == 1 else f"#{first_id}..#{last_id}, latest "
-	return f'MASTER INBOX: {len(unread)} unread ({ids}{sender}: "{snip}"): `master.py inbox`, then `master.py ack {last_id}`.'
+	notice = _Notice(f'MASTER INBOX: {len(unread)} unread ({ids}{sender}: "{snip}"): `master.py inbox`, then `master.py ack {last_id}`.')
+	try:	# from the same posts as the text: a later STOP is not marked as shown
+		notice.key = _key(unread)
+	except Exception:
+		pass
+	return notice
 
 
 def _wanted(unread):
@@ -560,14 +569,26 @@ def _wanted(unread):
 		return unread
 
 
+class _Notice(str):
+	"""The MASTER INBOX line with the key of the posts it was made from."""
+	key = None
+
+
+def _key(unread):
+	"""Who waits in UNREAD [(id, post)], and the newest post that never waits."""
+	from smk.session import batching
+	urgent = max((i for i, p in unread if batching.urgent(p)), default=0)
+	return "%s|%d" % (",".join(sorted({str(p.get("from")) for _i, p in unread})), urgent)
+
+
 def inbox_key(text):
 	"""What of the MASTER INBOX line matters for showing it again: who waits, and the newest post that never waits."""
+	if getattr(text, "key", None) is not None:
+		return text.key
 	try:
-		from smk.session import batching, inbox
+		from smk.session import inbox
 		posts, cur = inbox.read_inbox(wait=2)
-		unread = _wanted([(p["inbox_id"], p) for p in posts[cur:] if not p.get("handled")])
-		urgent = max((i for i, p in unread if batching.urgent(p)), default=0)
-		return "%s|%d" % (",".join(sorted({str(p.get("from")) for _i, p in unread})), urgent)
+		return _key(_wanted([(p["inbox_id"], p) for p in posts[cur:] if not p.get("handled")]))
 	except Exception:
 		return text
 

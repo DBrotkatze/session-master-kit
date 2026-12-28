@@ -443,7 +443,7 @@ const PANELS = [
   { id: 'usage-recent', title: 'Token Usage 1', data: 'usage', chart: true, range: '24h' },
   { id: 'usage-history', title: 'Token Usage 2', data: 'usage', chart: true, range: '14d' },
   { id: 'models', title: 'Agent results by model', hidden: true },	// hidden: true = hidden until shown, unless a hidden list is saved
-  { id: 'efficiency', title: 'Efficiency', also: ['savings'] },	// also = further API panels shown inside this card
+  { id: 'efficiency', title: 'Efficiency' },
   { id: 'task-groups', title: 'Tokens by task group' },
   { id: 'sqlite', title: 'SQLite', wide: true },
   { id: 'activities', title: 'Activities' },
@@ -604,6 +604,7 @@ class ApiFailure extends Error {
 const READ_TIMEOUT_MS = 30000;	// a read that has not finished (headers and body) by then is aborted
 const WRITE_TIMEOUT_MS = 60000;
 const SAVE_WAITS_MS = [1000, 3000];	// before the second and the third try of a save
+const IN_USE_MS = 60000, IDLE_SECONDS = 15;	// a page unused this long reads this seldom
 const STATS_TIMEOUT_MS = 90000;	// the statistics phase of a refresh can read every transcript on a cold start
 
 // A read and the timing log are sent once; every other request is a save.
@@ -884,7 +885,7 @@ document.addEventListener('alpine:init', function () {
   Alpine.data('dash', function () {
     // Requests and their status belong to this view, one per phase and project.
     const flights = new Map(), results = new Map(), wanted = new Map(), savedStars = new Map();	// savedStars: task number -> last bookmark saved on this page
-    let request = 0, lastContext = 0, lastMeta = 0;
+    let request = 0, lastContext = 0, lastMeta = 0, lastRevision = 0;
     return {
       TASK_GROUPS: TASK_GROUPS, taskQuery: '', questionQuery: '', showClosed: false,	// quick filter texts of the Tasks and Questions panels, not stored
       tasksReview: false,	// "N in review" of the overview strip: a passing filter over the saved task group, not stored (the view settings keep only real groups)
@@ -900,6 +901,7 @@ document.addEventListener('alpine:init', function () {
       kitUpdate: null, toasts: [], modal: { kind: null }, busy: false, timer: null,
       saveTry: '', saveFail: null,	// a save being tried again, or one that failed three times
       loop: { rows: null, saved: null, config: null, edits: {}, errors: {}, request: 0 },	// Task Loop panel: rows as edited, as saved, provider switches not saved yet
+      usedAt: Date.now(), revision: null, turn: 0,	// pace of the reads: last use, the revision last shown
       pristine: null, skipConfirm: false, planned: false, hiding: false,	// dialog input snapshot (unsaved-change check), planned page reload
       theme: document.documentElement.dataset.bsTheme,	// Tabler colour mode; set in the page head
       shownPanels: [], stripOnly: false,
@@ -925,6 +927,7 @@ document.addEventListener('alpine:init', function () {
         this.$nextTick(() => this.mountGrid());
         setInterval(() => { this.now = Date.now(); this.checkVersion(); this.pollScripts(); }, 1000);
         window.addEventListener('resize', function () { charts.forEach(function (c) { c.resize(); }); });
+        for (const type of ['mousemove', 'mousedown', 'keydown', 'touchstart', 'wheel']) window.addEventListener(type, () => this.used(), { passive: true });
         document.addEventListener('visibilitychange', () => {
           if (document.hidden) return;
           this.checkVersion();
@@ -1221,6 +1224,7 @@ document.addEventListener('alpine:init', function () {
           const result = await api('GET', '/panels?ids=context,tasks,questions&project=' + encodeURIComponent(this.machineKey));
           if (seq !== this.seq || this.serverChanged(result)) return;
           this.meta.machine_projects = result.machine_projects;
+          this.revision = result.revision;
           this.machineData = result.panels;
           this.generatedAt = result.generated_at;
           this.error = '';
@@ -1244,14 +1248,44 @@ document.addEventListener('alpine:init', function () {
         const value = this.layout.refresh;
         return Number.isInteger(value) && value >= 0 && value <= 86400 ? value : this.meta.refresh_seconds;
       },
+      // Used (mouse, keys, touch or a dialog in the last 60 s) or a running time on the screen: the chosen interval, else at least 15 s.
+      pageInUse() {
+        return Date.now() - this.usedAt < IN_USE_MS || !!this.modal.kind
+          || this.shownPanels.includes('queue') && (this.queue.data?.jobs || []).some((j) => j.state === 'running' || j.state === 'copying');
+      },
+      pace() {
+        const seconds = this.refreshInterval();
+        return seconds > 0 && !this.pageInUse() ? Math.max(seconds, IDLE_SECONDS) : seconds;
+      },
+      used() {
+        const waiting = !this.pageInUse();
+        this.usedAt = Date.now();
+        if (waiting && this.timer && !document.hidden) this.poll();
+      },
+      later(fn, ms) { return setTimeout(fn, ms); },
       schedule() {
         clearTimeout(this.timer);
-        const seconds = this.refreshInterval();
-        if (seconds > 0) this.timer = setTimeout(() => { if (document.hidden) this.pending = true; else this.poll(); }, seconds * 1000);
+        const step = this.refreshInterval();
+        if (step > 0) this.wait(++this.turn, step, this.pace());
+      },
+      // A waiting page asks each STEP whether anything changed, and reads its panels when it did or LEFT is over.
+      wait(turn, step, left) {
+        this.timer = this.later(async () => {
+          const quiet = !document.hidden && left > step && !(await this.changed());
+          if (turn !== this.turn) return;	// a newer read set its own timer
+          if (quiet) this.wait(turn, step, left - step); else if (document.hidden) this.pending = true; else this.poll();
+        }, Math.min(step, left) * 1000);
+      },
+      async changed() {
+        try {
+          const now = await api('GET', '/revision');
+          return this.serverChanged(now) || now.revision !== this.revision;
+        } catch (e) { return true; }	// the read of the panels shows the fault
       },
       // A write, filter change or explicit reload invalidates older replies. Timer ticks do not.
       async refresh() {
         clearTimeout(this.timer);
+        ++this.turn;
         results.clear();
         ++this.seq;
         if (this.machineKey && !document.hidden) return this.refreshMachine(this.seq);
@@ -1290,7 +1324,6 @@ document.addEventListener('alpine:init', function () {
           if (!batches.has(query)) batches.set(query, new Set());
           const specs = batches.get(query);
           specs.add(this.spec(panel));
-          for (const extra of panel.also || []) specs.add(extra);
         }
         const seq = this.seq;
         await Promise.all(Array.from(batches, async ([query, specs]) => {
@@ -1327,6 +1360,19 @@ document.addEventListener('alpine:init', function () {
           }
         }));
       },
+      // An unchanged tasks panel brings only what the clock moved: it goes into the rows already held.
+      applyClock(key, clock) {
+        const data = this.panels[key].data;
+        const apply = (own, now) => {
+          for (const row of own.open || []) if (now.rows?.[row.id]) Object.assign(row, now.rows[row.id]);
+          if (own.task_loop && now.observed) own.task_loop.observed = now.observed;
+          for (const r of own.task_loop?.recurring || []) Object.assign(r, now.recurring?.[r.id]);
+          if (own.verification && 'verified' in now) own.verification.last_verified = now.verified;
+        };
+        apply(data, clock);
+        for (const [project, own] of Object.entries(data.by_project || {})) apply(own, clock.by_project?.[project] || {});
+        this.receivedAt[key] = Date.now();
+      },
       async loadBatch(specs, known, seq, query, timeoutMs, order, result) {
         const tasks = specs.includes('tasks');
         if (tasks) { this.tasksRefreshing = true; this.taskError = ''; }
@@ -1345,12 +1391,18 @@ document.addEventListener('alpine:init', function () {
             if (res.machine_projects) this.meta.machine_projects = res.machine_projects;
             if (res.projects_version && res.projects_version !== this.meta.projects_version) this.loadProjects();
           }
+          // The revision a waiting page compares with is that of the live panels: a later read of the statistics must not move it past them.
+          if (order > lastRevision && (specs.some(s => LIVE.includes(s) || s === 'task-loop') || !wanted.has('live'))) {
+            lastRevision = order;
+            this.revision = res.revision;
+          }
           specs.forEach((s) => {	// only the requested specs; healthy ones are stored even when another panel failed
             const p = got[s];
             if (s === 'context' && !failed.includes(s)) {
               if (order < lastContext) return;	// live and statistics both carry context
               lastContext = order;
             }
+            if (!failed.includes(s) && p.clock) this.applyClock(s + query, p.clock);
             if (!failed.includes(s) && !p.unchanged) {
               const old = this.panels[s + query];
               if (old) p.data = share(Alpine.raw(old).data, p.data);
@@ -1459,7 +1511,6 @@ document.addEventListener('alpine:init', function () {
         return { ...usage, series: (usage.series.label || []).map((_, i) => Object.fromEntries(columns.map(([name, values]) => [name, values[i]]))) };
       },
 
-      extra(spec) { return this.filtered(this.panels[spec]?.data, 'efficiency') || null; },	// data of an `also` panel
 
       // ---- overview: the strip at the top and the tab title use the same numbers (null = not loaded) ----
       overview() {
@@ -1637,6 +1688,28 @@ document.addEventListener('alpine:init', function () {
         catch (e) { return { error: e.message }; }
         finally { this.busy = false; }
       },
+      // The Apply button of a kit command: preview, then run; the preview reports the run until it has ended.
+      async commandPreview(box, name) {
+        box.error = '';
+        const answer = await this.toolFix(false, { server_id: this.meta.server_id, tool: name });
+        box.p = answer.data || null;
+        box.error = answer.error || '';
+      },
+      async commandApply(box, name) {
+        const plan = box.p;
+        const sent = await this.toolFix(true, { server_id: this.meta.server_id, tool: name, token: plan.token });
+        box.p = null;
+        box.error = sent.error || '';
+        if (!sent.data) return;
+        box.r = { running: true };
+        for (let wait = 200; box.r.running; wait = Math.min(wait * 2, 2000)) {
+          await new Promise((resolve) => setTimeout(resolve, wait));
+          try { box.r = (await api('POST', '/tools/preview', { server_id: this.meta.server_id, tool: name })).last || { running: false, exit_code: null }; }
+          catch (e) { box.r = null; box.error = e.message; return; }
+        }
+        this.toast(plan.command + ': exit code ' + (box.r.exit_code ?? 'none'), box.r.exit_code === 0 ? undefined : 'danger');
+        this.refresh();
+      },
       // The same two requests of a hint for a missing developer tool.
       async toolFix(write, body) {
         this.busy = true;
@@ -1700,7 +1773,7 @@ document.addEventListener('alpine:init', function () {
           return JSON.stringify([m.answer, m.option, m.topic.trim() === m.question.topic ? null : m.topic, m.titleEdit && m.titleDraft.trim() !== m.question.title ? m.titleDraft : null]);
         }
         if (this.modal.kind === 'agent') return this.modal.text;
-        return JSON.stringify(Array.from(document.querySelectorAll('#dlg .modal-body input, #dlg .modal-body textarea, #dlg .modal-body select:not(#agent-launch)'), function (el) { return [el.value, el.checked]; }));
+        return JSON.stringify(Array.from(document.querySelectorAll('#dlg .modal-body input, #dlg .modal-body textarea, #dlg .modal-body select:not([data-agent-launch])'), function (el) { return [el.value, el.checked]; }));
       },
       isDirty() { return this.modal.kind && this.pristine !== null && this.inputsState() !== this.pristine; },
       // The open task or question dialog (and the typed answer) survives a page reload.
@@ -1847,6 +1920,10 @@ document.addEventListener('alpine:init', function () {
       cancelJob(job) {
         const running = job.state !== 'waiting';
         this.askConfirm('Cancel this job?', '"' + job.title + '" ' + (running ? 'is stopped now.' : 'leaves the queue.'), 'Cancel job', () => this.queueAction('cancel', { job: job.id }));
+        this.modal.backLabel = 'Keep it';
+      },
+      giveUpJob(job) {
+        this.askConfirm('Give up this job?', 'Runs: master.py queue cancel ' + job.id + ' --give-up. "' + job.title + '" counts as cancelled; it may still run on its machine, and running it again can then run it twice.', 'Give up job', () => this.queueAction('give_up', { job: job.id }));
         this.modal.backLabel = 'Keep it';
       },
       async openQueueLog(job) {
@@ -2711,12 +2788,12 @@ document.addEventListener('alpine:init', function () {
         if (m.error) return;
         return this.submitModal('PUT', '/providers/' + m.pc.id + '/quota', Object.assign({}, m.quota, { resets_at: this.isoWithOffset(m.quota.resets_at) }));
       },
-      async setAgentLaunchMode(id, select) {
+      async setAgentLaunchMode(id, length, select) {
         this.modal.error = '';
-        const saved = await this.settings({ agent_launch_modes: { [id]: select.value } });
+        const saved = await this.settings({ agent_launch_modes: { [id]: { [length]: select.value } } });
         const settings = this.d('providers').settings;
         if (saved) settings.agent_launch_modes = saved.agent_launch_modes;
-        else select.value = settings.agent_launch_modes[id];
+        else select.value = settings.agent_launch_modes[id][length];
       },
       async setSelfCompaction(box) {
         const on = box.checked;

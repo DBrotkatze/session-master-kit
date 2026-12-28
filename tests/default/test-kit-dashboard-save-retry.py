@@ -226,7 +226,7 @@ class Server(unittest.TestCase):
 
 	def restart(self):
 		"""Forget what the process holds, as a new server does."""
-		self.receipts._ROWS.clear()
+		pass	# the file is read at every call: a restart keeps nothing in memory
 
 	def count(self, title, kind="T"):
 		"""How often the ledger file holds an item with TITLE as a new one."""

@@ -659,7 +659,7 @@ def _restore_previous(store, dest, manifest):
 		try:
 			alias = PC.case_alias(dest, rel) if rel not in installed else None
 			if alias:
-				PC.rename_case(dest, alias, rel, PC.TEMP_PLACE)
+				PC.rename_case(dest, alias, rel)
 			if os.path.isfile(dst) and _sha256(dst) == sha:
 				continue
 			if _sha256(src) != sha:
@@ -740,7 +740,7 @@ def _copy_kit(dest, dry=False, prune=False, retire=None):
 				raise OSError("cannot install %s over %s" % (rel, alias))
 			print("%scase-only rename: %s -> %s" % ("would apply " if dry else "", alias, rel))
 			if not dry:
-				PC.rename_case(dest, alias, rel, PC.TEMP_PLACE)
+				PC.rename_case(dest, alias, rel)
 		if os.path.exists(dst) and _same_file(src, dst):
 			counts["same"] += 1
 			continue
@@ -824,6 +824,7 @@ def _seed_provider_settings(project, dry=False, hosts=()):
 	"""Initialize an unconfigured project's Providers settings once, in the target's own state folder."""
 	from smk.project import folders
 	from smk.search import embedding_model
+	from smk.usage import provider_quota
 	path = project.state / "general-settings.json"
 	if os.path.lexists(path) or (project.root / "tools/session-master/master.py").is_file():
 		return
@@ -839,11 +840,10 @@ def _seed_provider_settings(project, dry=False, hosts=()):
 		print(f"Providers: would enable {', '.join(enabled)} in {path}")
 		return
 	rules = {pid: dict(_PM.provider(pid).DEFAULT_RULE) for pid in ("claude", "gpt", "gemini", "opencode", "copilot")}
-	rules["gpt"].update(master_context=272000, agent_context=250000)
 	# Use the shipped tier tables before any machine-local model selection.
 	tiers = {pid: type(_PM.provider(pid)).TIERS for pid in ("gpt", "gemini", "opencode", "copilot")}
 	settings = dict(follow_master_only=False, enabled_providers=enabled, provider_rules=rules, model_tiers=tiers,
-	                quota_thresholds=dict(warn_below_pct=5, block_below_pct=2, skip_exhausted=True),
+	                quota_thresholds=dict(provider_quota.DEFAULT_THRESHOLDS),
 	                ollama_embed_model=embedding_model({}))
 	with PC.state_files().locked(str(path)):
 		if not os.path.lexists(path):

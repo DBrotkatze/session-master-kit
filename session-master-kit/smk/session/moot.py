@@ -41,7 +41,8 @@ class Facts:
 		if self._seen is None:
 			status, data, _why = PC.state_files().load_json(os.path.join(home.STATE, "agent-watch.json"), dict)
 			self._seen = set(data.get("seen") or ()) if status == "ok" else set()
-		return "%s|closed" % e.get("run_id") in self._seen
+		run = e.get("run_id")	# "gone": told, and the launcher has not recorded how it ended
+		return "%s|closed" % run in self._seen or not e.get("worker_exit") and "%s|gone" % run in self._seen
 
 	def overloaded(self):
 		load = PC.load_average()

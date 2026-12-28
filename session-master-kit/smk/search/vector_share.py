@@ -45,11 +45,17 @@ def _settings(key, project, config, rag, projects):
 	return folder, paths.indexes(folder, own, rag, projects, key)
 
 
+project_indexes = _settings	# for the gate
+
+
 def _is_current(root, rel, stamp):
 	"""True when REL is a file inside ROOT and still has the content the index read."""
 	path = os.path.realpath(os.path.join(root, rel))
 	try:
 		if os.path.commonpath([root, path]) != root:
+			return False
+		size = (stamp or "").split(":")[1:-1]	# "mtime:size:sha256": another size needs no reading
+		if size and size[0] != str(os.path.getsize(path)):
 			return False
 		data = Path(path).read_bytes()
 	except (OSError, ValueError):
@@ -59,7 +65,10 @@ def _is_current(root, rel, stamp):
 	return (stamp or "").rsplit(":", 1)[-1] in (hashlib.sha256(data).hexdigest(), hashlib.sha256(text).hexdigest())
 
 
-def _project_texts(folder, indexes):
+is_current = _is_current	# for the gate
+
+
+def _project_texts(folder, indexes, keep=None):
 	"""(texts of the project in FOLDER, number of indexed files left out because they changed, went away or lead outside)."""
 	root = os.path.realpath(folder)
 	texts, left_out, read = set(), set(), 0
@@ -72,7 +81,7 @@ def _project_texts(folder, indexes):
 			owner = db.execute("select v from meta where k='root'").fetchone()
 			if not owner or os.path.normcase(os.path.realpath(owner[0])) != os.path.normcase(root):
 				raise KitError("the %s index %s was not made for %s: run `%s-search.py index` there" % (kind, path, root, kind), code=2)
-			current = {rel for rel, stamp in db.execute("select path, stamp from files") if _is_current(root, rel, stamp) or left_out.add(rel)}
+			current = {rel for rel, stamp in db.execute("select path, stamp from files") if (keep is None or keep(rel)) and (_is_current(root, rel, stamp) or left_out.add(rel))}
 			texts.update(shape(*row) for rel, *row in db.execute(sql) if rel in current)
 		read += 1
 	if not read:
@@ -108,8 +117,18 @@ def _is_export(path):
 		return True
 
 
-def _write(target, parts):
-	"""Write PARTS and their checksum to a temporary file beside TARGET, then rename it; return the size."""
+def _identity(path):
+	"""What tells the file PATH from another one written there; None when there is none."""
+	try:
+		found = os.stat(path)
+	except FileNotFoundError:
+		return None
+	return found.st_dev, found.st_ino, found.st_size, found.st_mtime_ns
+
+
+def _write(target, parts, before):
+	"""Write PARTS and their checksum to a temporary file beside TARGET, then rename it; return the size.
+	BEFORE: the identity of TARGET when it was checked; a file which came or changed since is kept."""
 	check, temp = hashlib.sha256(), None
 	try:
 		handle, temp = tempfile.mkstemp(prefix=".", suffix=".tmp", dir=os.path.dirname(target))
@@ -121,7 +140,14 @@ def _write(target, parts):
 			size = stream.tell()
 			stream.flush()
 			os.fsync(stream.fileno())
-		PC.replace_atomic(temp, target)
+		if before is None:
+			replaced = PC.move_exclusive(temp, target)
+		else:
+			replaced = _identity(target) == before
+			if replaced:
+				PC.replace_atomic(temp, target)
+		if not replaced:
+			raise KitError("%s was written by someone else meanwhile: not replaced" % target, code=2)
 	except OSError as ex:
 		raise KitError("cannot write %s: %s" % (target, ex), code=2) from ex
 	finally:
@@ -130,11 +156,13 @@ def _write(target, parts):
 	return size
 
 
-def export(target, key, *, project, config, state, rag, projects=None):
-	"""Write the vectors of the project KEY to the file TARGET; return {"vectors", "texts", "models", "bytes", "left_out"}."""
+def export(target, key, *, project, config, state, rag, projects=None, keep=None):
+	"""Write the vectors of the project KEY to the file TARGET; return {"vectors", "texts", "models", "bytes", "left_out"}.
+	KEEP: a function of an indexed file's path; a file it refuses gives no vector."""
 	folder, indexes = _settings(key, project, config, rag, projects)
 	target = os.path.abspath(target)
 	try:
+		before = _identity(target)
 		replaceable = _is_export(target)
 	except OSError as ex:
 		raise KitError("cannot write %s: %s" % (target, ex), code=2) from ex
@@ -142,7 +170,7 @@ def export(target, key, *, project, config, state, rag, projects=None):
 		raise KitError("%s is another file, not an export: not replaced" % target, code=2)
 	store = paths.embedding(project, config, state)
 	try:
-		texts, left_out = _project_texts(folder, indexes)
+		texts, left_out = _project_texts(folder, indexes, keep)
 		found = _stored(store, texts) if os.path.isfile(store) else {}
 	except sqlite3.Error as ex:
 		raise KitError("cannot read an index or the vector store: %s" % ex, code=2) from ex
@@ -153,7 +181,7 @@ def export(target, key, *, project, config, state, rag, projects=None):
 	if not models:
 		raise KitError("no cached vector for the %d texts of %s (an export makes none)" % (len(texts), key), code=1)
 	head = json.dumps(dict(format=FORMAT, models=models)).encode()
-	size = _write(target, [MAGIC, struct.pack(">I", len(head)), head, *(row for rows in found.values() for row in rows)])
+	size = _write(target, [MAGIC, struct.pack(">I", len(head)), head, *(row for rows in found.values() for row in rows)], before)
 	return dict(vectors=sum(m["count"] for m in models), texts=len(texts), models=models, bytes=size, left_out=left_out)
 
 

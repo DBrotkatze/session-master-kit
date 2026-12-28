@@ -83,8 +83,8 @@ def _config_value(config, provider, role):
 
 
 def _cap(tokens, window):
-	"""TOKENS, at most WINDOW - HOST_MARGIN when the window is known and larger than twice the margin."""
-	return min(tokens, window - HOST_MARGIN) if window and window > 2 * HOST_MARGIN else tokens
+	"""TOKENS, at most WINDOW - HOST_MARGIN when the window is known; a window below twice the margin keeps half of itself."""
+	return min(tokens, max(window - HOST_MARGIN, window // 2)) if window else tokens
 
 
 def _capped(value, source, window):
@@ -467,7 +467,8 @@ def estimate_usd(row, pricing_cfg=None):
 		extras = {row.get("model"): extras}
 	for model, extra in extras.items():
 		usd += _extra_on(extra, model, pricing_cfg, day)
-	for model, tokens in (row.get("price_unlisted") or {}).items():	# counted above at the row's model
+	other = {m: t for m, t in (row.get("price_other") or {}).items() if _rates_on(m, pricing_cfg, day) is not None}	# else the row's rates
+	for model, tokens in {**(row.get("price_unlisted") or {}), **other}.items():	# counted above at the row's model
 		usd += _extra_on(tokens, model, pricing_cfg, day) - _extra_on(tokens, row.get("model"), pricing_cfg, day)
 	return usd
 
@@ -480,7 +481,7 @@ def price_extra_usd(extra, model, pricing_cfg=None):
 def _extra_on(extra, model, pricing_cfg, day):
 	"""price_extra_usd() with the built-in prices of DAY."""
 	rates = _rates_on(model, pricing_cfg, day)
-	if not extra or rates is None:
+	if rates is None or not isinstance(extra, (list, tuple)) or len(extra) < 5 or not all(isinstance(t, (int, float)) for t in extra):
 		return 0.0
 	return (sum(t * r for t, r in zip(extra, rates)) + extra[4] * write_1h_extra(model, pricing_cfg)) / 1_000_000.0
 

@@ -224,6 +224,8 @@ class BriefCopy(unittest.TestCase):
 		self.assertEqual((copy / "code.txt").read_bytes(), b"pending changes\r\n")
 		self.assertIn(f"COPY: {copy}", target.read_text(encoding="utf-8"))
 		self.assertEqual(self.records("procs.json")[0]["work_dir"], str(copy.parent))
+		target.write_text(target.read_text(encoding="utf-8").replace("<why>", "reason"), encoding="utf-8")
+		self.master("brief-launch", "t1-handoff", "--file", target)	# the generated brief passes the order check
 
 	def test_collect_final_status(self):
 		"""Copy one finished report, keeping unrelated files out and existing reports safe."""

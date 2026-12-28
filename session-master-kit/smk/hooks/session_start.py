@@ -111,7 +111,7 @@ def session_hook():
 		except Exception:
 			pass
 	agent_of = os.environ.get("SESSION_MASTER_PROJECT_ID")	# set for a launched agent; read per call: a served hook keeps the server's modules
-	if home.PROJECTS and not sub and agent_of != "home":
+	if home.PROJECTS and not sub and agent_of != "home" and not os.environ.get("SMK_AGENT_JOB"):	# a launched agent needs no handover
 		try:
 			own = agent_of or _session_project(data, proto)
 		except Exception:	# a session never ends up without a handover

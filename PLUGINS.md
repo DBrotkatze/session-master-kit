@@ -211,9 +211,10 @@ Anything else is ignored. Rules:
 |---|---|---|
 | `code` | `refuse` | Edit, Write, apply_patch and shell writes (redirects, `tee`, `sed -i`, a patch typed as a here-document, Python writes) to source, script, test and web files. Files below `docs/`, briefs, memory and settings files are free; so is applying a patch from a file. |
 | `pictures` | `refuse` | reading pictures, PDF pages and videos (Claude `Read`, Codex `view_image`), and crop, montage, frame or recognition tools. Resized or converted copies and pictures the user puts into the chat are free. |
-| `investigate` | `hint` | reading a whole source file over `large_file_lines` (400), inline programs over `inline_lines` (15), test and build runs, and `search_hint_after` (6) searches in a row (always a hint). |
+| `investigate` | `hint` | reading a whole source file over `large_file_lines` (400), test and build runs, and `search_hint_after` (6) searches in a row (always a hint). |
+| `inline` | `hint` | a here-document or `-c` program for an interpreter with more than `inline_lines` (15) non-empty lines. Programs that rewrite `.md` records only are free. |
 
-Settings: `"plugins": {"master_orchestrate": {"code": "off|hint|refuse", "pictures": ..., "investigate": ..., "delegate": "text that says how to start an agent"}}`. Exception: `master.py master-allow "REASON" [--minutes 10]` (at most 60), logged and listed by `status`. A check that fails lets the call pass and is logged once. It is a working rule, not a safety rule: a program in a file, or a tool the host does not show to hooks (Codex `write_stdin`), is not seen.
+Settings: `"plugins": {"master_orchestrate": {"code": "off|hint|refuse", "pictures": ..., "investigate": ..., "inline": ..., "delegate": "text that says how to start an agent"}}`. Exception: `master.py master-allow "REASON" [--minutes 10]` (at most 60), logged and listed by `status`; while it runs, everything the plugin refuses passes. It is meant for urgent cases. A check that fails lets the call pass and is logged once. It is a working rule, not a safety rule: a program in a file, or a tool the host does not show to hooks (Codex `write_stdin`), is not seen.
 
 Hook entries: beside the usual `master.py hook` entries, Claude Code needs a PreToolUse entry with matcher `Read`; the Codex template has the `view_image` entry.
 

@@ -329,7 +329,7 @@ def report(run_id):
 			        + ("\nLast output:\n" + "\n".join(rec.get("tail") or ()) if rec.get("tail") else "\nNo output."))
 			inbox.post(SENDER, text, quiet=True, project_id=rec["project"], answer_id="script-run:" + run_id)
 			done["posted"] = True
-		if not rec.get("chatted"):
+		if not rec.get("chatted") and time.time() >= rec.get("chat_after", 0):
 			try:
 				submod("ledger")
 				from smk.ledger import script_actions
@@ -338,7 +338,7 @@ def report(run_id):
 			except (KitError, OSError, PC.state_files().LockTimeout) as ex:
 				print(f"script run {run_id}: no chat line yet: {ex}", file=sys.stderr, flush=True)
 				done["chat_tries"] = rec.get("chat_tries", 0) + 1
-				done["chatted"] = done["chat_tries"] >= 20
+				done["chat_after"] = time.time() + min(3600, 2 ** min(done["chat_tries"], 12))	# failed is not sent: later again
 		with _locked():
 			runs = _load()
 			if run_id in runs:
@@ -467,6 +467,19 @@ def _trim(path):
 			log.truncate()
 
 
+def _normal_priority():
+	"""Leave a background state this process has inherited, so that what it starts runs at normal priority. A raised niceness cannot be
+	lowered without root: the returned note says so, as it does when the background state may still hold ('' when there is nothing to say)."""
+	if PC.is_windows():
+		return ""
+	if not PC.leave_background():
+		return "[this script may run in the background, as the dashboard does: start the dashboard at normal priority]"
+	nice = os.getpriority(os.PRIO_PROCESS, 0)
+	if nice <= 0:
+		return ""
+	return f"[this script runs at nice {nice}, as the dashboard does: start the dashboard at normal priority]"
+
+
 def _spawn(rec, log):
 	"""Check the script again and start exactly the checked bytes, its output in the file LOG: (process, what releases it)."""
 	spec, key = rec["spec"], rec["project"]
@@ -485,6 +498,9 @@ def _spawn(rec, log):
 		script = data.decode("utf-8", "surrogateescape")
 		argv = [shell, "-c", _GATE, shell, *options, "-c", script, spec["path"], *spec["args"]]
 		feed = b"go\n"
+	note = _normal_priority()
+	if note:
+		print(note, file=sys.stderr, flush=True)	# runner.log: the output of the script stays its own
 	with open(log, "ab") as out:
 		out.truncate(0)
 		proc = subprocess.Popen(argv, cwd=project_folder(key), env=env, stdin=subprocess.PIPE, stdout=out, stderr=subprocess.STDOUT,

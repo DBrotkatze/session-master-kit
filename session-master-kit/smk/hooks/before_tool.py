@@ -600,7 +600,7 @@ def _tool_restriction(data, agent):
 		        "kit from the shell, and edit it where the result can be checked: report your wish to the master.")
 	caller = _Caller(data) if home.PROJECTS else None
 	if tool in _EDIT_TOOLS:
-		paths = common._edit_paths(data) if home.PROJECTS or checked and tool == "apply_patch" else [inp.get("file_path", "") or inp.get("notebook_path", "")]
+		paths = common._edit_paths(data) or [inp.get("file_path", "") or inp.get("notebook_path", "")]	# resolved: a relative name meets its claim
 		for path in paths:
 			if not path:
 				continue
@@ -611,7 +611,13 @@ def _tool_restriction(data, agent):
 			if misplaced and not (caller and caller.scratch(shell_commands.literal(path))):
 				return "BLOCKED: " + misplaced
 			rp = file_locks.norm_lock_path(path)
-			flocks = file_locks.read_file_locks(prune=True)
+			try:
+				flocks = file_locks.read_file_locks(prune=True)
+			except (OSError, KitError) as ex:	# no answer is not a permission
+				from smk.agents.registry import LEDGER
+				if os.path.realpath(os.path.join(common._hook_cwd(data), path)) != os.path.realpath(LEDGER):	# the edit that can repair it
+					return "BLOCKED (file lock): the claims are not known (%s), so %s is not changed." % (ex, rp)
+				flocks = {}
 			fl = flocks.get(rp)
 			me_fl = processes.session_pid()
 			hook_sid = str(data.get("session_id") or "")

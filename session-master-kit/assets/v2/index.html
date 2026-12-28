@@ -172,7 +172,27 @@ const viewSettings = JSON.parse(document.getElementById('view-settings').textCon
     <template x-if="d('task-loop')?.task_loop"><div class="small text-secondary task-wait mb-2" data-loop-status x-data="{ status: () => d('task-loop').task_loop }">
       <div x-show="status().reason" x-text="status().reason"></div>
       <div class="text-warning" x-show="status().recurring_error" x-text="status().recurring_error"></div>
-      <template x-for="line in (status().warnings || [])" :key="line"><div class="text-warning" x-text="line"></div></template>
+      <template x-for="line in (status().warnings || [])" :key="line"><div class="text-warning">
+        <div class="text-break" x-text="line"></div>
+        <template x-if="line.includes('master.py task-loop start')">
+          <div class="small text-body mt-1" data-command="task-loop-start" x-data="{ p: null, r: null, error: '' }">
+            <code class="text-break user-select-all">master.py task-loop start</code>
+            <button type="button" class="btn btn-sm btn-outline-secondary ms-1" x-show="!p && !machineKey" :disabled="busy || !meta.server_id || !!r?.running" aria-label="Apply: task-loop-start" data-command-preview
+              @click="commandPreview($data, 'task-loop-start')">Apply</button>
+            <template x-if="p"><div data-command-plan>
+              <div class="text-break" x-text="'Runs: ' + p.command"></div>
+              <div class="text-break" x-text="p.text"></div>
+              <div class="d-flex flex-wrap gap-2 mt-1">
+                <button type="button" class="btn btn-sm btn-secondary" :disabled="busy" data-command-apply @click="commandApply($data, 'task-loop-start')">Apply</button>
+                <button type="button" class="btn btn-sm btn-ghost-secondary" :disabled="busy" @click="p = null" data-command-cancel>Cancel</button></div>
+            </div></template>
+            <div class="text-danger text-break" role="alert" x-show="error" x-text="error" data-command-error></div>
+            <template x-if="r"><div role="status" data-command-result>
+              <div class="text-break" :class="!r.running && r.exit_code !== 0 && 'text-danger'" x-text="r.running ? 'Running…' : 'Exit code ' + (r.exit_code ?? 'none')"></div>
+              <pre class="small p-2 m-0 text-wrap text-break overflow-auto" style="max-height: 8rem" tabindex="0" x-show="r.output" x-text="r.output"></pre>
+            </div></template>
+          </div>
+        </template></div></template>
       <template x-for="r in (status().recurring || [])" :key="r.id"><div :class="{ 'text-danger': r.error }" x-text="'Recurring ' + r.id + ': ' + r.state + (r.task ? ' · T' + r.task + ' open' : '') + (r.next_text ? ' · next ' + r.next_text : '') + (r.error ? ' · ' + r.failure_count + ' failed attempt(s) · last attempt ' + r.last_attempt_text + ' · ' + r.error + (r.next_retry_text ? ' · retry ' + r.next_retry_text : '') : '')"></div></template>
       <template x-for="line in status().hints" :key="line"><div><template x-for="(p, i) in questionParts(line)" :key="i"><span><span x-show="!p.question" x-text="p.text"></span><a href="#" class="question-project" x-show="p.question" title="Open the question and answer it" @click.prevent="openQuestion(p.question)" x-text="p.question && questionRef(p.question)"></a></span></template></div></template>
     </div></template>
@@ -375,12 +395,6 @@ const viewSettings = JSON.parse(document.getElementById('view-settings').textCon
       <table class="table table-sm mt-2 mb-0 nums-from-2"><thead x-sorting="'windows'"><tr><th title="Last 24 h / 7 d; a session counts with all its tokens when its run overlaps the window">Window</th><th>Fresh</th><th>All input</th><th>Cost</th><th>Sessions</th></tr></thead>
         <tbody><template x-for="k in sorted(['daily','weekly'], 'windows', w())" :key="k"><tr x-show="w()[k]"><td x-text="cap(k)"></td><td x-text="fmtK((w()[k]||{}).fresh)"></td>
           <td x-text="fmtK((w()[k]||{}).total_in)"></td><td x-text="fmtUsd((w()[k]||{}).est_usd, (w()[k]||{}).unpriced)"></td><td x-text="(w()[k]||{}).sessions"></td></tr></template></tbody></table>
-    </div></template>
-    <template x-if="opt('efficiency','showSavings',true) && extra('savings') && (!projectChoice('efficiency') || extra('savings').savings.estimated)"><div class="mt-3" x-data="{ s: () => (extra('savings') || {}).savings || {} }">
-      <h4 class="mb-2">Guard savings</h4>
-      <div class="kpi-label">Potential savings</div><div class="h3 m-0" x-text="fmtK(s().potential_tokens) + ' · ' + fmtUsd(s().potential_usd)"></div>
-      <div class="small text-secondary mt-1" x-text="'Events: ' + (s().reread || 0) + ' reread, ' + (s().tip || 0) + ' tip, ' + (s().context || 0) + ' context; ' + (s().priced || 0) + ' priced, ' + (s().estimated || 0) + ' estimated'"></div>
-      <p class="small text-secondary mt-1 mb-0" x-show="(extra('savings') || {}).note" x-text="(extra('savings') || {}).note"></p>
     </div></template>
   </div></div>
 </div>
@@ -935,6 +949,7 @@ const viewSettings = JSON.parse(document.getElementById('view-settings').textCon
           <div class="btn-list ms-auto">
             <button type="button" class="btn btn-sm" data-first x-show="part.id === 'waiting' && job.id !== part.jobs[0].id" :disabled="queueStale()" @click="queueAction('first', { job: job.id })">To the front</button>
             <button type="button" class="btn btn-sm btn-outline-danger" data-cancel x-show="part.id !== 'finished'" :disabled="queueStale()" @click="cancelJob(job)">Cancel</button>
+            <button type="button" class="btn btn-sm btn-outline-warning" data-give-up x-show="job.give_up" :disabled="queueStale()" @click="giveUpJob(job)">Give up</button>
             <button type="button" class="btn btn-sm" data-retry x-show="part.id === 'finished'" :disabled="queueStale()" @click="queueAction('retry', { job: job.id })">Run again</button>
           </div>
         </div></template>
@@ -956,7 +971,27 @@ const viewSettings = JSON.parse(document.getElementById('view-settings').textCon
         </h4>
         <button type="button" class="btn btn-sm btn-outline-primary" @click="createSnapshot(stats)" :disabled="!canSnapshot(stats)" title="Compact ledger and keep all history">Create Snapshot</button>
       </div>
-      <template x-for="line in (stats.warnings || [])" :key="line"><div class="text-warning text-break mb-2" role="status" x-text="line"></div></template>
+      <template x-for="line in (stats.warnings || [])" :key="line"><div class="text-warning mb-2" role="status">
+        <div class="text-break" x-text="line"></div>
+        <template x-if="line.endsWith('-> master.py ledger-copies')">
+          <div class="small text-body mt-1" data-command="ledger-copies" x-data="{ p: null, r: null, error: '' }">
+            <code class="text-break user-select-all">master.py ledger-copies</code>
+            <button type="button" class="btn btn-sm btn-outline-secondary ms-1" x-show="!p && !machineKey" :disabled="busy || !meta.server_id || !!r?.running" aria-label="Apply: ledger-copies" data-command-preview
+              @click="commandPreview($data, 'ledger-copies')">Apply</button>
+            <template x-if="p"><div data-command-plan>
+              <div class="text-break" x-text="'Runs: ' + p.command"></div>
+              <div class="text-break" x-text="p.text"></div>
+              <div class="d-flex flex-wrap gap-2 mt-1">
+                <button type="button" class="btn btn-sm btn-secondary" :disabled="busy" data-command-apply @click="commandApply($data, 'ledger-copies')">Apply</button>
+                <button type="button" class="btn btn-sm btn-ghost-secondary" :disabled="busy" @click="p = null" data-command-cancel>Cancel</button></div>
+            </div></template>
+            <div class="text-danger text-break" role="alert" x-show="error" x-text="error" data-command-error></div>
+            <template x-if="r"><div role="status" data-command-result>
+              <div class="text-break" :class="!r.running && r.exit_code !== 0 && 'text-danger'" x-text="r.running ? 'Running…' : 'Exit code ' + (r.exit_code ?? 'none')"></div>
+              <pre class="small p-2 m-0 text-wrap text-break overflow-auto" style="max-height: 8rem" tabindex="0" x-show="r.output" x-text="r.output"></pre>
+            </div></template>
+          </div>
+        </template></div></template>
       <dl class="row mb-2">
         <dt class="col-6">Active file</dt><dd class="col-6" x-text="stats.active_bytes == null ? '—' : fmtBytes(stats.active_bytes)"></dd>
         <dt class="col-6">Total lines</dt><dd class="col-6" x-text="stats.lines?.toLocaleString() ?? '—'"></dd>
@@ -994,6 +1029,23 @@ const viewSettings = JSON.parse(document.getElementById('view-settings').textCon
           <tr><td class="text-break" x-text="r.name"></td><td x-text="speedS(r.p95)"></td><td x-text="speedS(r.own_p95)"></td><td x-text="speedS(r.longest)"></td><td x-text="r.timeouts"></td></tr></template>
       </tbody></table>
       <div class="small text-secondary">Refresh and load: median / 95th percentile. All names and days: master.py perf.</div>
+      <div class="small text-body mt-1" data-command="perf" x-data="{ p: null, r: null, error: '' }">
+        <code class="text-break user-select-all">master.py perf</code>
+        <button type="button" class="btn btn-sm btn-outline-secondary ms-1" x-show="!p && !machineKey" :disabled="busy || !meta.server_id || !!r?.running" aria-label="Apply: perf" data-command-preview
+          @click="commandPreview($data, 'perf')">Apply</button>
+        <template x-if="p"><div data-command-plan>
+          <div class="text-break" x-text="'Runs: ' + p.command"></div>
+          <div class="text-break" x-text="p.text"></div>
+          <div class="d-flex flex-wrap gap-2 mt-1">
+            <button type="button" class="btn btn-sm btn-secondary" :disabled="busy" data-command-apply @click="commandApply($data, 'perf')">Apply</button>
+            <button type="button" class="btn btn-sm btn-ghost-secondary" :disabled="busy" @click="p = null" data-command-cancel>Cancel</button></div>
+        </div></template>
+        <div class="text-danger text-break" role="alert" x-show="error" x-text="error" data-command-error></div>
+        <template x-if="r"><div role="status" data-command-result>
+          <div class="text-break" :class="!r.running && r.exit_code !== 0 && 'text-danger'" x-text="r.running ? 'Running…' : 'Exit code ' + (r.exit_code ?? 'none')"></div>
+          <pre class="small p-2 m-0 text-wrap text-break overflow-auto" style="max-height: 8rem" tabindex="0" x-show="r.output" x-text="r.output"></pre>
+        </div></template>
+      </div>
     </div></template>
   </div></div>
 </div>
@@ -1155,8 +1207,6 @@ const viewSettings = JSON.parse(document.getElementById('view-settings').textCon
         @change="setOpt('efficiency','showDetails',$event.target.checked)"><span class="form-check-label">Show fresh tokens and rereads</span></label></div>
       <div class="col-12" x-show="modal.pid === 'efficiency'"><label class="form-check form-switch"><input type="checkbox" class="form-check-input" :checked="opt('efficiency','showColdCache',true)"
         @change="setOpt('efficiency','showColdCache',$event.target.checked)"><span class="form-check-label">Show large requests without cache</span></label></div>
-      <div class="col-12" x-show="modal.pid === 'efficiency'"><label class="form-check form-switch"><input type="checkbox" class="form-check-input" :checked="opt('efficiency','showSavings',true)"
-        @change="setOpt('efficiency','showSavings',$event.target.checked)"><span class="form-check-label">Show guard savings</span></label></div>
       <div class="col-12" x-show="modal.pid === 'context'"><label class="form-check form-switch"><input type="checkbox" class="form-check-input" :checked="opt('context','showSubagents',true)"
         @change="setOpt('context','showSubagents',$event.target.checked)"><span class="form-check-label">Show sub-agents</span></label></div>
       <div class="col-12" x-show="modal.pid === 'providers'"><label class="form-check form-switch"><input type="checkbox" class="form-check-input" :checked="opt('providers','showUsage',true)"
@@ -1487,17 +1537,22 @@ const viewSettings = JSON.parse(document.getElementById('view-settings').textCon
     <div class="modal-header"><h5 class="modal-title" x-text="'Model tiers · ' + modal.pc.label"></h5><button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button></div>
     <div class="modal-body"><p class="small text-secondary mb-2" x-text="['Allowance', modal.pc.quota_view.label].concat(modal.pc.quota_view.details).join(' · ')"></p>
       <div class="mb-3">
-        <label class="form-label" for="agent-launch">New agents in this project</label>
-        <select class="form-select" id="agent-launch" aria-describedby="agent-launch-help" :disabled="busy"
-                :value="d('providers').settings.agent_launch_modes[modal.pc.id]" @change="setAgentLaunchMode(modal.pc.id, $event.target)">
-          <option value="auto">Auto</option>
-          <option value="native_fresh" :disabled="!(modal.pc.native_agent_modes || []).includes('native_fresh')">Native · fresh context</option>
-          <option value="native_inherited" :disabled="!(modal.pc.native_agent_modes || []).includes('native_inherited')">Native · inherit conversation</option>
-          <option value="process">Separate process</option>
-        </select>
-        <div class="small text-secondary mt-1" id="agent-launch-help">
-          This choice saves immediately. Auto lets the host choose. Unavailable native modes use a separate process.
+        <div class="row g-2" role="group" aria-label="New agents in this project">
+          <template x-for="[length, title, help] in [['short','Short tasks','Lookups, sweeps, summaries and small text jobs.'],['long','Long tasks','Code, tests, waiting and unknown jobs.']]" :key="length">
+            <div class="col-sm-6">
+              <label class="form-label" :for="'agent-launch-' + length" x-text="title"></label>
+              <select class="form-select" :id="'agent-launch-' + length" data-agent-launch :aria-describedby="'agent-launch-help-' + length" :disabled="busy"
+                      :value="d('providers').settings.agent_launch_modes[modal.pc.id][length]" @change="setAgentLaunchMode(modal.pc.id, length, $event.target)">
+                <option value="auto" :selected="d('providers').settings.agent_launch_modes[modal.pc.id][length] === 'auto'">Auto</option>
+                <option value="native_fresh" :selected="d('providers').settings.agent_launch_modes[modal.pc.id][length] === 'native_fresh'" :disabled="!(modal.pc.native_agent_modes || []).includes('native_fresh')">Native · fresh context</option>
+                <option value="native_inherited" :selected="d('providers').settings.agent_launch_modes[modal.pc.id][length] === 'native_inherited'" :disabled="!(modal.pc.native_agent_modes || []).includes('native_inherited')">Native · inherit conversation</option>
+                <option value="process" :selected="d('providers').settings.agent_launch_modes[modal.pc.id][length] === 'process'">Separate process</option>
+              </select>
+              <div class="small text-secondary mt-1" :id="'agent-launch-help-' + length" x-text="help"></div>
+            </div>
+          </template>
         </div>
+        <div class="small text-secondary mt-1">These choices save immediately. Auto lets the host choose. Unavailable native modes use a separate process.</div>
       </div>
       <p class="text-secondary">Top and deep require a linked task and a justification for registered briefs.</p>
       <div class="row g-3"><template x-for="[tier, use] in [['light','Scans, mechanical work'],['mid','Default coding'],['top','Master, complex coding'],['deep','Architecture, design']]" :key="tier">

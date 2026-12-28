@@ -148,7 +148,7 @@ def _port_holder(port):
 def _bind_server(handler, port, remembered=None, restoring=False):
 	"""Return a bound server. PORT None: try REMEMBERED, then search from the start port (at most 100 search candidates). A given PORT is
 	retried for $SESSION_MASTER_DASHBOARD_BIND_WAIT seconds (default 3, the old process of a restart may still hold it), then the
-	function raises KitError with status 1. RESTORING keeps retrying the previously bound port."""
+	function raises KitError with status 1. RESTORING retries the previously bound port longer."""
 	if port is None:
 		first = _start_port()
 		candidates = [remembered] if remembered is not None else []
@@ -163,12 +163,12 @@ def _bind_server(handler, port, remembered=None, restoring=False):
 		wait = float(os.environ.get("SESSION_MASTER_DASHBOARD_BIND_WAIT") or 3)
 	except ValueError:
 		wait = 3.0
-	deadline = time.time() + wait
+	deadline = time.monotonic() + (max(wait, 30.0) if restoring else wait)	# a restore ends too: it holds the transition lock
 	while True:
 		try:
 			return _DashboardServer(("127.0.0.1", port), handler)
 		except OSError as ex:
-			if not restoring and time.time() >= deadline:
+			if time.monotonic() >= deadline:
 				raise KitError(f"dashboard: port {port} is already in use or cannot be bound ({ex}){_port_holder(port)}; give another --port or none to take the next free one")
 			time.sleep(0.2)
 
@@ -388,6 +388,8 @@ def serve(port=None, args=()):
 				threading.Thread(target=restart._watch_kit_files, args=(srv, v2_ctx, attempted), daemon=True).start()
 			threading.Thread(target=lambda: script_runs.watch(shutting_down), daemon=True).start()
 			perf.LOG.start()
+			if shared.PQ is not None and hasattr(shared.PQ, "BACKGROUND"):
+				shared.PQ.BACKGROUND[0] = True	# a panel read shows the last provider limits and never waits for the next
 			with embedding_queue.running():
 				srv.serve_forever()
 		except KeyboardInterrupt:

@@ -91,9 +91,10 @@ If another operation holds the inbox lock, dashboard snapshots return `null` for
 | Method and path | Data |
 |---|---|
 | `GET /meta` | page bootstrap: `perf_log` (the page sends measurements to `POST /perf`), `project`, `project_key`, `kit_version`, `server_id`, `page_version`, `restart_error`, `repository_url`, `refresh_seconds`, `providers` `[{id, label}]` (provider registry order), `panels` `[{id, title}]`, `usage_ranges` `[{id, label}]`, `task_categories`, `task_priorities`, `task_outcomes`, `quota_windows`, `complexity_levels`, `has_task_progress`, `last_failed_start` (`{log, line}` of the newest failed server start after which none succeeded, else `null`) |
+| `GET /revision` | has anything changed: `revision` (text; also in `GET /panels`) changes with every ledger change other than run records and with the question topics; with `server_id`, `page_version`, `restart_error`. Reads no snapshot. A page that was not used for 60 s reads its panels every 15 s and asks this in between |
 | `GET /view-settings` | saved project view preferences (`theme`, `layout`), or `{}` if none |
 | `GET /task-loop/nudges` | Effective project reminders as `{rows: [{id, kind, source, text, enabled, seconds, timing, title?, min_seconds?}]}`. The kind is `reminder`, `task` or `special`. A fixed trigger or window has `seconds: null`. `min_seconds` is the lowest interval of a schedule from `task_loop.recurring` (300). The reply also has `max_seconds`, the longest interval. |
-| `GET /panels?ids=a,b&known=a=<v>,b=<v>` | aggregate read: `{generated_at, server_id, page_version, restart_error, panels: {spec: {version, data}}}`; a panel whose `known` version is current comes back as `{version, unchanged: true}` without data. Default `ids`: every panel but `usage`. A request for live panels only (`context`, `tasks`, `questions`, `processes`, `locks`) answers without the session statistics: the context token figures are the last recorded ones. A full read within 2 s reuses the live part. The page asks for the live panels first, then for the rest plus `context` |
+| `GET /panels?ids=a,b&known=a=<v>,b=<v>` | aggregate read: `{generated_at, server_id, page_version, restart_error, panels: {spec: {version, data}}}`; a panel whose `known` version is current comes back as `{version, unchanged: true}` without data. The version of `tasks` leaves out what only the clock moves (elapsed and remaining texts of running tasks, heartbeat age, next recurring dates, time of the last verification): an unchanged `tasks` panel carries these under `clock` and the page puts them into the rows it holds. Default `ids`: every panel but `usage`. A request for live panels only (`context`, `tasks`, `questions`, `processes`, `locks`) answers without the session statistics: the context token figures are the last recorded ones. A full read within 2 s reuses the live part. The page asks for the live panels first, then for the rest plus `context` |
 | `GET /panels/{spec}` | one panel's data; `providers:strip` is the Providers data without usage statistics (for the strip at the top) |
 | `GET /panels/projects` | `{rows: [{key, name, path, status, date, git, stamp}]}`, the home first, from the settings file as it is now. `status` is `ok` (then `date` is the committer date of the last commit, ISO 8601), `no repository`, `no commits`, `not readable` or `reading`. The date is read in the background (10 s limit, repeated after 60 s); a first read waits at most 0.3 s. `git` is `read-only`, `commit` or `deny` |
 | `GET /usage/tokens?range=24h\|7d\|14d\|30d&provider=all\|<id>` | token usage: `{range, provider, providers, bucket, series, totals, heatmap}` |
@@ -172,7 +173,7 @@ Question messages also carry ordered `parts` for display. Each part has plain `t
 Question rows and details include `display_question` when the panel text differs from `question`. Use `display_question` if present and `question` otherwise. Panel text and message parts use bullet characters for list markers and place labelled options on separate lines. Render both as plain text with whitespace preserved.
 
 Panel specs: `context`, `efficiency`, `providers`, `task-groups`, `agents`, `models`, `activities`, `tasks`, `questions`, `notes`,
-`processes`, `locks`, `savings`, `sqlite`, `refusals`, `test-timings`, `ledger`, and `usage:<range>:<provider>` (same data as `GET /usage/tokens`). Versions are
+`processes`, `locks`, `sqlite`, `refusals`, `test-timings`, `ledger`, and `usage:<range>:<provider>` (same data as `GET /usage/tokens`). Versions are
 content hashes, so a client that sends its known versions gets only the panels that changed.
 
 The `tasks` panel adds `incomplete: true` when a part of the task list could not be built; the dashboard log names the fault.
@@ -233,7 +234,6 @@ Timeouts, nested calls, thread and master guards, direct lock users and writers 
 `task-groups` returns `{rows, totals}`. `totals.daily` and `totals.weekly` hold `measured` (`tokens`, `runs`), `estimated` (`tokens`, `rows`), `duplicates` (`tokens`, `rows`, `reasons`: text -> `{rows, tokens}`), `unassigned` (`tokens`, `runs`, `master_tokens`), `assigned.tokens` and `total` (= measured + estimated = assigned + unassigned), for the project filter of the request.
 `refusals` returns `{groups: [{project_id, agent, events: [{time, tool, gate}]}]}` with the newest refusal first within each group.
 `test-timings` returns `{rows: [{project_id, time, source, name, duration_s, result, ...}]}` in descending start-time order.
-`savings` returns `{savings: {...}, note}` with advisory counts and estimated `potential_tokens` and `potential_usd`. The dollar estimate is null when cost coverage is incomplete or unavailable.
 `source` is `local_pack`, `ci_pack`, or `ci_job`. Pack rows include `platform`, `python` and `counts` (`pass`, `fail`, `skip`).
 CI job rows include `id`, `run_id` and `workflow`. Both panels support direct and aggregate reads without scanning session statistics.
 
@@ -371,10 +371,12 @@ The page sends one id per save. After a network error, a time-out (60 s), `502`,
 | `POST /hooks/apply` | `server_id`, `host`, `token` of the preview | `200` with `message` and `backup`; `409` with the reason, also when the file changed since the preview |
 | `POST /tools/preview` | `server_id`, `tool` of a hint with `apply` | `200` with `command` and `token`; `409` when that tool cannot be installed from here |
 | `POST /tools/apply` | `server_id`, `tool`, `token` of the preview | `200` with `message`; the install runs in the background and `tool_hints.last` of the `context` panel shows it; `409` when one is running or the command changed |
+| `POST /tools/preview`, kit command | `server_id`, `tool` = `ledger-copies`, `perf` or `task-loop-start` | `200` with `command`, `text`, `token` and `last` (`running`, `exit_code`, `output` of the last run, or null); `409` when the page no longer asks for it |
+| `POST /tools/apply`, kit command | `server_id`, `tool`, `token` of the preview | `200` `{message}`; runs in the background, `409` while it runs |
 | `POST /sqlite/ask-master` | `server_id` | `201` with `inbox_post` and `message`, or `409` if setup is no longer needed |
 | `POST /sqlite/embeddings/rebuild` | `server_id` | `202` with a queue confirmation in `message`, `409` if the worker is unavailable or already rebuilding, or `503` if Ollama or its embedding model is disabled. |
 | `POST /sqlite/consolidations/run` | `server_id` | Check cached local embeddings once. Send up to five unseen groups to the master inbox. Respect excluded pairs and leave daily settings, schedule and documents unchanged. Returns `200` with `status` (`ok` or `partial`), `sent` (zero for no new matches) and `message`. Returns `409` during another manual check and `503` if the scan or delivery is unavailable. |
-| `POST /queue/action` | `server_id`, `action` (`cancel`, `retry`, `first`, `hold`, `release` with `job`; `move` with `job` and `where` = `up`, `down` or `top`; `pause_machine`, `resume_machine` with `machine`; `pause`, `resume`) | `200` `{message}`; needs `Origin` = this server; `409` when the action is not possible. `release` ends only a hold made by hand |
+| `POST /queue/action` | `server_id`, `action` (`cancel`, `retry`, `first`, `hold`, `release` with `job`; `give_up` with `job`; `move` with `job` and `where` = `up`, `down` or `top`; `pause_machine`, `resume_machine` with `machine`; `pause`, `resume`) | `200` `{message}`; needs `Origin` = this server; `409` when the action is not possible. `release` ends only a hold made by hand |
 | `POST /server/restart\|shutdown` | `server_id` | `202`; restart first loads the project and API in a separate process without collecting panel data |
 
 Use the full URL-encoded agent `name` and `run_id` from the context panel. Agent message detail returns `run_id`, `running`, `master_online`, `mode` (`live` or `followup`), `tool` (empty for follow-ups), `automatic` and `messages` in send order. Each message has `id`, `time`, `text`, `mode`, `automatic`, `state` and `reason`. A send queues 1–4000 characters of nonblank text, including when the master is offline. An optional `warning` indicates an inbox write failure after the ledger was saved. The master can inspect the queue with `master.py agent-message list`. When `automatic` is true, the foreground launcher resumes after successful exit and records `forwarded` or `failed`. The master records receipts for manual forwarding.
@@ -407,10 +409,13 @@ Each Task Loop row has a server-assigned `source`. It is `user` for custom remin
 
 `PATCH /task-loop/nudges` accepts the complete `{rows}` list (at most 200 reminders, or as many as the list already has) and returns the saved rows. Instead of `rows` it takes `{changes, deleted}`: `changes` holds for each changed reminder its `id` and only the changed fields (`text`, `enabled`, `seconds`), and a whole row for a new one; `deleted` lists ids. They are applied to the saved list at the time of writing, so changes of different fields from two pages are both kept. A change without `kind` for a reminder that no longer exists gives `422`. The Task Loop panel saves this way. Omit `source` and `min_seconds` or return them unchanged. Omit a regular reminder or dated task to remove it. Add a reminder with a unique ID matching `custom_[a-zA-Z0-9_-]{1,73}`, text of 1–3500 characters, a boolean `enabled` and a positive integer `seconds`. Schedules with IDs starting with `task:` require at least 300 seconds. Keep fixed triggers unchanged. Special rows cannot be removed or rewritten. The `doc_consolidation` switch writes `suggest_doc_consolidations` in the shared settings. Invalid rows return 422 without saving changes.
 
-`PATCH /settings` accepts a partial map such as `{"agent_launch_modes":{"gpt":"native_inherited"}}`.
-The Providers panel returns the project's effective map in `settings.agent_launch_modes`. Until the project saves a
-choice, `gpt` uses `native_fresh` and `claude` and all other providers use `auto`, which lets the host choose. A saved
-value replaces the default for that provider only. Use `process` for a separate process.
+`PATCH /settings` accepts a partial map. A provider's value is one mode, which counts for short and long tasks, such as
+`{"agent_launch_modes":{"gpt":"native_inherited"}}`, or an object with `short` and/or `long`, such as
+`{"agent_launch_modes":{"gpt":{"short":"process"}}}`; the length which is not named keeps its value. Any other key or mode gives `422`.
+The Providers panel returns the project's effective map in `settings.agent_launch_modes`, always as
+`{"short": MODE, "long": MODE}` per provider. Until the project saves a choice, `gpt` uses `native_fresh` for short and `process`
+for long tasks, `claude` uses `process` and all other providers use `auto`, which lets the host choose. A saved value replaces
+the default for that provider only. Use `process` for a separate process.
 Claude also supports `native_fresh`. Only Codex supports `native_inherited`.
 Native requests for a different provider or an unsupported mode fall back to a separate process.
 Unknown providers or modes return `422` without saving changes.
@@ -449,7 +454,7 @@ A request is made only where that is not possible (search by meaning needs the m
 read); name the reason in the change. A new panel filter sends rows that carry what it filters on, or one variant per value.
 
 With a project registry the page reads `GET /panels?...&projects=all`. Rows of `context` sub-agents, `processes`, `locks`, `refusals` and
-`test-timings` carry `project_id` and are filtered in the page. The panels that are sums (`efficiency`, `savings`, `usage`, `task-groups`,
+`test-timings` carry `project_id` and are filtered in the page. The panels that are sums (`efficiency`, `usage`, `task-groups`,
 `agents`, `activities`, `models`, `sqlite`) carry `by_project`: `{project: fields that differ from the answer of all projects}`, equal to the
 answer for `project=KEY`. `context` carries `by_project: {project: {inbox_unread}}`. These variants are computed again when their sources
 change, else once a minute. `usage:<range>:*` answers every provider at once: `{range, providers, by_provider}`, each entry as

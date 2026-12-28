@@ -17,8 +17,8 @@ both before every write and every read:
   saved event of the database, readers use the database line and the writer completes the file from it;
 - the file lacks an event of the database or holds it differently (an older copy from git, a hand edit) -> KitError naming the
   event; nothing is written and nothing is shown until the file is restored or the database is deleted;
-- the database is missing, unreadable, of another schema or of another ledger -> the writer rebuilds it from the file (an
-  unreadable one is kept as `NAME.bad-TIME`); readers restore from the file meanwhile.
+- the database is missing, proven damaged, of another schema or of another ledger -> the writer rebuilds it from the file (a copy of
+  a damaged one is kept as `NAME.bad-TIME`); readers restore from the file meanwhile. One that cannot be read now stops the writer.
 
 `vals.pos` repeats the key order of a restore from the text ledger (snapshot keys, keys added later, then the old question
 turns of the `.past` side file in the band from PAST), so the projections iterate in the same order.
@@ -28,10 +28,11 @@ behind); read commands and dry runs write nothing. `synchronous=FULL` (the SQLit
 NORMAL measured no faster): a commit lost to a power cut only leaves the database older than the file, and the next writer
 imports the missing events.
 """
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, suppress
 import json
 import os
 from pathlib import Path
+import shutil
 import sqlite3
 import sys
 import time
@@ -75,14 +76,15 @@ def _create(con):
 	con.execute(CLAIMS)
 
 
+def _rows(con, table):
+	"""All rows of TABLE on the connection CON; [] in a database without it."""
+	found = con.execute("SELECT 1 FROM sqlite_master WHERE name=?", (table,)).fetchone()
+	return con.execute("SELECT * FROM " + table).fetchall() if found else []
+
+
 def _meta(con):
 	"""The meta table as a dict; {} for a database without it."""
-	try:
-		return {k: json.loads(v) for k, v in con.execute("SELECT k, v FROM meta")}
-	except sqlite3.OperationalError as ex:
-		if busy.is_busy(ex):
-			raise
-		return {}
+	return {k: json.loads(v) for k, v in _rows(con, "meta")}
 
 
 def _set_meta(con, **values):
@@ -212,14 +214,16 @@ def has_request(db, rid):
 		return False
 
 
+def covered(db):
+	"""The last revision the database DB holds with its request ids, 0 when it cannot be read."""
+	with suppress(sqlite3.Error), closing(_connect(db, readonly=True)) as con:
+		return con.execute("SELECT COALESCE(MAX(n), 0) FROM events WHERE EXISTS(SELECT 1 FROM sqlite_master WHERE name='requests')").fetchone()[0]
+	return 0
+
+
 def read_claims(con):
 	"""The file claims {path: record} on the connection CON; {} in a database without the table."""
-	try:
-		return {path: json.loads(claim) for path, claim in con.execute("SELECT path, claim FROM claims ORDER BY path")}
-	except sqlite3.OperationalError as ex:
-		if "no such table" in str(ex):
-			return {}
-		raise
+	return {path: json.loads(claim) for path, claim in _rows(con, "claims")}
 
 
 def write_claims(con, claims):
@@ -228,16 +232,16 @@ def write_claims(con, claims):
 	con.executemany("INSERT INTO claims VALUES(?, ?)", [(path, _value(claim)) for path, claim in claims.items()])
 
 
-def load_claims(db):
-	"""The file claims of the database DB; {} for a missing or unreadable one. A writer killed during its commit leaves a journal
-	that only a writable connection can roll back."""
-	for readonly in (True, False):
-		if os.path.exists(db):
-			try:
-				with closing(_connect(db, readonly)) as con:
-					return read_claims(con)
-			except sqlite3.Error:
-				pass
+def kept(db, damaged=False):
+	"""The file claims of the database DB; {} for a missing one. sqlite3.Error when they cannot be read, except in a DAMAGED one whose claims
+	are damaged too. A writer killed during its commit leaves a journal that only a writable connection can roll back."""
+	for readonly in (True, False) if _stat(db) else ():
+		try:
+			with closing(_connect(db, readonly)) as con:
+				return read_claims(con)
+		except sqlite3.Error as ex:
+			if busy.is_busy(ex) or not readonly and not (damaged and busy.is_damage(ex)):
+				raise
 	return {}
 
 
@@ -261,9 +265,7 @@ def _restore_order(path):
 	"""Key order of a restore of the text ledger: resident keys, then the unresolved old turns."""
 	archives, data = R._parts(path)
 	values = R._restore(archives, data).values
-	if isinstance(values, R._Values):
-		return list(values.values_by_key), list(values.missing)
-	return list(values), []
+	return (list(values.values_by_key), list(values.missing)) if isinstance(values, R._Values) else (list(values), [])
 
 
 def _reorder(con, path):
@@ -446,48 +448,54 @@ def _fill(con, path):
 	_set_meta(con, schema=SCHEMA, ledger=os.path.abspath(path), build=os.urandom(8).hex())
 
 
-def rebuild(path, db, claims=None):
-	"""Build the database from the text ledger into a new file, then move it into place. The file claims are not in the text
-	ledger: they are taken from the old database (CLAIMS when the caller has read them)."""
+def rebuild(path, db, bad=""):
+	"""Build the database from the text ledger beside the old one and move it into place as the last step. The file claims come from the old
+	database; one that cannot be read stops the rebuild. BAD: the old one is damaged, keep a copy under this name."""
 	path = str(path)
 	os.makedirs(os.path.dirname(db), exist_ok=True)
 	tmp = "%s.new-%d" % (db, os.getpid())
-	for name in (tmp, tmp + "-journal"):
-		if os.path.exists(name):
+	for name in filter(os.path.exists, (tmp, tmp + "-journal")):
+		os.remove(name)
+	try:
+		with closing(sqlite3.connect(tmp, autocommit=True)) as con:
+			with _transaction(con):
+				_create(con)
+				_fill(con, path)
+				write_claims(con, kept(db, damaged=bool(bad)))
+		if bad:
+			shutil.copyfile(db, bad)
+		for name in filter(os.path.exists, (db + "-wal", db + "-shm", db + "-journal")):	# never to be applied to the new file
 			os.remove(name)
-	with closing(sqlite3.connect(tmp, autocommit=True)) as con:
-		with _transaction(con):
-			_create(con)
-			_fill(con, path)
-			write_claims(con, load_claims(db) if claims is None else claims)
-	for name in (db + "-wal", db + "-shm"):	# a stale WAL must never be applied to the new file
-		if os.path.exists(name):
+		PC.replace_atomic(tmp, db)
+	finally:
+		for name in filter(os.path.exists, (bad, tmp) if os.path.exists(tmp) else ()):	# not moved into place
 			os.remove(name)
-	PC.replace_atomic(tmp, db)
 
 
 def _usable(db, path):
-	"""True / False for a database of this schema and ledger or not; None when it cannot be read."""
-	try:
-		with closing(_connect(db, readonly=True)) as con:
-			meta = _meta(con)
-		return meta.get("schema") == SCHEMA and meta.get("ledger") == os.path.abspath(path)
-	except sqlite3.Error as ex:
-		if busy.is_busy(ex):
-			raise	# a locked database is not a damaged one: it must not be moved aside or rebuilt
-		return None
+	"""True / False for a database of this schema and ledger or not; None for one that is proven damaged. One that cannot be read now
+	raises: sqlite3.OperationalError when it is locked, else KitError."""
+	for readonly in (True, False):	# the second try rolls back what a killed writer left
+		try:
+			with closing(_connect(db, readonly)) as con:
+				meta, _ = _meta(con), read_claims(con)
+			return meta.get("schema") == SCHEMA and meta.get("ledger") == os.path.abspath(path)
+		except sqlite3.Error as ex:
+			if busy.is_busy(ex):
+				raise
+			if not readonly:
+				if busy.is_damaged(db):
+					return None
+				raise KitError("Ledger database: %s cannot be read now (%s); nothing was changed, run the command again." % (db, ex)) from ex
 
 
 def _open_writer(path, db):
-	"""Writer connection; a missing, damaged or foreign database is rebuilt from the file (a damaged one is kept as NAME.bad-TIME)."""
-	usable = _usable(db, path) if os.path.exists(db) else False
+	"""Writer connection; a missing, damaged or foreign database is rebuilt from the file (a copy of a damaged one is kept as NAME.bad-TIME)."""
+	usable = _usable(db, path) if _stat(db) else False
 	if not usable:
-		claims = None
-		if usable is None:
-			claims, bad = load_claims(db), _aside(db, "bad")
-			PC.replace_atomic(db, bad)
-			print("Ledger database: %s was unreadable; kept as %s, rebuilding it from the text ledger." % (db, bad), file=sys.stderr)
-		rebuild(path, db, claims)
+		rebuild(path, db, bad := _aside(db, "bad") if usable is None else "")
+		if bad:
+			print("Ledger database: %s was damaged; kept as %s, rebuilt from the text ledger (file claims it could not give are lost)." % (db, bad), file=sys.stderr)
 	con = _connect(db)
 	try:
 		con.execute("CREATE INDEX IF NOT EXISTS vals_pos ON vals(pos)")	# MAX(pos) of every append and ORDER BY pos
@@ -520,8 +528,8 @@ def publish(path, db, row=None, **fields):
 				_record(con, path, top)
 		raw = R.encode(row)
 		write.size = os.path.getsize(path) if os.path.exists(path) else 0
-		_append(path, data, raw)
-		with _transaction(con):
+		with _transaction(con, "EXCLUSIVE"):	# no reader inside once the line shows: a failed commit cuts it again
+			_append(path, data, raw)
 			_apply(con, [(row, raw)])
 			_record(con, path, row["n"])
 	return row
@@ -576,7 +584,7 @@ def load(path, db, cache=_SHARED):
 				return None	# a seal the database has not seen: the file restore has the key order of its snapshot
 			top = _top(con)
 			last = con.execute("SELECT raw FROM events WHERE n=?", (top,)).fetchone()
-			key = (top, json.dumps(mark), len(new), new and new[-1][1], meta.get("build"), last and last[0])
+			key = (top, json.dumps(mark), len(new), tuple(raw for _, raw in new), meta.get("build"), last and last[0])
 			hit = cache.get(db) if cache is not None else None
 			if hit and hit[0] == key:
 				return hit[1]

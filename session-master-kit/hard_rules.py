@@ -177,6 +177,81 @@ def launch_line(brief, key=None, explicit=None, extra=""):
 	return job_line(chosen, found, key=key, absolute=bool(_key(key) not in (None, "home")), how=how) + ".\n\n"
 
 
+_CODE_KINDS = ("code", "hard", "fix", "review")
+_GIVEN = """# Rules and project files, given whole
+
+The files below are whole and current. They count as read: where the brief, a rules line or a project text says to read one of them,
+that is done; do not open them with a tool. Read with a tool only what is not here (another rules area: `master.py rules --area NAME`).
+Your status file still starts with the `Hard rules read:` line the brief asks for.
+"""
+
+
+def fixed_part(key, kind, root, handover):
+	"""-> (text, claudeMdExcludes) of the beginning that every agent of the project KEY and job KIND gets, ("", []) without hard
+	rules. Order: rules core, shared rules, the project's instruction files, the rules areas of the kind by name. Nothing of the
+	job (name, folder, date, brief, task) goes in, so that the text is byte-equal and comes from the prompt cache. ROOT: the folder
+	the job starts in. A CLAUDE.md there that imports the file HANDOVER (the master's) is replaced by the text without it."""
+	row = M.PROJECTS.rows[key] if M.PROJECTS else {}
+	found = areas(key) or {}
+	core = rules_path(key)
+	if not found and not os.path.isfile(core):
+		return "", []
+	join = lambda name: os.path.normpath(os.path.join(root, os.path.expanduser(name)))
+	named = [join(n) for n in row.get("rules", ["AGENTS.md"])]
+	words = {"code" if kind in _CODE_KINDS else kind} | ({"test"} if kind == "test" else set())
+	words.discard("master")
+	shared = [n for n in named if os.path.basename(n) != "AGENTS.md"] + [p for p, kinds, _f in found.values() if kinds is None]
+	project = [n for n in named if os.path.basename(n) == "AGENTS.md"]
+	excludes, extra = [], {}
+	claude = join("CLAUDE.md")
+	if key == "home" or not M.PROJECTS:	# the host loads the instruction files of this folder itself
+		try:
+			with open(claude, encoding="utf-8-sig", errors="replace") as f:
+				lines = f.read().splitlines(True)
+		except OSError:
+			lines = []
+		imports, fenced = {}, False	# line number -> file; a line which names no file is text
+		for number, line in enumerate(lines):
+			if line.lstrip().startswith(("```", "~~~")):
+				fenced = not fenced
+			elif not fenced and line.startswith("@"):
+				target = join(line[1:].strip())
+				if target == join(handover) or os.path.isfile(target):
+					imports[number] = target
+		if join(handover) in imports.values():
+			excludes = [claude, join("AGENTS.md")]
+			extra[claude] = "".join(l for number, l in enumerate(lines) if number not in imports)
+			project = [join("AGENTS.md")] + [p for p in imports.values() if p != join(handover)] + [claude]
+		else:
+			project = []
+	tagged = [p for p, kinds, _f in found.values() if kinds and words & kinds]
+	texts = []
+	bases = [root, M.PROJECTS.folder(key) if M.PROJECTS else M.REPO]
+
+	def shown_as(path):
+		"""PATH from the folder of the job or project, so that a copy of the job does not change the bytes."""
+		for base in bases:
+			try:
+				name = os.path.relpath(path, base)
+			except ValueError:	# another drive
+				continue
+			if name.split(os.sep)[0] != os.pardir:
+				return name.replace(os.sep, "/")
+		return path
+
+	for path in dict.fromkeys(os.path.normpath(p) for p in [core] + shared + project + tagged):
+		if path in extra:
+			texts.append("Contents of %s:\n\n%s" % (shown_as(path), extra[path]))
+			continue
+		try:
+			with open(path, encoding="utf-8-sig", errors="replace") as f:
+				texts.append("Contents of %s:\n\n%s" % (shown_as(path), f.read()))
+		except OSError:
+			if path != os.path.normpath(core):
+				print("agent-run: rules file %s cannot be read" % path, file=sys.stderr)
+	return ("\n".join([_GIVEN] + texts), excludes) if texts else ("", [])
+
+
 def parse_kinds(text, key=None):
 	"""List of kinds of a `--kind` value (`code` or `code,test`); exit 2 for an empty value or an unknown kind, so that a typo never
 	hides rules. With area files, area names count too and an unknown word is allowed: it gives every file."""

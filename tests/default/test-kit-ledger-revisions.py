@@ -136,6 +136,7 @@ class Revisions(unittest.TestCase):
 		sealed = ledger.load(self.path)
 		self.assertIsNot(sealed, second)
 		snap, = self.path.parent.glob("*.history/*.snapshot")
+		self.assertEqual(ledger._SHARED[str(self.path)][0][2], sha256(snap.read_bytes()).digest())	# not the whole file
 		snap.write_bytes(b"broken")
 		again = ledger.load(self.path)
 		self.assertIsNot(again, sealed)

@@ -209,7 +209,7 @@ def compare(first, second):
 		"""Compare the shared routes and individual panel, task and question responses."""
 		for path in GETS:
 			both("GET", path)
-		for p in [x for x in ids(first, "/api/v2/panels", "id")] + ["context", "tasks", "questions", "processes", "locks", "agents", "providers", "usage", "savings"]:
+		for p in [x for x in ids(first, "/api/v2/panels", "id")] + ["context", "tasks", "questions", "processes", "locks", "agents", "providers", "usage"]:
 			both("GET", "/api/v2/panels/%s" % p)
 		for t in ids(first, "/api/v2/tasks"):
 			both("GET", "/api/v2/tasks/%s" % t)

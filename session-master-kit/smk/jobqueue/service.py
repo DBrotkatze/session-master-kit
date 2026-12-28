@@ -14,11 +14,13 @@ import threading
 import time
 
 from smk.base import platform_compat as PC
+from smk.base import reuse
 from smk.base import timefmt
 from smk.base.errors import KitError
 from smk.jobqueue import agent_job
 from smk.jobqueue import metrics
 from smk.jobqueue import plan
+from smk.jobqueue import queue_text
 from smk.jobqueue import starts
 from smk.jobqueue import store
 from smk.project import agent_env
@@ -28,7 +30,7 @@ from smk.session import services
 HELD = "; the start is not confirmed, so it runs nowhere else until the machine answers (`queue cancel ID --give-up` gives it up)"
 SKIP = (".git", "__pycache__", ".state", ".smk")	# never copied
 _BOOT = "import sys;exec(sys.stdin.buffer.read(int(sys.stdin.buffer.readline())))"
-_HASHES = {}	# path -> (size, mtime_ns, sha)
+_HASHES = {}	# path -> (size, mtime_ns, ctime_ns, inode, sha)
 
 
 def _payload():
@@ -132,10 +134,13 @@ class Link:
 					continue
 				st = os.stat(full)
 				known = _HASHES.get(full)
-				if not known or known[:2] != (st.st_size, st.st_mtime_ns):
-					known = _HASHES[full] = (st.st_size, st.st_mtime_ns, _sha(full))
-				files.append([rel, known[2], st.st_mode & 0o777])
-				paths[known[2]] = full
+				stamp = (st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino)	# a restored mtime does not restore the change time
+				if PC.is_windows() or not known or known[:4] != stamp:	# Windows: ctime is the creation time
+					if len(_HASHES) >= 100000:
+						_HASHES.clear()
+					known = _HASHES[full] = stamp + (_sha(full),)
+				files.append([rel, known[4], st.st_mode & 0o777])
+				paths[known[4]] = full
 		for sha in self.call("have", 120, shas=sorted(paths))["missing"]:
 			guard = threading.Timer(600, self.proc.kill)
 			guard.start()
@@ -150,16 +155,18 @@ class Link:
 			raise OSError("the copy is incomplete (a file changed while it was copied)")
 		return files, links
 
-	def download(self, run, outs, target):
-		"""Copy the files below the paths OUTS of the run's folder into the folder TARGET."""
-		root = os.path.realpath(target)
-		for rel, _, mode in self.call("outs", 120, run=run, paths=outs)["files"]:
-			path = os.path.normpath(os.path.join(root, rel))
-			if ".." in rel.split("/") or os.path.isabs(rel) or not os.path.realpath(path).startswith(root + os.sep):
-				raise ValueError("an output path leads elsewhere: " + rel)
-			os.makedirs(os.path.dirname(path), exist_ok=True)
-			handle, part = tempfile.mkstemp(prefix=".smk-out-", suffix=".part", dir=os.path.dirname(path))	# a name no file has
-			try:
+	def download(self, run, outs, target, publish=lambda move: move()):
+		"""Copy the files below the paths OUTS of the run's folder into the folder TARGET. All are fetched into private files first;
+		PUBLISH(move) then calls MOVE, which puts them into place, or does not when the run no longer counts."""
+		root, parts = os.path.realpath(target), []
+		try:
+			for rel, size, mode in self.call("outs", 120, run=run, paths=outs)["files"]:
+				path = os.path.normpath(os.path.join(root, rel))
+				if ".." in rel.split("/") or os.path.isabs(rel) or not os.path.realpath(path).startswith(root + os.sep):
+					raise ValueError("an output path leads elsewhere: " + rel)
+				os.makedirs(os.path.dirname(path), exist_ok=True)
+				handle, part = tempfile.mkstemp(prefix=".smk-out-", suffix=".part", dir=os.path.dirname(path))	# a name no file has
+				parts.append((part, path))
 				with os.fdopen(handle, "wb") as f:
 					offset = 0
 					while True:
@@ -168,9 +175,22 @@ class Link:
 							break
 						f.write(data)
 						offset += len(data)
+				if offset != size:
+					raise ValueError("%s came back with %d of %d bytes" % (rel, offset, size))
 				os.chmod(part, mode | 0o600)
-				PC.replace_atomic(part, path)
-			finally:
+
+			def move():
+				for _, path in parts:	# every target first
+					if os.path.isdir(path):
+						raise ValueError("an output is a folder here: " + path)
+				for done, (part, path) in enumerate(parts):
+					try:
+						PC.replace_atomic(part, path)
+					except OSError as ex:
+						raise OSError("%s; %d of %d outputs are in place: %s" % (ex, done, len(parts), ", ".join(p for _, p in parts[:done]) or "none")) from ex
+			publish(move)
+		finally:
+			for part, _ in parts:
 				if os.path.lexists(part):
 					os.remove(part)
 
@@ -237,9 +257,10 @@ class Worker(threading.Thread):
 		if row is None:
 			found = self.feed.lost(error, time.time())
 		else:
-			running = [[j["run"], "job %d %s" % (j["id"], j["title"])] for j in store.load()["jobs"]
-			           if j["machine"] == self.machine and j["state"] == "running" and "start" not in j]
-			found = self.feed.take(row, {"running": running, "waiting": list(self.waiting)}, now=time.time())
+			here = [j for j in store.load()["jobs"] if j["machine"] == self.machine and j["state"] == "running" and "start" not in j]
+			context = {"running": [[j["run"], "job %d %s" % (j["id"], j["title"])] for j in here], "waiting": list(self.waiting),
+			           "held": [j["run"] for j in here if store.reservation(j)]}	# their work runs outside: no hang alarm
+			found = self.feed.take(row, context, now=time.time())
 		for line in found:
 			print("%s %s: %s" % (timefmt.format_local(), self.machine, line), flush=True)
 			if settings["tell"]:
@@ -317,7 +338,13 @@ class Worker(threading.Thread):
 			code, reason = row["result"]["code"], row["result"]["reason"]
 			if job["outs"] and reason != "cancel" and not (reason or "").startswith("evicted"):	# it runs again: nothing to fetch
 				try:
-					self.link.download(run, job["outs"], job["out_to"])
+					def current(move):
+						def check(state):	# under the queue lock: a run given up meanwhile must not overwrite newer files
+							j = store.job(state, job["id"])
+							if j and j["run"] == run and j["state"] in store.ACTIVE and not j.get("cancel"):	# cancelled during the download
+								move()
+						store.update(check)
+					self.link.download(run, job["outs"], job["out_to"], publish=current)
 				except (ValueError, OSError) as ex:
 					if isinstance(ex, OSError) and self.link.proc.poll() is not None:
 						raise	# the connection: the result is fetched at the next look
@@ -336,7 +363,8 @@ class Worker(threading.Thread):
 				_evicted(j, reason)
 			elif row["state"] == "running":
 				j["state"] = "running"
-				j["started_ts"] = j["started_ts"] or time.time()
+				if not j["started_ts"]:
+					j.update(started_ts=time.time(), started_mono=time.monotonic())
 			elif row["state"] == "done":
 				if j["cancel"] or reason == "cancel":
 					store.finish(j, "cancelled", code)
@@ -442,7 +470,7 @@ class Worker(threading.Thread):
 			if "start" in job:
 				_tell(store.job(store.load(), number))
 			return
-		store.update(lambda s: _while_copying(s, number, run, lambda j: j.update(state="running", unsure=False, started_ts=time.time(), **copied)))
+		store.update(lambda s: _while_copying(s, number, run, lambda j: j.update(state="running", unsure=False, started_ts=time.time(), started_mono=time.monotonic(), **copied)))
 
 
 def digest(files, links):
@@ -506,7 +534,7 @@ def _silent(job, cfg, gone=""):
 	elif store.bound(job, cfg):
 		job["away"] = True
 		job["why"] = "%s does not answer%s: the job may still run there, so it starts nowhere else before its time limit" % (name, gone)
-	elif store.reservation(job) and not job["cancel"] and time.time() >= (job["started_ts"] or 0) + job["minutes"] * 60 + cfg["lost_after"]:
+	elif store.reservation(job) and not job["cancel"] and store.elapsed(job) >= job["minutes"] * 60 + cfg["lost_after"]:
 		store.finish(job, "cancelled", why="the reservation expired: %s does not answer" % name)
 	else:
 		_lose(job, "lost: %s is no longer in the machine list" % name if gone else
@@ -598,7 +626,7 @@ def dispatch(workers, cfg, agents=None):
 				j.setdefault("declared", [j["cpus"], j["mem_gb"]])
 				j.update(cpus=need["cpus"], mem_gb=need["mem_gb"])
 			j.update(state="copying", machine=machine, run="smk-q-%s-%d-%s" % (state["id"], number, os.urandom(3).hex()),
-			         offset=0, why=None, started_ts=time.time())
+			         offset=0, why=None, started_ts=time.time(), started_mono=time.monotonic())
 			workers[machine].starts.append(dict(j))	# before the file is written: see Worker.round
 		for name, rows_waiting in waiting_by_machine(state, rows, orders.get("why") or {}).items():
 			if name in workers:
@@ -621,7 +649,8 @@ def _changed():
 def _agents(starter, enabled):
 	"""The decision for the agent rows; a fault in it does not stop the other jobs."""
 	try:
-		return starter.look(enabled)
+		with reuse.on():	# the quota sums of an unchanged statistics file are not computed again for each look
+			return starter.look(enabled)
 	except Exception as ex:
 		print("%s agent jobs: %s: %s" % (timefmt.format_local(), type(ex).__name__, ex), flush=True)
 		return None
@@ -642,6 +671,7 @@ def serve():
 		owner = None
 	store.write("service.json", {"pid": os.getpid(), "project": home.PROJECT, "owner": owner, "since": timefmt.format_local(),
 	                              "version": home.kit_version(), "start": PC.lock_process_start(os.getpid())})
+	queue_text.keep()
 	retire_old()
 	for row in store.elsewhere():
 		print("%s %s" % (timefmt.format_local(), store.elsewhere_line(row)), flush=True)
@@ -652,7 +682,12 @@ def serve():
 			saved = (runners, extra)
 			store.write("runners.json", {"runners": runners, "queue": extra, "metrics": store.metrics_settings()})
 		runners, cfg = store.settings()
-		jobs = store.load()["jobs"]
+		try:
+			jobs = store.load()["jobs"]
+		except (OSError, ValueError) as ex:	# a damaged queue file: the next look tries again
+			print("%s %s" % (timefmt.format_local(), ex), flush=True)
+			stop.wait(min(cfg["idle_interval"], 30))
+			continue
 		agents = store.agent_settings()["enabled"] and all(r["name"] != starts.PLACE for r in runners)
 		if agents or any("start" in j and j["kind"] == "agent" and j["state"] in store.ACTIVE for j in jobs) and all(r["name"] != starts.PLACE for r in runners):
 			runners = runners + [{"name": starts.PLACE, "local": True}]
@@ -672,7 +707,7 @@ def serve():
 				dispatch(workers, cfg, _agents(starter, agents))
 				store.write("machines.json", {"at": time.time(), "machines": {n: w.look for n, w in workers.items() if n != starts.PLACE}})
 				agent_job.deliver()
-			except (OSError, KitError) as ex:	# a busy or unwritable file: the next look tries again
+			except (OSError, KitError, ValueError) as ex:	# a busy, unwritable or damaged file: the next look tries again
 				print("%s %s" % (timefmt.format_local(), ex), flush=True)
 			for w in workers.values():
 				w.wake.set()
@@ -705,8 +740,9 @@ def stop_old(folder):
 	queue service. True when nothing holds the folder (any more)."""
 	held = store.lock_service(folder)
 	if not held:
-		pid = PC.state_files().read_json(os.path.join(folder, "service.json"), {}, dict).get("pid")
-		if not _is_service(pid):
+		record = PC.state_files().read_json(os.path.join(folder, "service.json"), {}, dict)
+		pid = record.get("pid")
+		if not _is_service(pid, record.get("start")):
 			return False
 		try:
 			PC.terminate(pid)

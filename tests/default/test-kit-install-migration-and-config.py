@@ -121,7 +121,7 @@ settings = json.loads(read(settings_path))
 rules = settings["provider_rules"]
 ok(settings["enabled_providers"] == ["claude", "gpt", "ollama"] and settings["follow_master_only"] is False
    and set(rules) == {"claude", "gpt", "gemini", "opencode", "copilot"}
-   and [rules["gpt"].get(key) for key in ("master_context", "master_soft", "agent_context")] == [272000, None, 250000]
+   and [rules["gpt"].get(key) for key in ("master_context", "master_soft", "agent_context")] == [272000, None, 120000]
    and settings["quota_thresholds"] == {"warn_below_pct": 5, "block_below_pct": 2, "skip_exhausted": True}
    and settings["ollama_embed_model"] == "qwen3-embedding:4b-q8_0", "fresh install seeds provider rules, limits, quota and embeddings")
 ok(set(settings["model_tiers"]) == {"gpt", "gemini", "opencode", "copilot"}
@@ -245,7 +245,7 @@ hooks = {"hooks": {"PreToolUse": [{"matcher": "Edit|Write|Bash", "hooks": [{"typ
                                        {"type": "command", "command": "python3 -I \"$CLAUDE_PROJECT_DIR/tools/session-master/my-tool.py\""}]}]}}
 wjson(os.path.join(R2, ".claude", "settings.json"), hooks)
 OM = os.path.join(OLD, "master.py")
-rc, out_old, err = run(OM, "plugins")
+rc, out_old, err = run(OM, "plugins", cwd=R2)	# the old layout takes its project from the cwd; the temp folder may lie inside a repository
 ok(rc == 0 and "oldplug" in out_old, "old install works before the migration (plugins from tools/session-master/plugins)")
 rc, out, err = run(KM, "install", R2, "--no-self-test")
 ok(rc == 0 and "OLDER INSTALL found: tools/session-master/" in out, "install names the older install and the migrate command")

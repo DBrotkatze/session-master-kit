@@ -455,6 +455,8 @@ def _with_chats(rows):
 def _panel_processes(snap, _args):
 	"""Registered processes and agents, grouped by busy device after project filtering."""
 	rows = _with_chats(list(snap.get("procs") or []))
+	if key := snap.get("_project_id"):	# the chats are read after the snapshot was filtered
+		rows = [row for row in rows if row.get("source") != "chat" or row.get("project_id", "home") == key]
 	busy = {}
 	for row in rows:
 		for device in row.get("devices", []):
@@ -467,13 +469,6 @@ def _panel_locks(snap, _args):
 	"""File locks as [{path, owner, pid}]."""
 	locks = snap.get("file_locks") or {}
 	return {"rows": [dict(path=p, owner=(v or {}).get("owner"), pid=(v or {}).get("pid"), project_id=(v or {}).get("project_id", "home")) for p, v in sorted(locks.items())]}
-
-
-def _panel_savings(snap, _args):
-	"""Guard savings and a plain-text note when nothing is recorded yet."""
-	savings = snap.get("guard_savings") or {}
-	note = re.sub(r"<[^>]+>", "", render._savings_note(savings) if savings else "").strip()
-	return {"savings": savings, "note": note}
 
 
 def _sqlite_in_memory(db):

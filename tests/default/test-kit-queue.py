@@ -651,6 +651,7 @@ with fx.Env(Q) as env:
 		now = silent(number)
 		ok(now["state"] == "running" and now["cancel"] and "--give-up" in said, "a cancel of a silent machine's job waits for the machine", str((said, now)))
 		ok("--give-up" in refused("retry", number), "and it is not retried meanwhile", refused("retry", number))
+		ok([j["give_up"] for j in store.view()["jobs"] if j["id"] == number] == [True], "the page offers Give up for it")
 		ok(env.cli("cancel", str(number), "--give-up")[0] == 0 and one(number)["state"] == "cancelled" and not refused("retry", number),
 		   "give-up ends it, then retry works", str(one(number)))
 		end(number)
@@ -919,6 +920,52 @@ with fx.Env(Q) as env:
 			except OSError as ex:
 				answer = str(ex)
 		ok(answer == {}, "a file gone %s is no error" % what, str(answer))
+
+# a damaged job list, a clock set back, outputs of which one cannot be written
+with fx.Env(Q):
+	Q.store.write("queue.json", {"id": "x", "next": 2, "jobs": [None]})
+	try:
+		Q.store.load()
+		ok(False, "a row which is no job is refused")
+	except ValueError:
+		ok(True, "a row which is no job is refused")
+	with mock.patch.object(Q.store.time, "time", lambda: 1000.0), mock.patch.object(Q.store.time, "monotonic", lambda: 500.0):
+		ran = Q.store.elapsed({"started_ts": 1001.0, "started_mono": 300.0}), Q.store.elapsed({"started_ts": 999.0, "started_mono": 300.0})
+	ok(ran == (200.0, 200.0), "a clock set back takes nothing off the time a job ran", str(ran))
+
+	for existed in (True, False):
+		top = tkit.temp_dir("queue-outputs-")
+		if existed:
+			for name in "abc":
+				with open(os.path.join(top, name), "w") as f:
+					f.write("old")
+		replace = Q.service.PC.replace_atomic
+
+		def move(src, dst, *a, **k):
+			if os.path.basename(dst) == "c":	# another writer changes a delivered output in place: same size, same time
+				first = os.path.join(top, "a")
+				st = os.stat(first)
+				with open(first, "r+") as f:
+					f.write("you")
+				os.utime(first, ns=(st.st_atime_ns, st.st_mtime_ns))
+				raise OSError("planted")
+			replace(src, dst, *a, **k)
+
+		def call(op, *a, **k):
+			return {"files": [(n, 3, 0o600) for n in "abc"]} if op == "outs" else {"data": b"" if k["offset"] else b"new"}
+		said = ""
+		with mock.patch.object(Q.service.PC, "replace_atomic", move):
+			try:
+				Q.service.Link.download(mock.Mock(call=call), "run", [], top)
+			except OSError as ex:
+				said = str(ex)
+		texts = {}
+		for name in sorted(os.listdir(top)):
+			with open(os.path.join(top, name)) as f:
+				texts[name] = f.read()
+		ok(texts == dict({"a": "you", "b": "new"}, **{"c": "old"} if existed else {}) and 
+		   "2 of 3 outputs are in place: " + ", ".join(os.path.join(top, n) for n in "ab") in said,
+		   "outputs, a failure in the middle (there before: %s): nothing is taken back, and the message names what is there" % existed, str((texts, said)))
 
 print("FAILS: %d" % tkit.failures())
 sys.exit(1 if tkit.failures() else 0)

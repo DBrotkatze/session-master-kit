@@ -9,6 +9,7 @@ import json
 import os
 import re
 import sys
+import stat
 import time
 
 from smk.base import platform_compat as PC
@@ -21,6 +22,7 @@ from smk.session import processes
 BUDGET = 8 << 20	# bytes read per round over all files
 CHUNK = 1 << 20	# bytes read from one file per round; a longer line is dropped
 QUIET_SECONDS = 3600	# a run without an end record whose files nothing wrote to for this long has ended
+SEEN = 64	# message ids of one transcript whose counts are remembered
 ORPHAN_SECONDS = 86400	# an ended run of an earlier session without a task is told this long, then dropped
 _TASK = re.compile(r"(?<![A-Za-z0-9])T(\d{1,6})(?![A-Za-z0-9])")
 
@@ -28,6 +30,16 @@ _TASK = re.compile(r"(?<![A-Za-z0-9])T(\d{1,6})(?![A-Za-z0-9])")
 def _path():
 	"""The record of the followed runs: task names, read positions, sums and booked tokens."""
 	return os.path.join(home.STATE, "workflows.json")
+
+
+def _state(sf):
+	"""The record; {} only without a file, or for a damaged one, which is copied aside first. OSError when it cannot be read."""
+	status, data, why = sf.load_json(_path(), dict)
+	if status == "unreadable":
+		raise OSError("%s could not be read (%s)" % (_path(), why))
+	if status == "damaged":
+		sf.backup_damaged(_path(), why)
+	return data if status == "ok" else {}
 
 
 def _text(value):
@@ -89,10 +101,15 @@ def _count(prov, agent, row):
 	agent["model"] = model
 	if effort:
 		agent["effort"] = _text(effort)
-	old = agent.get("last") if agent.get("last") and agent["last"][0] == key else None
+	seen = agent.setdefault("seen", {})	# {message id: its last count}, the latest SEEN ids
+	if agent.get("last"):	# a record written before
+		seen.update([agent.pop("last")])
+	key = str(key)
 	sums = agent.setdefault("tokens", {})
-	sums[model] = sums.get(model, 0) + fresh - (old[1] if old else 0)
-	agent["last"] = [key, fresh]
+	sums[model] = sums.get(model, 0) + fresh - seen.pop(key, 0)
+	seen[key] = fresh
+	if len(seen) > SEEN:
+		del seen[next(iter(seen))]
 
 
 def _read_agents(prov, run_dir, rec, budget):
@@ -101,7 +118,9 @@ def _read_agents(prov, run_dir, rec, budget):
 	try:
 		names = sorted(os.listdir(run_dir))
 	except OSError:
+		rec["unlisted"] = True	# unread data: the run is kept
 		return
+	rec.pop("unlisted", None)
 	for row in _new_rows(os.path.join(run_dir, "journal.jsonl"), rec.setdefault("journal", {}), budget):
 		aid = row.get("agentId")
 		if not isinstance(aid, str) or not re.fullmatch(r"[\w-]{1,128}", aid):
@@ -201,7 +220,7 @@ def scan(usage=True, now=None):
 	if not os.path.isfile(_path()) and not any(os.path.isdir(p.workflow_dir(d)) for d, p in dirs.items()):
 		return []
 	with sf.locked(_path(), wait=sf.HOOK_WAIT):
-		state = sf.read_json(_path(), {}, dict)
+		state = _state(sf)
 		before = json.dumps(state, sort_keys=True)
 		runs = state.setdefault("runs", {})
 		for session_dir, prov in dirs.items():
@@ -216,7 +235,13 @@ def scan(usage=True, now=None):
 		for run, rec in sorted(runs.items()):
 			session_dir, prov = rec["dir"], host_providers.get_provider(rec["provider"])
 			run_dir = os.path.join(prov.workflow_dir(session_dir), run)
-			if not os.path.isdir(run_dir):
+			try:
+				there = stat.S_ISDIR(os.stat(run_dir).st_mode)
+			except (FileNotFoundError, NotADirectoryError):
+				there = False
+			except OSError:	# not readable now: kept
+				continue
+			if not there:
 				if session_dir not in dirs:
 					del runs[run]
 				continue
@@ -230,7 +255,8 @@ def scan(usage=True, now=None):
 				orphan = ended and session_dir not in dirs and not task
 				rec["orphan_at"] = (rec.get("orphan_at") or now) if orphan else None
 				if (orphan and now - rec["orphan_at"] > ORPHAN_SECONDS
-				        or ended and session_dir not in dirs and rec.get("booked") and rec["booked"] == _models(rec)):
+				        or usage and ended and session_dir not in dirs and not rec.get("unlisted") and rec.get("booked") and rec["booked"] == _models(rec)
+				        and not any(a.get("at", {}).get("behind") for a in rec.get("agents", {}).values())):
 					del runs[run]
 					continue
 				agents, models = [], _models(rec)
@@ -238,7 +264,7 @@ def scan(usage=True, now=None):
 					agents.append(dict(id=aid, label=a.get("label") or "?", phase=a.get("phase") or "?", model=a.get("model") or "?",
 					                   effort=a.get("effort") or "?", tokens=sum(a["tokens"].values()) if "tokens" in a else None,
 					                   state="DONE" if a.get("done") else "STOPPED" if ended else "RUNNING"))
-				behind = not usage or any(a.get("at", {}).get("behind") for a in rec.get("agents", {}).values())
+				behind = not usage or rec.get("unlisted", False) or any(a.get("at", {}).get("behind") for a in rec.get("agents", {}).values())
 				out.append(dict(run=run, name=rec.get("name") or run, task=task, ended=ended, recorded=recorded,
 				                current=session_dir in dirs, behind=behind, agents=agents, models=models,
 				                tokens=sum(models.values()), booked=dict(rec.get("booked", {}))))
@@ -277,7 +303,7 @@ def assign(run, task):
 	"""Name the task of RUN (master only)."""
 	sf = PC.state_files()
 	with sf.locked(_path()):
-		state = sf.read_json(_path(), {}, dict)
+		state = _state(sf)
 		state.setdefault("tasks", {})[run] = task
 		sf.write_file(_path(), json.dumps(state))
 
@@ -315,7 +341,7 @@ def book():
 			done = {m: _had(events, r["run"], m) for m in r["models"]}
 			sf = PC.state_files()
 			with sf.locked(_path()):
-				state = sf.read_json(_path(), {}, dict)
+				state = _state(sf)
 				state.get("runs", {}).get(r["run"], {}).setdefault("booked", {}).update(done)
 				sf.write_file(_path(), json.dumps(state))
 	except Exception as ex:

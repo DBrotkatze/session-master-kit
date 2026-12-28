@@ -283,7 +283,7 @@ with Env(Q):
 		return starts.stop_post(facts.state, facts)
 	ok(posted({"from": "one"}, {"from": "services"}, {"from": "x", "run_id": "r"}, {"from": "bob", "text": "nonstopping"}) is None, "stop of agents and of the kit is no order")
 	ok(posted({"from": "bob", "text": "please STOP all"})["from"] == "bob", "stop of another session is one")
-	store.update(lambda s: s.update(agents_since=1))
+	store.update(lambda s: s.update(agents_since_by={home.STATE: 1}))
 	ok(posted({"from": "bob"}) is None, "a stop before the release is over")
 
 # ---- brief and base ----
@@ -374,6 +374,44 @@ with Env(Q) as env:
 	ok(env.cli("release", "2")[0] == 0 and not store.job(store.load(), 2)["start"]["held"], "release one")
 	ok(env.cli("hold", "agents")[0] == 0 and starts.held_all()["why"] == "by hand", "hold agents")
 	ok("agents, in this order (HELD: by hand)" in env.cli("status")[1] and "reminder" in env.cli("status", "--agents")[1], "queue status shows them", env.cli("status")[1])
+	with mock.patch.object(home, "STATE", os.path.join(HERE, "other-installation")):
+		starts.hold_all("theirs")
+	starts.release_all()
+	with mock.patch.object(home, "STATE", os.path.join(HERE, "other-installation")):
+		starts.hold_all("theirs")
+	ok(not starts.held_all(), "the hold of another installation is not this one's")
+	before = store.load().get("agents_since_by")
+	with mock.patch.object(home, "STATE", os.path.join(HERE, "third-installation")):
+		ok(env.cli("release", "all")[0] == 0 and env.cli("hold", "agents")[0] == 0, "release all without own rows")
+		starts.release_all()
+	mine_since = (store.load().get("agents_since_by") or {}).get(home.STATE)
+	ok(mine_since == (before or {}).get(home.STATE), "it does not move this installation's stop mark", str(mine_since))
+	with mock.patch.object(home, "STATE", os.path.join(HERE, "other-installation")):
+		ok(starts.held_all().get("why") == "theirs", "release all of one installation keeps another's hold", str(starts.held_all()))
+		starts.release_all()
+	# the one shared hold of an older kit, and a stop which arrives while a release runs
+	store.write(starts.OLD_HOLD, {"why": "old stop"})
+	starts.release_all()
+	ok(not starts.held_all(), "released here")
+	with mock.patch.object(home, "STATE", os.path.join(HERE, "other-installation")):
+		ok(starts.held_all().get("why") == "old stop", "the shared hold of an older kit still holds the other installation", str(starts.held_all()))
+	real = store.update
+
+	def stop_meanwhile(change):
+		out = real(change)
+		starts.hold_all("late stop")
+		return out
+	starts.hold_all("first stop")
+	with mock.patch.object(store, "update", stop_meanwhile):
+		env.cli("release", "all")
+	ok(starts.held_all().get("why") == "late stop", "a stop during the release stays", str(starts.held_all()))
+	starts.release_all()
+	calls()
+	code, out = env.cli("agent", "brief-job", BRIEF, "--task", "7", "--provider", "claude", "--length", "short")
+	seen = calls()
+	ok(code == 0 and seen and seen[0][0] == ["--check", "--length", "short", "brief-job", BRIEF], "the length is passed to the launcher", out + str(seen))
+	code, out = env.cli("agent", "other-job", BRIEF, "--task", "7", "--provider", "claude", "--follow-up", "--length", "long")
+	ok(code == 2 and "--follow-up" in out, "a follow-up keeps its length", out)
 	calls()
 	mine.stop()
 
@@ -588,6 +626,16 @@ with Env(Q):
 	store.update(lambda s: agent_job.tell(s, "later"))
 	agent_job.deliver()
 	ok(len(store.load()["outbox"]) == 1, "without a live master the post waits")
+	lock(6)
+	other = dict(agent_job._row("next", "Theirs", 3, {"when": [], "text": "Theirs"}), id=2, state="done", state_dir=os.path.join(HERE, "other-installation"))
+	store.update(lambda s: (s["jobs"].append(other), s.update(outbox=[{"key": "r2", "text": "REMINDER of queue job 2: theirs"},
+	                                                                  {"key": "r9", "text": "queue job 99 (gone) failed"}])))
+	inbox.read_inbox(wait=1)
+	agent_job.deliver()
+	agent_job.deliver()
+	said = [p["text"] for p in inbox.read_inbox(wait=2)[0] if "theirs" in p["text"] or "99" in p["text"]]
+	ok([p["key"] for p in store.load()["outbox"]] == ["r2", "r9"] and said == ["Kept, its installation is unknown (the job is gone): queue job 99 (gone) failed"],
+	   "a reminder of another installation waits; a post of a job which is gone is kept and reported once", str((said, store.load()["outbox"])))
 
 # ---- the look of the service, and a missing reading ----
 with Env(Q):
@@ -837,6 +885,97 @@ with Env(Q) as env:
 			beside.kill()
 			beside.wait()
 			place.link.close()
+
+# ---- a launcher of the settings that takes over SMK_QUEUE_RUN_ID: cancel ends its detached run, and no other ----
+# the launcher returns at once; its copy, in a session of its own, registers the run and stays
+TAKES = file("takes.py", """import os, subprocess, sys, time
+if sys.argv[1] == "--copy":
+	time.sleep(60)
+else:
+	copy = subprocess.Popen([sys.executable, "-I", __file__, "--copy"], start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+	print(copy.pid, os.environ.get("SMK_QUEUE_RUN_ID", "") if sys.argv[1] == "take" else "")
+""")
+with Env(Q):
+	for take in (True, False):
+		settings(launchers={"claude": [sys.executable, "-I", TAKES]})
+		lock()
+		registry()
+		n = put(row())[0]
+		store.update(lambda s: store.job(s, n).update(state="copying", machine=starts.PLACE, run="q"))
+		got = []
+		with mock.patch.dict(os.environ, SMK_QUEUE_RUN="q", SMK_QUEUE_RUN_ID="inherited"), mock.patch.object(starts, "look_now", lambda *a: look()), \
+				mock.patch.object(agent_job, "_checked", lambda *a: (0, "")), mock.patch.object(os, "execvpe", lambda name, argv, env: got.append((argv, env))), \
+				mock.patch.object(sys, "stdout", open(os.devnull, "w")):
+			agent_job.run_agent(n)
+		argv, env = got[0]
+		offer = env.get("SMK_QUEUE_RUN_ID")
+		ok(offer and offer != "inherited" and "--run-id" not in argv, "a launcher of the settings is handed a fresh run id in the environment", str((offer, argv)))
+		ok("SMK_QUEUE_RUN_ID" not in agent_job._environment(store.job(store.load(), n)), "its --check is handed none")
+		out = subprocess.run([sys.executable, "-I", TAKES, "take" if take else "ignore"], env=env, stdout=subprocess.PIPE, text=True, check=True).stdout.split()
+		child = int(out[0])
+		registry(ran("one", added=time.time(), run=out[1] if len(out) > 1 else "own", launcher_pid=child, launcher_lstart=start_of(child)))
+		try:
+			def settled():
+				starts.agent_asks._procs[0] = None
+				with mock.patch.object(starts, "listens", lambda lock: True):
+					agent_job.settle(n, "q", False, 0, 0, store.settings()[1])
+				return store.job(store.load(), n)
+			now = settled()
+			ok(now["state"] == "running", "the detached run is the job's", str(now))
+			store.update(lambda s: store.job(s, n).update(cancel=True))
+			now = settled()
+			if take:
+				ok(fx.gone(child), "cancel ends the detached run that took the run id", str(now))
+				ok(settled()["state"] == "cancelled", "and the row is cancelled", str(store.job(store.load(), n)))
+			else:
+				ok(not fx.gone(child, 1) and "nothing was ended" in str(now["why"]), "a launcher that ignores the variable: as before, nothing ended", str(now))
+		finally:
+			try:
+				os.kill(child, 9)
+			except OSError:
+				pass
+			store.update(lambda s: store.finish(store.job(s, n), "cancelled"))
+
+# ---- the three parts of the check for a handed run id: run id, process id, start time ----
+with Env(Q):
+	real = subprocess.Popen([sys.executable, "-I", "-c", "import time\ntime.sleep(60)"])
+	try:
+		pid, at = real.pid, start_of(real.pid)
+		def check(seen="o", entry_run="o", offer="o", epid=pid, estart=at, procs=((pid, at),)):
+			begun = {"run_id": None, "offer": offer, "seen": seen, "procs": [list(p) for p in procs]}
+			return agent_job._killable(begun, {"run_id": entry_run, "launcher_pid": epid, "launcher_lstart": estart})
+		ok(check() == pid, "handed run id, seen process and start time: ended")
+		ok(check(entry_run="hand") is None, "another run id in the record: not ended")
+		ok(check(seen="hand", entry_run="hand") is None, "a run of the same name that the queue saw first, without the handed id: not ended")
+		ok(check(offer=None) is None, "no run id handed: not ended")
+		ok(check(procs=((pid + 1, at),)) is None, "another process id: not ended")
+		ok(check(procs=((pid, "other"),)) is None, "another start time: not ended")
+		ok(check(estart="other", procs=((pid, "other"),)) is None, "a process id taken by a later process: not ended")
+	finally:
+		real.kill()
+		real.wait()
+	# a cancel before the run was ever seen: a later run of the name whose launcher got the same process id is not ended
+	for kind in ("run_id", "offer"):
+		later = subprocess.Popen([sys.executable, "-I", "-c", "import time\ntime.sleep(60)"])
+		try:
+			n = put(row())[0]
+			begun = {"run": "q", "at": time.time() - 100, "pid": later.pid, "start": "of the process before", "run_id": None, kind: "requested"}
+			store.update(lambda s: store.job(s, n).update(state="running", machine=starts.PLACE, run="q", cancel=True))
+			store.update(lambda s: store.job(s, n)["start"].update(begun=begun))
+			registry(ran("one", added=time.time(), run="later", launcher_pid=later.pid, launcher_lstart=start_of(later.pid)))
+			with mock.patch.object(agent_job.PC, "terminate") as sent_, mock.patch.object(starts, "listens", lambda lock: True):
+				for _ in range(2):
+					starts.agent_asks._procs[0] = None
+					agent_job.settle(n, "q", False, 0, 0, store.settings()[1])
+			now = store.job(store.load(), n)
+			ok(not sent_.called and "nothing was ended" in str(now["why"]), "%s: a later run at the same process id is spared" % kind, str(now))
+			store.update(lambda s: store.finish(store.job(s, n), "cancelled"))
+		finally:
+			later.kill()
+			later.wait()
+	r = row("one", number=1, begun={"run": "q", "at": NOW - 5, "pid": 4242, "start": "x", "run_id": None, "offer": "o"})
+	ok(starts.owns(dict(r, ended_ts=None), ran("one", added=NOW - 60, run="o", launcher_pid=5555)), "the run that took the handed id is the start's")
+	ok(not starts.owns(dict(r, ended_ts=None), ran("one", added=NOW, run="h", launcher_pid=5555)), "a manual run beside it is not")
 
 # ---- whose run is it: the one that this very launch began ----
 with Env(Q):

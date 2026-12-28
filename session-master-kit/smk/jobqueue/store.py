@@ -5,6 +5,7 @@ temporary or agent work folder, has its own): queue.json (the jobs), machines.js
 look at each machine), runners.json (the machine list of the project that has one), logs/N.log.
 SMK_QUEUE_DIR names another folder, SMK_QUEUE_SETTINGS a JSON file with the "machine" settings."""
 import json
+import marshal
 import math
 import os
 import shutil
@@ -13,6 +14,7 @@ import time
 
 from smk.base import platform_compat as PC
 from smk.base import timefmt
+from smk.jobqueue import queue_text
 from smk.session import home
 from smk.session.home import P
 
@@ -108,6 +110,10 @@ def take_over(other):
 			if entry["state"] != "waiting" or any(n not in numbers and n not in done for n in entry["after"]):
 				continue
 			source = "%s:%d" % (old.get("id"), entry["id"])
+			start = entry.get("start")
+			refs = [(ref, int(ref[4:])) for ref in (start or {}).get("when", ()) if ref.startswith("job ") and ref[4:].isdigit()]
+			if any(n not in numbers and n not in done for _, n in refs):
+				continue
 
 			def add(state):
 				# named by its source: a move that was cut off after this write does not add the job a second time
@@ -115,7 +121,12 @@ def take_over(other):
 				if there is not None:
 					return there
 				number, state["next"] = state["next"], state["next"] + 1
-				state["jobs"].append(dict(entry, id=number, taken_from=source, waiter=None,
+				moved_start = {}
+				if refs:	# "job N" means another job here: renumbered; one that has succeeded needs no condition
+					named = dict(refs)
+					moved_start["start"] = dict(start, when=["job %d" % numbers[named[r]] if r in named else r
+					                                         for r in start["when"] if r not in named or named[r] in numbers])
+				state["jobs"].append(dict(entry, **moved_start, id=number, taken_from=source, waiter=None,
 				                          after=[numbers[n] for n in entry["after"] if n in numbers]))
 				return number
 
@@ -240,9 +251,19 @@ def _old_place(state):
 	return state
 
 
+def _whole(state):
+	"""ValueError when a row of the job list is no job."""
+	if not all(isinstance(row, dict) for row in state["jobs"]):
+		raise ValueError("%s holds a row which is no job and is not changed; repair it or move it aside" % path("queue.json"))
+
+
 def load():
-	state = read("queue.json")
-	return _old_place(state) if isinstance(state.get("jobs"), list) else _empty()
+	"""The queue; each caller gets its own copy."""
+	def prepared(state):
+		_whole(state)
+		return _old_place(state)
+
+	return queue_text.load(path("queue.json"), prepared) or _empty()
 
 
 def update(change):
@@ -251,14 +272,17 @@ def update(change):
 
 	def apply(state):
 		if not isinstance(state.get("jobs"), list):
+			if state:
+				raise ValueError("%s holds no job list and is not changed; repair it or move it aside" % path("queue.json"))
 			state = _empty()
-		before = json.dumps(state, sort_keys=True)
+		_whole(state)
+		before = marshal.dumps(state, 2)	# version 2: equal values give equal bytes; many times cheaper than a sorted dump
 		_old_place(state)
 		state["id"] = state.get("id") or os.urandom(4).hex()
 		result.append(change(state))
-		return state if json.dumps(state, sort_keys=True) != before else None
+		return state if marshal.dumps(state, 2) != before else None
 
-	PC.state_files().update_json(path("queue.json"), apply)
+	PC.state_files().update_json(path("queue.json"), apply, codec=queue_text.Codec)
 	return result[0]
 
 
@@ -269,6 +293,15 @@ def job(state, number):
 def reservation(job):
 	"""True for a job that only holds room for work run outside (QUEUE_HOLD=1)."""
 	return job["argv"][:2] == ["env", "QUEUE_HOLD=1"]
+
+
+def elapsed(job):
+	"""Seconds since JOB started, for its time limit: not more than the monotonic clock saw, so that a clock step forward expires
+	nothing. A monotonic value of before a restart of this computer is larger than the present one and is not used."""
+	since = job.get("started_mono")
+	if since is None or time.monotonic() < since:
+		return max(0.0, time.time() - (job["started_ts"] or 0))
+	return time.monotonic() - since	# the wall clock is larger after a restart, and a smaller one was set back
 
 
 def bound(job, cfg):
@@ -284,7 +317,7 @@ def bound(job, cfg):
 	owner = job.get("waiter")
 	if job.get("repeatable") and not (reservation(job) and (not owner or PC.pid_alive(owner["pid"]) and PC.lock_process_start(owner["pid"]) == owner["start"])):
 		return False
-	return time.time() < (job["started_ts"] or 0) + job["minutes"] * 60 + cfg["lost_after"]
+	return elapsed(job) < job["minutes"] * 60 + cfg["lost_after"]
 
 
 def finish(entry, state, code=None, why=None):
@@ -305,6 +338,7 @@ def requeue(entry, why):
 	"""Put the job back for another attempt."""
 	entry["copied"] = entry.get("machine")	# its files are cached there
 	entry.pop("away", None)
+	entry.pop("started_mono", None)
 	if "declared" in entry:	# it asks again for what was declared: the measured need is found anew at the next start
 		entry["cpus"], entry["mem_gb"] = entry.pop("declared")
 	entry.update(state="waiting", machine=None, run=None, unsure=False, exit_code=None, why=why, started_ts=None, ended_ts=None, cancel=False,
@@ -521,7 +555,8 @@ def view():
 		             "mem_gb": j["mem_gb"] if math.isfinite(j["mem_gb"]) else None, "priority": j["priority"], "after": j["after"], "waiting_for": why,
 		             "position": waiting.index(j) + 1 if j["state"] == "waiting" else None, "attempt": j["attempt"],
 		             "class": j.get("class") or "main", "waits": plan.waits_text(j, now), "wait_seconds": plan.waits(j, now),
-		             "exit_code": j["exit_code"], "moved": j.get("moved"), "only_why": j.get("only_why"), "added": _iso(j["added_ts"]), "started": _iso(j["started_ts"]), "ended": _iso(j["ended_ts"]),
+		             "exit_code": j["exit_code"], "moved": j.get("moved"),
+		             "give_up": j["state"] in ACTIVE and bool(j.get("unsure") or j.get("away")), "only_why": j.get("only_why"), "added": _iso(j["added_ts"]), "started": _iso(j["started_ts"]), "ended": _iso(j["ended_ts"]),
 		             "expected_s": int(j["minutes"] * 60) if math.isfinite(j["minutes"] * 60) else None, "log_tail": "\n".join(tail.split("\n")[-5:]) or None})
 	day = now - 86400
 	other = elsewhere()

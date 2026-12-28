@@ -10,6 +10,7 @@ from smk.base.errors import KitError
 from smk.base import timefmt
 from smk.agents import hints
 from smk.agents import registry
+from smk.session import processes
 from smk.agents import status_files
 from smk.session import file_locks
 from smk.session import home
@@ -48,10 +49,13 @@ def _current_run(name, entries):
 
 
 def _agent_done_unlock_files(name, entries):
-	"""Check registration under the claim lease so a new holder cannot claim between check and release."""
+	"""Check registration under the claim lease so a new holder cannot claim between check and release.
+	A live external worker keeps its claims: a later call releases them."""
 	def release():
 		"""Release only the finishing run's claims."""
-		if _current_run(name, entries):
+		attached = any(e.get("external") and e.get("worker_pid") and not e.get("worker_exit")
+		               and processes.identity_state(e["worker_pid"], e.get("worker_lstart")) != "dead" for e in entries)
+		if _current_run(name, entries) and not attached:
 			file_locks.unlock_files(name, quiet=True)
 	try:
 		file_locks._with_file_locks_lease(release)
@@ -59,7 +63,7 @@ def _agent_done_unlock_files(name, entries):
 		pass
 
 
-def finish_agent(job, reason, line=None, *, decorated=False, expected=None, force=False, account=None, **event):
+def finish_agent(job, reason, line=None, *, decorated=False, expected=None, force=False, account=None, absent=False, **event):
 	"""The one end of the agent JOB (name or agent id) for every path; calling it again is harmless. Return the entries it ended
 	(or the matching entry for a handoff).
 
@@ -80,6 +84,8 @@ def finish_agent(job, reason, line=None, *, decorated=False, expected=None, forc
 		locking.lock_ex(g)
 		procs = running.read_procs()
 		mine = [e for e in procs if e.get("kind") == "agent" and job in (e.get("agent"), e.get("agent_id"))]
+		if absent and mine:	# registered since the caller looked: another run
+			raise KitError("agent-done: run changed during completion")
 		if expected is not None and mine != [expected]:
 			return []
 		if account is not None:
@@ -296,7 +302,7 @@ def _done_close(a):
 		"""Render the completion after accounting, including any deduplicated token count."""
 		return f"agent {name} {'handed off, its job stays open' if handoff else 'marked done'}" + (f" ({int(a.tokens):,} tokens{' from the stats ledger' if from_stats else ''}, {a.model or '?'}, {a.kind or '?'})" if a.tokens is not None else "")
 
-	account = (lambda: _done_record(a, guarded=True)) if a.run_id else None
+	account = (lambda: _done_record(a, guarded=True)) if a.run_id or not reg else None
 	ledger_name = name
 	if handoff:	# not done: no end in the registry, no event; its own name in the tasks ledger, so the successor's tokens count too
 		if a.run_id and not finish_agent(name, "handoff", expected=reg[0], account=account):
@@ -305,7 +311,7 @@ def _done_close(a):
 		print(line() + status_files.handoff_hint(handoff))
 	else:
 		ended = finish_agent(name, "agent-done", line, expected=reg[0] if a.run_id else None, tokens=int(tokens) if tokens is not None else None, model=model, kind=kind or None,
-		             provider=provider or None, model_id=model_id or None, tasks=tasks, force=a.force, account=account)
+		             provider=provider or None, model_id=model_id or None, tasks=tasks, force=a.force, account=account, absent=not reg)
 		if a.run_id and not ended:
 			raise KitError("agent-done: run changed during completion")
 		a.reg = ended
@@ -351,7 +357,7 @@ def agent_done(name, tokens=None, model=None, kind=None, task=None, seconds=None
 	_done_parse(a)
 	_done_registry(a)
 	_done_tokens(a)
-	if not a.run_id:
+	if not a.run_id and a.reg:	# an unregistered name is recorded under the guard, after the registry is checked
 		_done_record(a)
 	_done_close(a)
 	_done_finish(a)

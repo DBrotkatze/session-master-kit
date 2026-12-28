@@ -1,5 +1,6 @@
-"""A ledger database that another connection keeps locked: a transaction that rolls back, and a write refused in one line."""
-from contextlib import contextmanager
+"""A ledger database that another connection keeps locked: a transaction that rolls back, and a write refused in one line. What tells a
+locked or unreadable database from a damaged one."""
+from contextlib import closing, contextmanager
 import os
 import sqlite3
 from types import SimpleNamespace
@@ -12,10 +13,25 @@ def is_busy(ex):
 	return (getattr(ex, "sqlite_errorcode", None) or 0) & 255 == sqlite3.SQLITE_BUSY
 
 
+def is_damage(ex):
+	"""True for an error by which SQLite says that the file is damaged or no database."""
+	return (getattr(ex, "sqlite_errorcode", None) or 0) & 255 in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB)
+
+
+def is_damaged(db):
+	"""True when SQLite proves the file DB damaged: it is no database, or the integrity check finds a fault. False when it is sound, and
+	when it is locked or cannot be read: that says nothing about its content."""
+	try:
+		with closing(sqlite3.connect(db)) as con:
+			return con.execute("PRAGMA integrity_check(1)").fetchone()[0] != "ok"
+	except sqlite3.Error as ex:
+		return is_damage(ex)
+
+
 @contextmanager
-def transaction(con):
-	"""BEGIN IMMEDIATE ... COMMIT; any error, also of the COMMIT, rolls back."""
-	con.execute("BEGIN IMMEDIATE")
+def transaction(con, lock="IMMEDIATE"):
+	"""BEGIN LOCK ... COMMIT; any error, also of the COMMIT, rolls back."""
+	con.execute("BEGIN " + lock)
 	try:
 		yield con
 		con.execute("COMMIT")

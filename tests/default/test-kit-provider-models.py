@@ -142,9 +142,9 @@ def test_provider_task_defaults():
 		assert "activities_catalog" not in settings
 		assert all("activities" not in pc for pc in settings["providers_catalog"])
 		defaults = settings["default_provider_rules"]
-		assert defaults["gpt"]["instructions"] == "Most suitable for terminal tasks, GitHub PRs, focused coding, graphics creation, session master with native fresh agents"
-		assert defaults["claude"]["instructions"] == "Most suitable for complex architecture and multi-file refactors"
-		assert defaults["gemini"]["instructions"] == "Most suitable for session master, huge context reads, GCP stacks"
+		assert defaults["gpt"]["instructions"] == "Very suitable for reviews, especially joint reviews. Most suitable for terminal tasks, GitHub PRs, focused coding, graphics creation, session master with native fresh agents."
+		assert defaults["claude"]["instructions"] == "Very suitable for session master (top tier) and coding tasks (mid tier). Most suitable for complex architecture and multi-file refactors."
+		assert defaults["gemini"]["instructions"] == "Very suitable for research, huge context reads, GCP stacks."
 		assert len(defaults) == 12 and set(defaults) == set(D.P.PROVIDERS)
 		for pid, rule in defaults.items():
 			assert "activities" not in rule

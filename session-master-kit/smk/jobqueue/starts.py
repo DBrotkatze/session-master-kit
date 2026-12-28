@@ -6,6 +6,7 @@ expect, when (the conditions), passed (what stays accepted), held (its own hold)
 said no: not again before that time), told (what the master was woken for). A reminder is a row of kind "next": it has no room, provider or approval, only conditions and a text."""
 import hashlib
 import json
+import hashlib
 import os
 import re
 import shutil
@@ -219,7 +220,9 @@ def _job(number, row, facts):
 		return "never", "job %d was cancelled" % number
 	if other["kind"] == "agent" and "start" in other:
 		verdict, text = _agent(other["start"]["job"], row, facts)
-		return verdict, text and "job %d: %s" % (number, text)
+		if verdict == "ok" and other["state"] != "done":	# an earlier run of the same name does not count
+			verdict, text = "failed", "waits for job %d, which failed" % number
+		return verdict, text and ("job %d: %s" % (number, text) if not text.startswith("waits for job") else text)
 	return ("ok", "") if other["state"] == "done" else ("never", "job %d failed" % number)
 
 
@@ -293,7 +296,8 @@ def named_files(text, work, job):
 		if m[1]:
 			if re.search(r"[*?<>{}\[\]$|]", path):
 				continue
-			path = path if os.path.exists(path) else path.split(" ")[0]
+			if not os.path.exists(path) and os.path.isfile(path.split(" ")[0]):
+				path = path.split(" ")[0]	# a command with arguments; else the whole quoted text is the path
 		elif m[3] and m[3].strip("/"):
 			continue
 		path = os.path.normpath(path.rstrip(".,;:"))
@@ -417,37 +421,69 @@ def live_lock():
 	return lock if lock and processes.owner_state(lock) == "alive" and lock.get("fence_token") is not None else None
 
 
+OLD_HOLD = "agents-hold.json"	# the one hold of all installations, written by kits before 15.9.0
+
+
+def _hold_name():
+	"""The queue is shared by the user's installations; each has a hold of its own."""
+	return "agents-hold-%s.json" % hashlib.sha1(os.path.realpath(home.STATE).encode()).hexdigest()[:12]
+
+
+def _released_name():
+	return _hold_name().replace("hold", "released", 1)
+
+
+def holds_seen():
+	"""{name: stamp} of the hold files there are now: what a release covers."""
+	found = {}
+	for name in (_hold_name(), OLD_HOLD):
+		try:
+			st = os.stat(store.path(name))
+		except FileNotFoundError:
+			continue
+		found[name] = [st.st_mtime_ns, st.st_ino]
+	return found
+
+
 def held_all():
-	"""The hold of all agent rows, {} without one. A file of its own: it is written also while the queue file is locked."""
-	path = store.path("agents-hold.json")
-	if not os.path.exists(path):
-		return {}
-	return PC.state_files().read_json(path, {}, dict) or {"why": "held"}
+	"""The hold of all agent rows of this installation, {} without one. A file of its own: it is written also while the queue file is locked.
+	A hold file is never removed: a release notes which writing of it it covers, so a newer one holds, as does the old shared one for every
+	installation which has not released it."""
+	done = PC.state_files().read_json(store.path(_released_name()), {}, dict)
+	name = next((n for n, stamp in holds_seen().items() if done.get(n) != stamp), None)
+	return (PC.state_files().read_json(store.path(name), {}, dict) or {"why": "held"}) if name else {}
+
+
+def mark_since(state, newest):
+	"""A stop order of this installation counts from the post NEWEST."""
+	state.setdefault("agents_since_by", {})[home.STATE] = newest
 
 
 def hold_all(why, only_waiting=False):
 	"""Hold all agent rows. ONLY_WAITING: not when none waits. True when they are held now."""
 	if only_waiting:
 		try:
-			if not any("start" in j and j["kind"] == "agent" and j["state"] not in store.FINAL and not j["start"]["begun"] for j in store.load()["jobs"]):
+			if not any("start" in j and j["kind"] == "agent" and j["state_dir"] == home.STATE and j["state"] not in store.FINAL and not j["start"]["begun"]
+			           for j in store.load()["jobs"]):
 				return False
 		except (OSError, KeyError, TypeError):
 			pass	# not readable now: held to be sure
-	store.write("agents-hold.json", {"why": why, "at": time.time()})
+	store.write(_hold_name(), {"why": why, "at": time.time()})
 	return True
 
 
-def release_all():
-	try:
-		os.remove(store.path("agents-hold.json"))
-	except FileNotFoundError:
-		pass
+def release_all(seen=None):
+	"""Release this installation's holds as SEEN (holds_seen) found them, without SEEN as they are now."""
+	seen = holds_seen() if seen is None else seen
+	if seen:
+		done = PC.state_files().read_json(store.path(_released_name()), {}, dict)
+		store.write(_released_name(), {**done, **seen})
 
 
 def stop_post(state, facts):
 	"""The first post with the word stop since the rows were approved that is neither of an agent job nor of the kit, or None."""
 	jobs = {e.get("agent") for e in agent_asks.rows()}
-	since = state.get("agents_since", 0)
+	since = state.get("agents_since_by", {}).get(home.STATE, state.get("agents_since", 0))
 	return next((p for p in facts.posts() if p.get("inbox_id", 0) > since and not p.get("run_id") and p.get("from") not in jobs
 	             and p.get("from") not in KIT_SENDERS and STOP.search(str(p.get("text") or ""))), None)
 
@@ -472,6 +508,8 @@ def owns(row, entry):
 	run = begun.get("run_id")	# the kit's launcher: the run has the id that the start named
 	if run and entry.get("run_id") == run:
 		return True	# also when the clock moved between the start and the registration
+	if begun.get("offer") and entry.get("run_id") == begun["offer"]:
+		return True	# a launcher of the settings took the offered run id over
 	if not begun["at"] - 2 <= listening.added(entry) <= (row["ended_ts"] or float("inf")):
 		return False
 	if entry.get("launcher_pid"):	# a launcher keeps the process id of the start

@@ -1,7 +1,7 @@
 """`master.py query`: read-only SQL on a copy of the records.
 
 The live ledger database is never queried. A query reads a small database of plain tables (the views of smk.ledger.query_views), built
-on demand, at most once a minute, from a snapshot (`VACUUM INTO`) of the ledger database. Its files are in `query/` of the state
+on demand (for this computer at most once a minute, for another person at every call) from a snapshot (`VACUUM INTO`) of the ledger database. Its files are in `query/` of the state
 folder, readable by the user only. `run` is what a program that gives others read access calls: with PROJECT the file holds the rows of
 that project only.
 """
@@ -26,6 +26,7 @@ USAGE = 'usage: master.py query "SELECT ..." [--json | --csv] | query --views [-
 SECONDS = 5.0
 MAX_ROWS = 10000
 MAX_BYTES = 5 * 1000 * 1000
+BOUNDED_MEMORY, BOUNDED_LENGTH, BOUNDED_COLUMNS = 100 * 1000 * 1000, 1000 * 1000, 64	# `execute(bounded=True)`
 MAX_SQL = 20000
 FRESH = 60	# seconds a built database is used before it is made again
 KEEP = 3600	# other files of the query folder are deleted after this
@@ -100,10 +101,10 @@ def _state(folder):
 	return revisions.load(path, fresh=True)
 
 
-def _build(target, folder, project):
+def _build(target, folder, project, since=None):
 	"""Make the query database TARGET and move it into place."""
 	state = _state(folder)
-	found = query_views.rows(state.values, state.n, project, roots=[home.STATE, *_projects().values()], waits=_waits(state))
+	found = query_views.rows(state.values, state.n, project, roots=[home.STATE, *_projects().values()], waits=_waits(state), since=since)
 	part = "%s.%d.tmp" % (target, os.getpid())
 	_empty(part)
 	try:
@@ -146,27 +147,32 @@ def _sweep(folder, keep):
 			pass	# gone already, or open (Windows): the next build takes it
 
 
-def database(project=None):
-	"""The path of the query database, of all projects or of PROJECT only; built when it is older than a minute or not sound."""
+def database(project=None, since=None):
+	"""The path of the query database, of all projects or of PROJECT only. The one of all projects is built when it is older than a
+	minute or not sound, one for another person (PROJECT, SINCE) at every call.
+	SINCE: question texts as query_views.rows gives them, in a database of its own."""
 	places = _ledger()[0]
 	if project is not None and project not in _projects():
 		raise KitError("query: unknown project")
 	folder = _folder(places.ledger_path())
-	target = os.path.join(folder, "all.sqlite" if project is None else "project-%s.sqlite" % _digest(project))
+	target = os.path.join(folder, "all.sqlite" if project is None else "project-%s.sqlite" % _digest(project if since is None else "%s\n%s" % (project, since)))
 	files = PC.state_files()
 	with files.locked(os.path.join(folder, "build"), 60, record=False):
 		try:
 			age = time.time() - os.stat(target).st_mtime
 		except FileNotFoundError:
 			age = None
-		if age is None or not 0 <= age < FRESH or not _sound(target):
-			_build(target, folder, project)
+		# for others (PROJECT, SINCE) it is made at every call: an entry moved to another project must be gone at once
+		if project is not None or since is not None or age is None or not 0 <= age < FRESH or not _sound(target):
+			_build(target, folder, project, since)
 		_sweep(folder, target)
 	return target
 
 
-def _authorize(action, first, second, *_):
-	"""Allow reading only."""
+def _authorize(action, first, second, *_, only=None):
+	"""Allow reading only; ONLY: the sole tables which may be read."""
+	if only is not None and action == sqlite3.SQLITE_READ and first not in only:
+		return sqlite3.SQLITE_DENY
 	if action not in _ALLOWED or action == sqlite3.SQLITE_FUNCTION and str(second).lower() in _DENIED_FUNCTIONS:
 		return sqlite3.SQLITE_DENY
 	return sqlite3.SQLITE_OK
@@ -195,8 +201,9 @@ def _size(value):
 	return len(value.encode("utf-8", "replace")) if isinstance(value, str) else len(value) if isinstance(value, bytes) else 8
 
 
-def execute(path, sql):
-	"""(columns, rows) of the one reading statement SQL on the database PATH within the limits; KitError says why not."""
+def execute(path, sql, only=None, bounded=False):
+	"""(columns, rows) of the one reading statement SQL on the database PATH within the limits; KitError says why not. BOUNDED, for
+	another person's call in its own process: SQLite's memory is capped, temporary data stays in it, values and columns are smaller."""
 	if len(sql) > MAX_SQL:
 		raise KitError("query: the statement is longer than %d characters" % MAX_SQL)
 	if _first_word(sql) not in ("select", "with", "values"):
@@ -205,9 +212,14 @@ def execute(path, sql):
 		for limit, value in ((sqlite3.SQLITE_LIMIT_ATTACHED, 0), (sqlite3.SQLITE_LIMIT_LENGTH, MAX_BYTES),
 		                     (sqlite3.SQLITE_LIMIT_LIKE_PATTERN_LENGTH, 200), (sqlite3.SQLITE_LIMIT_COLUMN, 200)):
 			con.setlimit(limit, value)
+		if bounded:
+			con.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, BOUNDED_LENGTH)	# a row in Python is at most this times the columns
+			con.setlimit(sqlite3.SQLITE_LIMIT_COLUMN, BOUNDED_COLUMNS)
+			con.execute("PRAGMA temp_store=MEMORY")
+			con.execute("PRAGMA hard_heap_limit=%d" % BOUNDED_MEMORY)
 		deadline = time.monotonic() + SECONDS
 		con.set_progress_handler(lambda: time.monotonic() > deadline, 1000)
-		con.set_authorizer(_authorize)
+		con.set_authorizer(lambda *found: _authorize(*found, only=only))
 		rows, total = [], 0
 		try:
 			cursor = con.execute(sql)
@@ -221,7 +233,9 @@ def execute(path, sql):
 				rows.append(row)
 		except sqlite3.ProgrammingError as ex:
 			raise KitError("query: give one statement (%s)" % ex) from ex
-		except (sqlite3.Error, sqlite3.Warning, UnicodeError) as ex:
+		except (sqlite3.Error, sqlite3.Warning, UnicodeError, MemoryError) as ex:
+			if isinstance(ex, MemoryError) or "out of memory" in str(ex):
+				raise KitError("query: it needs too much memory; select less") from ex
 			if time.monotonic() > deadline:
 				raise KitError("query: stopped after %g seconds (a recursive query needs an end)" % SECONDS) from ex
 			if "not authorized" in str(ex) or "prohibited" in str(ex):
@@ -230,9 +244,10 @@ def execute(path, sql):
 	return columns, rows
 
 
-def run(sql, person, project=None):
-	"""(columns, rows) of SQL for PERSON, one query of a person at a time; PROJECT gives the rows of that project only."""
-	path = database(project)
+def run(sql, person, project=None, since=None, only=None, bounded=False):
+	"""(columns, rows) of SQL for PERSON, one query of a person at a time; PROJECT gives the rows of that project only, SINCE and ONLY
+	narrow them further, BOUNDED caps the memory (database, execute)."""
+	path = database(project, since)
 	files = PC.state_files()
 	lock = files.locked(os.path.join(os.path.dirname(path), "person-" + _digest(person)), 0, record=False)
 	try:
@@ -240,7 +255,7 @@ def run(sql, person, project=None):
 	except files.LockTimeout:
 		raise KitError("query: another query of %s is still running" % person) from None
 	try:
-		return execute(path, sql)
+		return execute(path, sql, only, bounded)
 	finally:
 		lock.__exit__(None, None, None)
 
@@ -262,6 +277,9 @@ def _print(columns, rows, form):
 	else:
 		for row in [columns, *rows]:
 			print(" | ".join("" if v is None else " ".join(str(v).split()) for v in row))
+
+
+plain = _plain	# for the gate
 
 
 def cli(name, args):

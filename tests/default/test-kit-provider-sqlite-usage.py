@@ -342,15 +342,15 @@ class QuotaTests(unittest.TestCase):
 		"""Premium allowance governs routing on a paid plan, and refreshes at most every five minutes."""
 		data = {"copilot_plan": "pro", "quota_reset_date": "2027-01-01", "quota_snapshots": {
 			"chat": {"unlimited": True}, "premium_interactions": {
-				"entitlement": 300, "remaining": 30, "percent_remaining": 10, "overage_permitted": False},
+				"entitlement": 300, "remaining": 12, "percent_remaining": 4, "overage_permitted": False},
 		}}
 		q = self.probe(data)
-		self.assertEqual((q["plan"], q["resets_at"], q["remaining_pct"], q["status"]), ("pro", "2027-01-01", 10, "low"))
-		self.assertIn("30 / 300", q["detail"])
+		self.assertEqual((q["plan"], q["resets_at"], q["remaining_pct"], q["status"]), ("pro", "2027-01-01", 4, "low"))
+		self.assertIn("12 / 300", q["detail"])
 		self.assertIn("Overage off", " ".join(API._quota_view(q)["details"]))
-		self.assertEqual(self.probe({}, now=self.now + 299, force=True)["remaining_pct"], 10)
+		self.assertEqual(self.probe({}, now=self.now + 299, force=True)["remaining_pct"], 4)
 		PQ.set_cache_only()
-		self.assertEqual(self.probe({}, now=self.now + 301, force=True)["remaining_pct"], 10)
+		self.assertEqual(self.probe({}, now=self.now + 301, force=True)["remaining_pct"], 4)
 		self.assertEqual(self.runner.call_count, 1)
 		PQ.set_cache_only(False)
 		self.probe(data, now=self.now + 301)

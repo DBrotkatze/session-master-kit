@@ -42,23 +42,27 @@ def main():
 
 
 	def runs_install(cmd):
-		"""True when the command itself runs the install script (one of its first words, before any shell separator), not when it only mentions it."""
+		"""True when the program of CMD, one command of the line, or the script of its interpreter is the install script."""
 		inst = INSTALL.replace("\\", "/")
-		for w in cmd.replace("\\", "/").split()[:8]:
-			if w.endswith(inst):
-				return True
-			if re.search(r"[;&|<>`]", w):
-				return False
-		return False
+		words = [w.strip("'\"") for w in cmd.replace("\\", "/").split()]
+		while words and re.match(r"\w+=", words[0]):
+			words = words[1:]
+		if words and re.fullmatch(r"(?:.*/)?(?:python[\d.]*|py|bash|sh)(?:\.exe)?", words[0]):
+			words = [w for w in words[1:] if not w.startswith("-")]
+		return bool(words) and (words[0] == inst or words[0].endswith("/" + inst))
 
 
 	blocked = []
 	if tool in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
-		blocked = hits(inp.get("file_path") or inp.get("notebook_path"))
+		path = inp.get("file_path") or inp.get("notebook_path")
+		if path:
+			path = os.path.normpath(os.path.join(inp.get("cwd") or data.get("cwd") or os.getcwd(), path))	# also from inside a gated folder
+		blocked = hits(path)
 	elif tool == "Bash":
 		cmd = inp.get("command") or ""
-		if not runs_install(cmd) and WRITE_RE.search(cmd):
-			blocked = hits(cmd, cmd=True)
+		rest = "; ".join(c for c in re.split(r";|&&|\|\|?|\n|(?<!>)&(?!>)", cmd) if not runs_install(c))	# each command on its own
+		if WRITE_RE.search(rest):
+			blocked = hits(rest, cmd=True)
 	if blocked:
 		reason = ("Blocked by the install gate: writes into %s go only through %s (it checks backup, verification and provenance). "
 		          "Gate flag: %s" % (", ".join(blocked), INSTALL, FLAG))

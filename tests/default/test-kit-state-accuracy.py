@@ -210,6 +210,8 @@ class Reads(unittest.TestCase):
 			self.assertEqual(snapshot_live._live_file_locks(), {"new": {"pid": 42}})
 			read.assert_called_once_with(prune=False)
 			self.assertIn("old", claims)
+		with patch.object(M, "read_file_locks", side_effect=TimeoutError("planted")):	# not the same as no claims
+			self.assertEqual(snapshot_live._live_file_locks(), {"not known: planted": {"owner": "?"}})
 
 	def test_follower_paths(self):
 		"""An error is shared. A timed-out follower can collect without dropping the leader."""

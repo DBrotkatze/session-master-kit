@@ -285,8 +285,15 @@ class Open(Base):
         env = {"SESSION_MASTER_DIR": self.state, "SESSION_MASTER_PROJECT_DIR": self.proj}
         with mock.patch.dict(os.environ, env), mock.patch.object(sys, "path", [KIT] + sys.path):
             from smk.search import doc_search as module
-            with mock.patch.object(module, "db_path", lambda: os.path.join(self.tmp, "open.sqlite")):
-                sqlite_fixture.check_open(self, module.connect, 5)
+            db = os.path.join(self.tmp, "open.sqlite")
+
+            def new():
+                """Open a new database: a complete one needs no table statements."""
+                if os.path.exists(db):
+                    os.remove(db)
+                return module.connect()
+            with mock.patch.object(module, "db_path", lambda: db):
+                sqlite_fixture.check_open(self, new, 10)
 
 
 class Sections(Base):

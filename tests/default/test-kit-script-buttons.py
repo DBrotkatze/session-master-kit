@@ -197,11 +197,11 @@ class Buttons(unittest.TestCase):
 		script = self.script("lim.sh")
 		n = self.question()
 		refused = [["--action", "a\x1bb", script], ["--action", "a\nb", script], ["--action", "L", script, *["a"] * 33],
-		           ["--action", "L", script, "a" * 1001], [w for i in range(7) for w in ("--action", "L%d" % i, script)]]
+		           ["--action", "L", script, "a" * 301], [w for i in range(7) for w in ("--action", "L%d" % i, script)]]
 		for args in refused:
 			self.assertNotEqual(F.cli("q-action", n, *args)[0], 0, args[:4])
 		self.assertEqual(self.of(n), [])
-		F.cli("q-action", n, "--action", "L" * 80, script, *["a" * 1000] * 32, check=True)
+		F.cli("q-action", n, "--action", "L" * 80, script, *["a" * 300] * 32, check=True)
 
 	@unittest.skipUnless(hasattr(os, "mkfifo"), "no FIFO on this system")
 	def test_a_fifo_is_not_a_script(self):
@@ -235,13 +235,8 @@ class Buttons(unittest.TestCase):
 
 	def test_options_of_the_command_are_not_swallowed(self):
 		script = self.script("opt.sh")
-		for tail in (["--default", "a"], ["--task", "1"]):
-			code, out = F.cli("q-add", "--title", "Swallow", "Pick?", "--action", "L", script, *tail)
-			self.assertNotEqual(code, 0, tail)
-			self.assertIn("--end-action", out)
-			self.assertNotIn("added Q", out)
-		n = self.question()
-		self.assertNotEqual(F.cli("q-write", n, "text", "--action", "L", script, "--ask")[0], 0)
+		n = self.question("--action", "L", script, "--default", "a")
+		self.assertEqual(self.of(n)[0]["args"], [])
 		self.assertNotEqual(F.cli("q-action", n, "--action", "L", script, "--clear", "--action", "M", script)[0], 0)
 		n = self.question("--action", "L", script, "--default", "--end-action", "--default", "a")
 		self.assertEqual(self.of(n)[0]["args"], ["--default"])

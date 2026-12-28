@@ -197,7 +197,9 @@ class GptProvider(Provider):
 	CHART_LABEL = "OpenAI / GPT"
 	DEFAULT_RULE = {
 		"complexity": "high",
-		"instructions": "Most suitable for terminal tasks, GitHub PRs, focused coding, graphics creation, session master with native fresh agents",
+		"instructions": "Very suitable for reviews, especially joint reviews. Most suitable for terminal tasks, GitHub PRs, focused coding, graphics creation, session master with native fresh agents.",
+		"master_context": 272000,
+		"agent_context": 120000,
 	}
 	MODEL_LIST_NOTES = {"empty": "no models listed by Codex", "unavailable": "Codex model probe unavailable"}
 	REVIEW_MODELS = ("codex-auto-review",)
@@ -686,6 +688,39 @@ class GptProvider(Provider):
 				pass
 		if quota.cache_only():	# 10.8.1: hooks never start the Codex app-server (10 s + 10 s waits); dashboard/CLI refresh the cache
 			return None
+		if quota.BACKGROUND[0] and cache_path and not force_refresh:
+			return self._read_codex_limits_behind(quota, codex_bin, state_dir, cache_path, now_ts)
+		return self._read_codex_limits(quota, codex_bin, state_dir, cache_path, now_ts)
+
+	_CODEX_READING = set()	# cache files a background read is under way for
+	_CODEX_READING_LOCK = threading.Lock()
+
+	def _read_codex_limits_behind(self, quota, codex_bin, state_dir, cache_path, now_ts):
+		"""The last saved value (None without one) at once; the next one is read by a thread into the cache."""
+		last = None
+		try:
+			with open(cache_path, encoding="utf-8") as f:
+				cached = json.load(f)
+			if cached.get("codex_bin") == codex_bin and not any(float(ep) <= now_ts for ep in cached.get("reset_epochs") or [] if ep):
+				last = dict(cached["probe"])
+		except Exception:
+			pass
+		with self._CODEX_READING_LOCK:
+			if cache_path in self._CODEX_READING:
+				return last
+			self._CODEX_READING.add(cache_path)
+
+		def read():
+			try:
+				self._read_codex_limits(quota, codex_bin, state_dir, cache_path, time.time())
+			finally:
+				self._CODEX_READING.discard(cache_path)
+
+		threading.Thread(target=read, daemon=True).start()
+		return last
+
+	def _read_codex_limits(self, quota, codex_bin, state_dir, cache_path, now_ts):
+		"""Ask the Codex app-server and save the answer, or that there was none."""
 		parsed = self._parse_codex_rate_limits_response(quota, self._request_codex_rate_limits(codex_bin), now=now_ts)
 		if cache_path:
 			try:

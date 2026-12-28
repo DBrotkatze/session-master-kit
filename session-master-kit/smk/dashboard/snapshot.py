@@ -23,12 +23,12 @@ from smk.dashboard import snapshot_parts
 PANEL_WORK = {
 	"context": ("context",), "efficiency": ("totals", "windows"), "providers": ("totals", "windows", "context", "settings", "self_test"),
 	"quota": ("settings",), "usage": ("windows",), "task-groups": ("windows",), "agents": ("windows",), "activities": ("activities",),
-	"notes": ("notes", "settings", "self_test"), "models": ("models",), "savings": ("savings",),
+	"notes": ("notes", "settings", "self_test"), "models": ("models",),
 	"tasks": (), "questions": (), "sqlite": (), "processes": (), "locks": (), "refusals": (), "test-timings": (), "ledger": (), "projects": (),
 	"speed": (), "queue": (),	# "queue" has a read of its own (GET /queue): no computation of the snapshot
 }
 _NEEDS = {"context": ("hourly",), "windows": ("hourly",), "totals": ("events",), "hourly": ("events",), "activities": ("events",), "models": ("events",)}
-PROJECT_WORK = ("efficiency", "savings", "usage", "task-groups", "agents", "activities", "models")
+PROJECT_WORK = ("efficiency", "usage", "task-groups", "agents", "activities", "models")
 
 
 def panel_part(spec):
@@ -93,8 +93,6 @@ def project_snapshot(snapshot, key, panels=None, name=None):
 		posts, cursor = snapshot.get("_inbox", ([], 0))
 		unread = snapshot.get("_unread", {}).get(key, 0) if "_unread" in snapshot else sum(matches(p) for p in posts[int(cursor or 0):])
 		view["master"] = dict(snapshot.get("master") or {}, inbox_unread=unread)
-	if wants("savings"):
-		view["guard_savings"] = metrics_sqlite._guard_savings(key)
 	if wants("usage", "activities", "models", "efficiency", "task-groups", "agents"):
 		parts, events, owners = metrics_hourly._project_usage(snapshot.get("_stats_rows", ()), snapshot.get("_usage_events", ()))
 		stats, native, ledger = parts[key]["stats"], tuple(parts[key]["native"]), parts[key]["ledger"]
@@ -171,7 +169,7 @@ def _collect_snapshot(live=None, parts=None):
 	work = _work(parts)
 	# What the figures of this snapshot are read from, taken before the reads: the key of its per-project variants.
 	sources = (live["_stats_sig"], snapshot_cache._file_sig(shared.M.LEDGER, shared.ledger.ledger_path(), shared.M.PROCS, shared.M.LOCK,
-	           *(os.path.join(shared.M.STATE, name) for name in ("agent-runs.jsonl", "codex-runs.jsonl", "copies.json", "guard-savings.jsonl"))))
+	           *(os.path.join(shared.M.STATE, name) for name in ("agent-runs.jsonl", "codex-runs.jsonl", "copies.json"))))
 	lock = live["_lock"]
 	# Keep improvement notes in the snapshot so the dashboard panel shares the same consistent render data.
 	improvement_notes_detail = snapshot_parts._collect_improvement_notes_detail() if "notes" in work else None
@@ -280,8 +278,6 @@ def _collect_snapshot(live=None, parts=None):
 		result["improvement_notes_detail"] = improvement_notes_detail
 	if "models" in work:
 		result["model_feedback"] = shared.submod("model_feedback").table(stats_rows=stats_rows)
-	if "savings" in work:
-		result["guard_savings"] = metrics_sqlite._guard_savings()
 	snapshot_cache.publish_sources(ticket, agent_sources, compactions)
 	return result
 

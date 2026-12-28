@@ -221,35 +221,23 @@ def db_path(project=None):
     return p
 
 
-def connect(create=True, timeout=30):
+def connect(create=True, timeout=30, force=False):
     """Open the index database (WAL mode) and create its tables on first use."""
     if not CFG and ROOT == ".":
         load_config(find_project())
     c = sqlite3.connect(db_path(), timeout=timeout)
     try:
+        try:
+            meta = {} if force else dict(c.execute("select k, v from meta"))
+        except sqlite3.OperationalError:  # a new file: no table yet
+            meta = {}
+        if foreign_index(meta) or not force and moved.owner_problem(c, "code"):  # nothing written: WAL mode and the tables would change the other program's file
+            return c    # the index run refuses it
         # 9.4.0: one index shared by the master and all agents: WAL lets searches read while another agent re-indexes
+        if not c.execute("select 1 from sqlite_master").fetchone():
+            moved.mark(c, "code")
         c.execute("pragma journal_mode=wal")
-        c.executescript("""
-    create table if not exists files(path text primary key, mtime real, kind text);
-    create table if not exists sym(id integer primary key, path text, module text, line int, kind text, name text, owner text, sig text, doc text);
-    create index if not exists sym_name on sym(name);
-    create index if not exists sym_lname on sym(lower(name));
-    create index if not exists sym_owner on sym(owner);
-    create index if not exists sym_path on sym(path);
-    create table if not exists cls(sym int, name text, path text, super text, ifaces text);
-    create index if not exists cls_name on cls(name);
-    create index if not exists cls_super on cls(super);
-    create table if not exists ref(kind text, name text, caller int, path text, line int);
-    create index if not exists ref_name on ref(name, kind);
-    create index if not exists ref_path on ref(path);
-    create index if not exists ref_caller on ref(caller);
-    create table if not exists meta(k text primary key, v text);
-    create virtual table if not exists fts using fts5(name, owner, sig, doc, tokenize='unicode61');
-    create table if not exists dent(id integer primary key, path text, module text, line int, dkind text, ctype text, name text, owner text, sig text);
-    create index if not exists dent_lname on dent(lower(name));
-    create index if not exists dent_path on dent(path);
-    create virtual table if not exists dfts using fts5(name, owner, sig, text, tokenize='unicode61');
-    """)
+        c.executescript(moved.SCHEMA["code"])
         c.executescript(data_module().SOURCE_SCHEMA)
     except BaseException:
         c.close()	# an open handle stops Windows from moving a damaged file aside
@@ -422,7 +410,7 @@ def cmd_index(a, quiet=False, paths=None, timeout=30):
     from contextlib import closing
     m = data_module()
     limit = m.source_limit(CFG)
-    with closing(connect(timeout=timeout)) as c:
+    with closing(connect(timeout=timeout, force=force_root)) as c:
         return _index_files(c, a, root, force_root, quiet, paths, limit)
 
 
@@ -431,6 +419,10 @@ def _index_files(c, a, root, force_root, quiet, paths, limit):
     c.execute("begin immediate")
     # 9.4.0: the shared index belongs to one root; indexing another folder into it would drop every file of the project (a test
     # with a temp repo once replaced a whole project index this way)
+    other = None if force_root else moved.owner_problem(c, "code")
+    if other:
+        raise KitError(f"refused: {db_path()} is not this kit's index ({other}). Set SESSION_MASTER_RAG_DIR (or CODE_SEARCH_DB) "
+              f"for a separate index, or pass --force-root to replace it.", code=2)
     had = c.execute("select v from meta where k='root'").fetchone()
     root = os.path.realpath(root)
     same_root = had and os.path.normcase(os.path.realpath(had[0])) == os.path.normcase(root)
@@ -444,6 +436,7 @@ def _index_files(c, a, root, force_root, quiet, paths, limit):
               f"for a separate index, or pass --force-root to replace it.", code=2)
     if foreign:
         c.execute("delete from meta where k='schema'")
+    moved.mark(c, "code")
     stats = {}
     files = find_files(root, stats)  # Validate patterns even if the index is empty or the scan is partial.
     t0 = time.time()
@@ -534,6 +527,7 @@ def _index_files(c, a, root, force_root, quiet, paths, limit):
                 result = reader.parse(source)
             except Exception as error:
                 print("parse error", rel, error, file=sys.stderr)
+                stamp = ""  # matches no content: the next run reads the file again
             else:
                 ns += store_file(c, rel, result)
         if "data" in kind:
@@ -551,7 +545,8 @@ def _index_files(c, a, root, force_root, quiet, paths, limit):
                 else:
                     ns += store_entries(c, rel, result.data)
         c.execute("insert or replace into files values(?,?,?,?)", (rel, stat.st_mtime, kind, stamp))
-        snapshot.record(rel, stats.get(rel), found, stamp)
+        if stamp:
+            snapshot.record(rel, stats.get(rel), found, stamp)
         nf += 1
     removed = known_all - cur
     for rel in removed:
@@ -1087,7 +1082,10 @@ def ready(a):
         args = argparse.Namespace(root=PROJECTS.folder(PROJECTS.current()), config=None, force_root=False)
         _rebuild_moved(lambda: cmd_index(args, quiet=True), "--no-index" if getattr(a, "no_index", False) else None)
     usage = _KL.load("smk_index_use", os.path.join(os.path.dirname(__file__), "index_use.py"), shared=True)
-    return usage.query_connection(db_path(), connect, refresh, a)
+    c = usage.query_connection(db_path(), connect, refresh, a)
+    if c is not None and PROJECTS and not COPY and getattr(a, "cmd", None) != "stats":
+        moved.pin(PROJECTS, c)  # checked and read in one snapshot: a rebuild after this is not seen
+    return c
 
 
 def refresh(a, c):

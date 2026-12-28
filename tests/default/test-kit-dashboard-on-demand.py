@@ -21,8 +21,7 @@ _D = {}
 # computation -> (module, function) that does it
 WORK = {"collect": ("snapshot", "_collect_snapshot"), "hourly": ("metrics_hourly", "_collect_hourly_tokens_24h"),
         "events": ("metrics_usage_rows", "_store_usage_events"), "context": ("metrics_usage_rows", "_activity_ranges"),
-        "settings": ("settings", "_read_general_settings"), "savings": ("metrics_sqlite", "_guard_savings"),
-        "sqlite": ("metrics_sqlite", "_collect_sqlite_stats"), "notes": ("snapshot_parts", "_collect_improvement_notes_detail"),
+        "settings": ("settings", "_read_general_settings"), "sqlite": ("metrics_sqlite", "_collect_sqlite_stats"), "notes": ("snapshot_parts", "_collect_improvement_notes_detail"),
         "self_test": ("snapshot_parts", "_provider_self_test"), "views": ("snapshot", "project_snapshot")}
 WORK["activities"] = WORK.pop("context")
 
@@ -148,7 +147,7 @@ def differences(a, b, path=""):
 
 ALLOWED = {
 	"tasks": set(), "questions": set(), "processes": set(), "locks": set(), "ledger": set(), "projects": set(), "refusals": set(),
-	"test-timings": set(), "sqlite": {"sqlite", "settings"}, "context": {"collect", "hourly", "events"}, "savings": {"collect", "savings"},
+	"test-timings": set(), "sqlite": {"sqlite", "settings"}, "context": {"collect", "hourly", "events"},
 	"models": {"collect", "events"}, "activities": {"collect", "events", "activities"}, "usage:24h:all": {"collect", "hourly", "events"},
 	"task-groups": {"collect", "hourly", "events"}, "agents": {"collect", "hourly", "events"}, "providers:strip": {"collect", "settings"},
 	"efficiency": {"collect", "hourly", "events"}, "notes": {"collect", "notes", "settings", "self_test"},
@@ -164,9 +163,9 @@ def check_one_panel_computes_nothing_of_another():
 			extra = set(ran.names) - allowed - {"views"}
 			assert not extra, "%s alone ran %s" % (spec, sorted(extra))
 	with Ran() as ran:
-		panels("savings", projects="all")
+		panels("models", projects="all")
 		wanted = set().union(*[p for p in ran.parts if p is not None] or [set()])
-		assert ran.parts and None not in ran.parts and wanted <= {"savings"}, ("project views of panels nobody asked for", ran.parts)
+		assert ran.parts and None not in ran.parts and wanted <= {"models"}, ("project views of panels nobody asked for", ran.parts)
 
 
 def check_the_strip_shows_the_same_providers():
@@ -183,7 +182,7 @@ def check_the_strip_shows_the_same_providers():
 
 def check_a_narrow_result_is_not_served_for_a_wider_request():
 	with Ran() as ran:
-		panels("savings")
+		panels("models")
 		found = panels("activities")["activities"]
 		assert not found.get("error") and ran.names.count("collect") == 2, ran.names
 
@@ -211,7 +210,7 @@ def check_a_follower_left_without_a_result_computes_its_own_parts():
 		def wait(self, timeout=None):
 			return False
 
-	for parts in ({"savings"}, None):
+	for parts in ({"models"}, None):
 		for ended in (True, False):
 			with Ran():
 				over = threading.Event() if ended else Unfinished()	# no result and no failure
@@ -225,7 +224,7 @@ def check_a_follower_left_without_a_result_computes_its_own_parts():
 					found = snap.shared_snapshot(parts=parts)
 				finally:
 					del cache._SNAP_FLIGHT["events"][slot]
-				assert "guard_savings" in found and ("usage_windows" in found) == (parts is None), (parts, ended, sorted(found))
+				assert "model_feedback" in found and ("usage_windows" in found) == (parts is None), (parts, ended, sorted(found))
 
 
 def check_a_closed_panel_is_not_computed_for_another_page():
@@ -256,7 +255,7 @@ def check_two_pages_with_different_panels_keep_their_results():
 	try:
 		with Ran() as ran:
 			core.STATS_SLOW_S, core.STATS_GAP_FACTOR = 0.0, 1e12
-			for spec in ("savings", "notes", "savings", "notes"):
+			for spec in ("models", "notes", "models", "notes"):
 				assert not panels(spec)[spec].get("error")
 				if core._STATS["last"]:
 					core._STATS["last"] = core._STATS["last"][:2] + (1.0,)

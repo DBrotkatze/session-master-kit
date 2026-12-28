@@ -688,13 +688,21 @@ def _facts(entry, project_dir, master=None, now=None):
 	               locate=lambda e: _status_path(e, project_dir))
 
 
+def _listings():
+	"""Within this block the kit lists each folder once: for a pass over all agents of the registry that only reads."""
+	_pc()
+	from smk.base import once
+	return once.reads(files=True)
+
+
 def _observe(agents, project_dir, master, now=None):
 	"""Sample each worker once. Leave the source entries untouched."""
 	out = []
-	for entry in agents:
-		row = _Observed(entry)
-		row.facts = _facts(entry, project_dir, master, now)
-		out.append(row)
+	with _listings():
+		for entry in agents:
+			row = _Observed(entry)
+			row.facts = _facts(entry, project_dir, master, now)
+			out.append(row)
 	return out
 
 
@@ -926,6 +934,12 @@ def _clean_worker_report(entry, project_dir):
 
 
 def _completion_nudges(agents, project_dir, master, now, quiet):
+	"""_completion_checks() with one listing of each folder."""
+	with _listings():
+		return _completion_checks(agents, project_dir, master, now, quiet)
+
+
+def _completion_checks(agents, project_dir, master, now, quiet):
 	"""Suggest checking quiet, unclosed agents with evidence of completion."""
 	nudges = {}
 	ends_with_report = getattr(master, "_ends_with_report", lambda lines: False)
@@ -1128,19 +1142,32 @@ def _parse_task_id(raw):
 	return int(s)
 
 
+_TITLES = (None, None)	# (open blocks, closed blocks, events), the titles made of them: the dashboard asks again and again
+
+
+def _copy_titles(titles):
+	"""A copy whose entries a caller may change."""
+	return {tid: dict(meta) for tid, meta in titles.items()}
+
+
 def _load_ledger_titles(project_dir, master=None, activity=None):
 	"""Read task titles and version waits from the project ledger."""
 	main = master or sys.modules.get("__main__")
+	global _TITLES
 	out = {}
 	if callable(getattr(main, "t_load", None)):
 		events = main.ledger_events(False) if callable(getattr(main, "ledger_events", None)) else []
 		if activity is not None and events:
 			ledger = main._submod("ledger")
 			waits = {}
-			opened, closed = ledger.ledger_replay("t", events, dependencies=waits)
+			_, opened, closed = main.t_load(dependencies=waits)	# the replay of this request's task list
 			activity.update(waits=waits, events=events)
 		else:
 			_, opened, closed = main.t_load()
+		if _TITLES[0] == (opened, closed, events):
+			out = _copy_titles(_TITLES[1])
+			opened, closed, events = (), (), ()
+		key = (opened, closed, events)
 		for is_open, blocks in ((True, opened), (False, closed)):
 			for block in blocks:
 				tid = main.t_num(block)
@@ -1155,12 +1182,6 @@ def _load_ledger_titles(project_dir, master=None, activity=None):
 					if line.startswith(("- Task: Files: ", "  Files: ")):
 						meta.setdefault("files", []).extend(p.strip() for p in line.split("Files: ", 1)[1].split(",") if p.strip())
 				out[tid] = meta
-		try:
-			from smk.agents import workflows
-			for tid in workflows.live_tasks():
-				out.get(tid, {})["workflow"] = True
-		except Exception:
-			pass
 		if events:
 			for revision, event in enumerate(events, 1):
 				if event.get("kind") == "t" and event.get("id") in out:
@@ -1173,6 +1194,14 @@ def _load_ledger_titles(project_dir, master=None, activity=None):
 						meta["resumed_at"] = main._submod("ledger")._epoch(event.get("ts"))
 					elif event.get("event") in ("done", "prerelease"):
 						meta["closed_at"] = main._submod("ledger")._epoch(event.get("ts"))
+		if any(key):
+			_TITLES = (key, _copy_titles(out))
+		try:
+			from smk.agents import workflows
+			for tid in workflows.live_tasks():
+				out.get(tid, {})["workflow"] = True
+		except Exception:
+			pass
 	return out
 
 

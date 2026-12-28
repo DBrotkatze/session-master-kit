@@ -16,7 +16,11 @@ CLI usage:
   python3 -I session-master-kit/provider_quota.py clear <provider>
   python3 -I session-master-kit/provider_quota.py retire-probe <provider>
 """
+import copy
+import hashlib
 import json
+import marshal
+import math
 import os
 import re
 import sys
@@ -35,8 +39,8 @@ except ImportError:
 KIT_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 DEFAULT_THRESHOLDS = {
-	"warn_below_pct": 20.0,
-	"block_below_pct": 5.0,
+	"warn_below_pct": 5.0,
+	"block_below_pct": 2.0,
 	"skip_exhausted": True,
 }
 
@@ -74,6 +78,7 @@ _QUOTA = _QuotaView()
 # CACHE_ONLY_MAX_AGE seconds old are used instead. Live probes run from the dashboard and the `status`/`check` CLI, which refresh
 # the caches. Set by set_cache_only(True) or $SMK_QUOTA_CACHE_ONLY=1.
 CACHE_ONLY = [False]
+BACKGROUND = [False]	# a server that shows the last value: a slow live read runs beside the request
 CACHE_ONLY_MAX_AGE = 1800.0
 
 
@@ -415,6 +420,93 @@ class _UnreadableStats(dict):
 	unreadable = True
 
 
+# The newest row of every session, kept between short processes so that each parses only the lines appended since the last one.
+STATS_CACHE = "session-stats.latest"
+
+
+def _latest_stats(rows, latest):
+	"""Add ROWS to LATEST: (provider, session, kind, project) -> (time or None for now, whether the time comes from the start, row)."""
+	for row in rows:
+		if row.get("kind") == "archive_rollup":
+			continue
+		sid = row.get("file") or row.get("session") or row.get("session_id") or row.get("agent") or ""
+		ts, by_start = _parse_iso_epoch(row.get("ts") or row.get("recorded_at") or row.get("mtime")), False
+		if ts is None and row.get("start"):
+			st_ts = _parse_iso_epoch(row.get("start"))
+			if st_ts is not None:
+				dur = 0.0
+				try:
+					dur = max(0.0, float(row.get("duration_s") or 0.0))
+				except (TypeError, ValueError):
+					dur = 0.0
+				ts, by_start = st_ts + dur, True
+		key = (str(row.get("provider") or ""), str(sid), str(row.get("kind") or ""), str(row.get("project_id") or "home"))
+		prev = latest.get(key)
+		if prev is None or prev[0] is None or ts is not None and ts >= prev[0]:	# a row without time never ends a dated one
+			latest[key] = (ts, by_start, {k: v for k, v in row.items() if k not in UNUSED_FIELDS})
+	return latest
+
+
+# Large fields of a statistics row that neither the token sums nor the prices read.
+UNUSED_FIELDS = frozenset(reuse.PACKED) | {"activities", "tools", "activity_hours", "reread"}
+
+
+def _latest_stats_from_disk(state_dir, stats_path):
+	"""`_latest_stats` of the whole file STATS_PATH: the lines read before, unchanged byte for byte, come from STATS_CACHE.
+	The file is read a block and a line at a time, never held whole."""
+	cache = os.path.join(state_dir, STATS_CACHE)
+	seen, hashed, latest = 0, b"", {}
+	try:
+		with open(cache, "rb") as f:
+			seen, hashed, latest = marshal.loads(f.read())
+	except Exception:	# no cache yet, or one that cannot be read: the whole file is parsed
+		seen, latest = 0, {}
+	tail = []	# a line still being written is parsed for this answer and again next time
+	with open(stats_path, "rb") as f:
+		digest, left = hashlib.sha1(), seen
+		while left and (chunk := f.read(min(left, 1 << 20))):
+			digest.update(chunk)
+			left -= len(chunk)
+		if not seen or left or digest.digest() != hashed:
+			seen, latest, digest = 0, {}, hashlib.sha1()
+		f.seek(seen)
+		end = seen
+
+		def complete():
+			"""The whole lines behind the part read before."""
+			nonlocal end
+			for raw in f:
+				if not raw.endswith(b"\n"):
+					tail.append(raw)
+					return
+				end += len(raw)
+				digest.update(raw)
+				yield raw
+
+		_latest_stats(_json_rows(complete()), latest)
+	if end > seen:
+		temp = "%s.%d" % (cache, os.getpid())
+		try:
+			with open(temp, "wb") as f:
+				f.write(marshal.dumps((end, digest.digest(), latest)))
+			PC.replace_atomic(temp, cache)
+		except (OSError, ValueError):	# the cache only saves time
+			pass
+	return _latest_stats(_json_rows(tail), latest)
+
+
+def _json_rows(lines):
+	"""The JSON objects of the JSONL LINES (bytes); other lines are skipped."""
+	for raw in lines:
+		if raw.strip():
+			try:
+				row = json.loads(raw.strip().decode("utf-8"))
+			except ValueError:
+				continue
+			if isinstance(row, dict):
+				yield row
+
+
 def _collect_local_stats_usage(state_dir, config=None, now=None):
 	"""Aggregate 24h and 7d token + estimated USD usage per provider from <state>/session-stats.jsonl."""
 	now_ts = time.time() if now is None else float(now)
@@ -427,46 +519,19 @@ def _collect_local_stats_usage(state_dir, config=None, now=None):
 	stats_path = os.path.join(state_dir, "session-stats.jsonl")
 	if not os.path.isfile(stats_path):
 		return per
-	def parse():
-		"""The rows of the stats file that are JSON objects and no rollup."""
-		rows = []
-		with open(stats_path, encoding="utf-8", errors="ignore") as f:
-			for line in f:
-				line = line.strip()
-				if not line:
-					continue
-				try:
-					row = json.loads(line)
-				except Exception:
-					continue
-				if isinstance(row, dict) and row.get("kind") != "archive_rollup":
-					rows.append(row)
-		return rows
-
-	latest_by_session = {}
 	try:
-		for row in reuse.kept(("quota-rows", stats_path), reuse.stamp(stats_path), parse):
-			sid = row.get("file") or row.get("session") or row.get("session_id") or row.get("agent") or ""
-			ts = _parse_iso_epoch(row.get("ts") or row.get("recorded_at") or row.get("mtime"))
-			if ts is None and row.get("start"):
-				st_ts = _parse_iso_epoch(row.get("start"))
-				if st_ts is not None:
-					dur = 0.0
-					try:
-						dur = max(0.0, float(row.get("duration_s") or 0.0))
-					except (TypeError, ValueError):
-						dur = 0.0
-					ts = min(now_ts, st_ts + dur)
-			if ts is None:
-				ts = now_ts
-			key = (str(row.get("provider") or ""), str(sid), str(row.get("kind") or ""))
-			prev = latest_by_session.get(key)
-			if prev is None or ts >= prev[0]:
-				latest_by_session[key] = (ts, row)
+		if reuse.active():	# a long-lived process: the rows are kept in memory
+			latest_by_session = _latest_stats(reuse.jsonl_rows(stats_path), {})
+		else:
+			latest_by_session = _latest_stats_from_disk(state_dir, stats_path)
 	except Exception:
 		return _UnreadableStats(per)
 
-	for (prov_raw, _sid, _kind), (ts, row) in latest_by_session.items():
+	for (prov_raw, _sid, _kind, _project), (ts, by_start, row) in latest_by_session.items():
+		if ts is None:
+			ts = now_ts
+		elif by_start:
+			ts = min(now_ts, ts)
 		start = timefmt.parse_utc(str(row.get("start"))[:16], "%Y-%m-%dT%H:%M")
 		if start is not None:
 			ts = start
@@ -516,7 +581,11 @@ def _shared_stats_usage(state_dir, config, now):
 		stamp = st.st_mtime_ns, st.st_size, st.st_ino, repr(config.get("pricing") if isinstance(config, dict) else None)
 	except OSError:
 		stamp = None
-	return once.once(("stats", state_dir), stamp, lambda: _collect_local_stats_usage(state_dir, config=config, now=now))
+	def collect():
+		return _collect_local_stats_usage(state_dir, config=config, now=now)
+
+	# A long-running reader (within reuse.on) keeps the sums 60 s while the file is the same: the windows move with the time.
+	return once.once(("stats", state_dir), stamp, lambda: copy.deepcopy(reuse.kept(("quota-usage", state_dir), stamp, collect, max_age=60)) if reuse.active() else collect())
 
 
 def _format_window_minutes(win_mins):
@@ -684,7 +753,7 @@ def _run_probe_command(cmd, timeout=5, provider=None):
 			return None
 		if out.startswith("{"):
 			d = json.loads(out)
-			if not (isinstance(d, dict) and d.get("remaining_pct") is not None):
+			if not (isinstance(d, dict) and d.get("remaining_pct") is not None and math.isfinite(float(d["remaining_pct"]))):
 				return None	# 10.8.1: JSON without remaining_pct (e.g. {"used_pct": 90}) is no remaining-% signal
 			if isinstance(d, dict) and d.get("remaining_pct") is not None:
 				return {
@@ -1048,6 +1117,9 @@ def provider_usable(provider, state_dir=None, config=None, general_settings=None
 			quota = probe_provider_quota(prov, state_dir=state_dir, config=config, general_settings=settings, now=now)
 		except Exception:
 			quota = None
+			warning = login_warning(state_dir, prov)	# a saved sign-in or probe block needs no usage figures
+			if warning:
+				return False, f"{prov}: {warning}"
 		finally:
 			CACHE_ONLY[0] = prev
 	if isinstance(quota, dict) and quota.get("status") == "login_required":

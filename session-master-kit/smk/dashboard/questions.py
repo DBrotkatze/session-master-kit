@@ -251,49 +251,44 @@ def _collect_questions_detail(dependencies=None):
 	open_questions = []
 	questions_detail = []
 	other = []
-	try:
-		ledger = shared.ledger
-		opn_q, answered, author, threads = ledger.question_snapshot(include_bookmarked_archives=True, include_exports=True)
-		can_bookmark = ledger.ledger_mode()
-		impacts = ledger.question_task_waits(dependencies)
-		links = _question_task_links()
-		for block in sorted(opn_q, key=shared.ledger.q_num):
-			first = block.splitlines()[0] if block else ""
-			open_questions.append(first.replace("### ", "", 1))
-			thread = threads[shared.ledger.q_num(block)]
-			questions_detail.append(_ranked(dict(_question_detail(block, impacts.get(shared.ledger.q_num(block), ()), links),
-			                             starter=thread["starter"], turn="author", master_replied=thread.get("master_replied", False),
-			                             author_wrote=thread["author_wrote"], status_at=thread["status_at"],
-			                             **({"reply_at": thread["messages"][-1]["time"]} if thread.get("master_replied") else {}),
-			                             revision=thread["revision"], can_bookmark=can_bookmark,
-			                             **({"notice": True} if thread["messages"][-1].get("notice") else {}),
-			                             answer_handled=thread["answer_handled"], read=thread["read"],
-			                             bookmarked=thread["bookmarked"], exchange_count=thread["exchange_count"],
-			                             **({"decision_export": thread["decision_export"]} if "decision_export" in thread else {}),
-			                             has_pictures=next(ledger.q_picture_entries(block), None) is not None)))
-		by_reply = sorted(author, key=lambda n: threads[n].get("reply_order", -1) if threads[n]["turn"] == "answered" else -1)
-		for block in reversed(answered + [author[n] for n in by_reply]):
-			n = shared.ledger.q_num(block)
-			thread = threads[n]
-			other.append(_ranked({"id": n, "project": shared.ledger.q_field(block, "Project") or _home_label(),
-			              **({"project_id": thread.get("project_id", "home")} if shared.M.PROJECTS else {}),
-			              "tasks": [int(x) for x in re.findall(r"T(\d+)", shared.ledger.q_field(block, "Tasks"))],
-			              "linked_tasks": None if links is None else [dict(row) for row in links.get(n, [])],
-			              "topic": shared.ledger.q_field(block, "Topic"),
-			              **({"decision_export": thread["decision_export"]} if "decision_export" in thread else {}),
-			              **({"closure": thread["closure"]} if "closure" in thread else {}),
-			              "title": shared.ledger.q_title(block), "starter": thread["starter"], "turn": thread["turn"],
-			              "answer_handled": thread["answer_handled"], "read": thread["read"], "master_replied": thread.get("master_replied", False),
-			              "author_wrote": thread["author_wrote"],
-			              **({"reply_at": thread["messages"][-1]["time"]} if thread.get("master_replied") and thread["turn"] != "closed" else {}),
-			              "can_bookmark": can_bookmark, "bookmarked": thread["bookmarked"], "exchange_count": thread["exchange_count"],
-			              "status_at": thread["status_at"],
-			              **({"notice": True} if thread["messages"][-1].get("notice") else {}),
-			              "revision": thread["revision"], "asked": thread["messages"][-1]["time"][:10]}))
-	except OSError:
-		raise
-	except Exception:
-		pass
+	ledger = shared.ledger
+	opn_q, answered, author, threads = ledger.question_snapshot(include_bookmarked_archives=True, include_exports=True)
+	can_bookmark = ledger.ledger_mode()
+	impacts = ledger.question_task_waits(dependencies)
+	links = _question_task_links()
+	for block in sorted(opn_q, key=shared.ledger.q_num):
+		first = block.splitlines()[0] if block else ""
+		open_questions.append(first.replace("### ", "", 1))
+		thread = threads[shared.ledger.q_num(block)]
+		questions_detail.append(_ranked(dict(_question_detail(block, impacts.get(shared.ledger.q_num(block), ()), links),
+		                             starter=thread["starter"], turn="author", master_replied=thread.get("master_replied", False),
+		                             author_wrote=thread["author_wrote"], status_at=thread["status_at"],
+		                             **({"reply_at": thread["messages"][-1]["time"]} if thread.get("master_replied") else {}),
+		                             revision=thread["revision"], can_bookmark=can_bookmark,
+		                             **({"notice": True} if thread["messages"][-1].get("notice") else {}),
+		                             answer_handled=thread["answer_handled"], read=thread["read"],
+		                             bookmarked=thread["bookmarked"], exchange_count=thread["exchange_count"],
+		                             **({"decision_export": thread["decision_export"]} if "decision_export" in thread else {}),
+		                             has_pictures=next(ledger.q_picture_entries(block), None) is not None)))
+	by_reply = sorted(author, key=lambda n: threads[n].get("reply_order", -1) if threads[n]["turn"] == "answered" else -1)
+	for block in reversed(answered + [author[n] for n in by_reply]):
+		n = shared.ledger.q_num(block)
+		thread = threads[n]
+		other.append(_ranked({"id": n, "project": shared.ledger.q_field(block, "Project") or _home_label(),
+		              **({"project_id": thread.get("project_id", "home")} if shared.M.PROJECTS else {}),
+		              "tasks": [int(x) for x in re.findall(r"T(\d+)", shared.ledger.q_field(block, "Tasks"))],
+		              "linked_tasks": None if links is None else [dict(row) for row in links.get(n, [])],
+		              "topic": shared.ledger.q_field(block, "Topic"),
+		              **({"decision_export": thread["decision_export"]} if "decision_export" in thread else {}),
+		              **({"closure": thread["closure"]} if "closure" in thread else {}),
+		              "title": shared.ledger.q_title(block), "starter": thread["starter"], "turn": thread["turn"],
+		              "answer_handled": thread["answer_handled"], "read": thread["read"], "master_replied": thread.get("master_replied", False),
+		              "author_wrote": thread["author_wrote"],
+		              **({"reply_at": thread["messages"][-1]["time"]} if thread.get("master_replied") and thread["turn"] != "closed" else {}),
+		              "can_bookmark": can_bookmark, "bookmarked": thread["bookmarked"], "exchange_count": thread["exchange_count"],
+		              "status_at": thread["status_at"],
+		              **({"notice": True} if thread["messages"][-1].get("notice") else {}),
+		              "revision": thread["revision"], "asked": thread["messages"][-1]["time"][:10]}))
 	return open_questions, questions_detail, other
 
 

@@ -26,16 +26,17 @@ from smk.session import identity
 from smk.session import inbox
 from smk.session import processes
 
+RUN_ENV = "SMK_QUEUE_RUN_ID"	# the run id handed to a launcher of the settings; a registration that takes it over can be ended by a cancel
 NOT_NOW = 75	# exit code of the wrapper: nothing has begun, the row waits again
 GRACE = 60	# seconds between "end" and "kill": a killed launcher leaves its agent running
 SPARED = "cancel: nothing was ended, because the queue cannot be certain that any process of agent %s is this job's; if one still runs, end it by hand"
 ENDED = "cancel: the launcher of agent %s, which the queue started itself, was ended; if a process of the agent still runs, end it by hand"
-USAGE = """usage: master.py queue agent JOB BRIEF --task N [--kind K] [--provider P,..] [--model M] [--model-reason T] [--context-limit N] [--effort E]
+USAGE = """usage: master.py queue agent JOB BRIEF --task N [--kind K] [--length short|long] [--provider P,..] [--model M] [--model-reason T] [--context-limit N] [--effort E]
                              [--limit MIN] [--follow-up] [--priority N] [--when LIST] [--base DIR] [--expect PATH,..] [--project KEY]
        master.py queue next "TEXT" --when LIST [--task N]
        LIST, all of them: T5, Q8, Q8=a, agent JOB, job N, date ISO, version X.Y.Z, file PATH, patch FILE in DIR
 """
-_LAUNCHER = ("kind", "model", "model-reason", "context-limit", "effort", "limit")	# passed on as they are
+_LAUNCHER = ("kind", "length", "model", "model-reason", "context-limit", "effort", "limit")	# passed on as they are
 _VALUES = _LAUNCHER + ("task", "provider", "priority", "when", "base", "expect", "project")
 
 
@@ -102,8 +103,8 @@ def _hand_in(row, base=None):
 		same = [j for j in state["jobs"] if "start" in j and j["kind"] == "agent" and j["state"] not in store.FINAL]
 		if job and not row["start"]["follow_up"] and any(j["start"]["job"] == job for j in same):
 			raise ValueError("agent %s is in the queue already" % job)
-		if not same:	# a stop order counts from the first approval of the rows that wait now
-			state["agents_since"] = newest
+		if not any(j["state_dir"] == home.STATE for j in same):	# a stop order counts from the first approval of the rows that wait now
+			starts.mark_since(state, newest)
 		row["id"] = state["next"]
 		if base:
 			store.write(os.path.join("logs", "%d.base" % row["id"]), base)
@@ -128,8 +129,8 @@ def hand_in(args):
 	job, brief = words[0], os.path.abspath(os.path.expanduser(words[1]))
 	workdirs.check_job_name(job)
 	follow, entry = "follow-up" in opt, next((e for e in agent_asks.rows() if e.get("agent") == job), None)
-	if follow and any(k in opt for k in ("kind", "model", "effort")):
-		raise ValueError("--follow-up uses the kind, model and effort of the earlier run")
+	if follow and any(k in opt for k in ("kind", "length", "model", "effort")):
+		raise ValueError("--follow-up uses the kind, length, model and effort of the earlier run")
 	tasks = submod("ledger").parse_tasks(opt["task"])
 	project = registry.project_for_tasks(tasks)
 	if opt.get("project") not in (None, project):
@@ -202,20 +203,26 @@ def release(what):
 	lock = _master()
 	newest = batching.newest()
 	if what == "all":
+		seen = starts.holds_seen()	# before the rows: a stop order which arrives during the release stays
 		def change(state):
-			rows = [j for j in state["jobs"] if j["state"] == "waiting" and "start" in j]
+			rows = [j for j in state["jobs"] if j["state"] == "waiting" and "start" in j and j["state_dir"] == home.STATE]
 			for j in rows:
 				if j["kind"] == "agent":
 					j["start"]["fence"] = lock["fence_token"]
-			state["agents_since"] = newest
+			if rows:
+				starts.mark_since(state, newest)
 			return len(rows), [j["id"] for j in rows if j["start"]["held"]]
 		count, own = store.update(change)
-		starts.release_all()	# after the save: a crash in between leaves them held
-		return "%d released%s" % (count - len(own), "; still held on their own: %s (`queue release ID`)" % ", ".join(map(str, own)) if own else "")
+		lifted = bool(starts.held_all())
+		starts.release_all(seen)	# after the save: a crash in between leaves them held
+		return "%d released%s%s" % (count - len(own), "; the hold of all agent jobs is lifted" if lifted and not starts.held_all() else "",
+		                           "; still held on their own: %s (`queue release ID`)" % ", ".join(map(str, own)) if own else "")
 	number, seen = int(what), store.load()
 	row = store.job(seen, number)
 	if not row or row["state"] != "waiting" or "start" not in row:
 		raise ValueError("job %d is no waiting agent job or reminder" % number)
+	if row["state_dir"] != home.STATE:
+		raise ValueError("job %d belongs to another installation; release it there" % number)
 	start, facts, files = row["start"], starts.Facts(seen), None
 	new = {"fence": lock["fence_token"], "held": None, "told": [], "later": None}
 	if row["kind"] == "agent":
@@ -258,7 +265,7 @@ def _command(row, provider, cfg, check=False):
 def _environment(row, lock=None):
 	"""The variables of the launcher. LOCK: it starts now, as a detached run of that master."""
 	env = {k: v for k, v in os.environ.items() if k not in agent_commands.MARKS + (
-		"SMK_QUEUE_RUN", "SMK_QUEUE_NAME", "SESSION_MASTER_FENCE_TOKEN", "SESSION_MASTER_SESSION_ID", detach.ENV, detach.NOTE_ENV)}
+		"SMK_QUEUE_RUN", "SMK_QUEUE_NAME", RUN_ENV, "SESSION_MASTER_FENCE_TOKEN", "SESSION_MASTER_SESSION_ID", detach.ENV, detach.NOTE_ENV)}
 	env["TASK"] = str(row["task"])
 	if lock:
 		job = row["start"]["job"]
@@ -353,7 +360,10 @@ def run_agent(number):
 		whys.append(why)
 	if not provider:
 		return not_now("; ".join(whys))
-	env, run_id = _environment(row, look["lock"]), None if cfg["launchers"].get(provider) else os.urandom(12).hex()
+	env, run_id, offer = _environment(row, look["lock"]), os.urandom(12).hex(), None
+	if cfg["launchers"].get(provider):
+		run_id, offer = None, run_id
+		env[RUN_ENV] = offer
 	argv = _command(dict(copied, start=dict(copied["start"], begun={"run_id": run_id})), provider, cfg)
 
 	def begin(state):
@@ -362,7 +372,7 @@ def run_agent(number):
 		if why:
 			return why
 		row["start"]["begun"] = {"run": run, "at": time.time(), "pid": os.getpid(), "start": PC.lock_process_start(os.getpid()), "provider": provider,
-		                         "run_id": run_id}
+		                         "run_id": run_id, "offer": offer}
 	why = store.update(begin)
 	if why:
 		return not_now(why)
@@ -382,9 +392,11 @@ def _see(begun, entry):
 
 
 def _killable(begun, entry):
-	"""THE check before a process of an agent is ended: the start named a run id (a launcher of the settings takes none), and the run id, process id
-	and start time are all ones the queue saw. None: end none."""
-	if not begun.get("run_id") or entry.get("run_id") != begun.get("seen"):
+	"""THE check before a process of an agent is ended: the start named or offered a run id, the run that was seen and the run of the
+	record both have it, and the process id and start time are ones the queue saw of it. A process id alone proves nothing: a later
+	process can get the same one. None: end none."""
+	named = begun.get("run_id") or begun.get("offer")
+	if not named or begun.get("seen") != named or entry.get("run_id") != named:
 		return None
 	for name in ("launcher", "worker"):
 		pid, start = entry.get(name + "_pid"), entry.get(name + "_lstart")
@@ -460,7 +472,7 @@ def settle(number, run, gone, code, offset, cfg, finished=None, cancelled=False)
 				j["lost"] += 1
 			if j["lost"] > cfg["lost_max"]:
 				store.finish(j, "failed", code, "the start failed %d times, %s" % (j["lost"], "exit code %s" % code if not gone else "without a result"))
-				tell(state, "queue job %d (agent %s) failed: %s. Log: master.py queue log %d" % (number, j["agent"], j["why"], number))
+				tell(state, "queue job %d (agent %s) failed: %s. Log: master.py queue log %d" % (number, j["agent"], j["why"], number), j)
 			else:
 				store.requeue(j, None)
 				j["attempt"] -= 1
@@ -468,15 +480,15 @@ def settle(number, run, gone, code, offset, cfg, finished=None, cancelled=False)
 			store.finish(j, what, code, why)
 			if what == "failed" and (not listens or why.startswith("start not confirmed")):	# else the listener reports it
 				tell(state, "queue job %d (agent %s) failed: %s. `queue retry %d` starts it again. Log: master.py queue log %d" % (
-					number, j["agent"], why, number, number))
+					number, j["agent"], why, number, number), j)
 	store.update(change)
 	return what != "running"
 
 
 # ---- posts to the master: saved with the change they report, delivered once by their key ----
 
-def tell(state, text):
-	state.setdefault("outbox", []).append({"key": "queue-" + os.urandom(8).hex(), "text": text})
+def tell(state, text, row=None):
+	state.setdefault("outbox", []).append({"key": "queue-" + os.urandom(8).hex(), "text": text, "state_dir": row["state_dir"] if row else home.STATE})
 
 
 def _tell_row(state, row, why):
@@ -484,14 +496,30 @@ def _tell_row(state, row, why):
 	if why not in row["start"]["told"]:
 		row["start"]["told"].append(why)
 		tell(state, "queue job %d (%s) does not start: %s. After a look: `queue release %d` or `queue cancel %d`" % (
-			row["id"], "agent " + row["agent"] if row["agent"] else "reminder", why, row["id"], row["id"]))
+			row["id"], "agent " + row["agent"] if row["agent"] else "reminder", why, row["id"], row["id"]), row)
 
 
 def deliver():
 	"""Post what waits in the outbox while a master lives. The key keeps a post that was made before a crash from being made again."""
 	box = store.load().get("outbox")
 	lock = starts.live_lock() if box else None
-	for post in box if lock else ():
+	def owner_of(post):
+		"""The installation a waiting post belongs to; a row of an earlier kit names it only through its job."""
+		number = re.match(r"(?:REMINDER of )?queue job (\d+)\b", post.get("text") or "")
+		if post.get("state_dir") or not number:
+			return post.get("state_dir") or home.STATE
+		return (store.job(store.load(), int(number.group(1))) or {}).get("state_dir")	# None: the job is gone, nobody knows
+
+	for post in [p for p in box if owner_of(p) is None and not p.get("reported")] if lock else ():
+		inbox.post("queue", "Kept, its installation is unknown (the job is gone): " + post["text"], quiet=True, owner=lock, answer_id=post["key"])
+
+		def reported(state):
+			for p in state["outbox"]:
+				if p["key"] == post["key"]:
+					p["reported"] = True
+		store.update(reported)
+
+	for post in [p for p in box if owner_of(p) == home.STATE] if lock else ():
 		inbox.post("queue", post["text"], quiet=True, owner=lock, answer_id=post["key"])
 
 		def sent(state):
@@ -551,7 +579,7 @@ class Starter:
 			row = waiting(number)
 			if row and not row["start"]["held"]:
 				store.finish(row, "done", 0)
-				tell(state, "REMINDER of queue job %d%s: %s" % (number, " (T%s)" % row["task"] if row["task"] else "", row["start"]["text"]))
+				tell(state, "REMINDER of queue job %d%s: %s" % (number, " (T%s)" % row["task"] if row["task"] else "", row["start"]["text"]), row)
 		if out.get("blind"):
 			tell(state, out["blind"])
 		row = waiting(out["start"]) if out["start"] else None

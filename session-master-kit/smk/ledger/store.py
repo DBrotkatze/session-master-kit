@@ -4,6 +4,7 @@ import hashlib
 import math
 import os
 from pathlib import Path
+import sqlite3
 import sys
 import threading
 import time
@@ -54,7 +55,6 @@ def _carried_over(old, new):
 		return new
 	if not folders.MAKE:
 		return old
-	import sqlite3
 	part = "%s.new-%d-%d" % (new, os.getpid(), threading.get_ident())
 	try:
 		open(part, "wb").close()
@@ -116,9 +116,16 @@ def copies_lines(compare=False):
 
 
 def file_claims():
-	"""The file claims kept in the ledger database (they are not part of the text ledger)."""
-	from smk.ledger import database
-	return database.load_claims(_database_for(places.ledger_path()))
+	"""The file claims kept in the ledger database (they are not part of the text ledger). sqlite3.Error or KitError when they cannot be
+	read; a damaged database is repaired first."""
+	from smk.ledger import busy, database
+	try:
+		return database.kept(_database_for(places.ledger_path()))
+	except sqlite3.Error as ex:
+		if not busy.is_damage(ex):
+			raise
+	with claims_transaction(database.BUSY_MS / 1000) as con:
+		return database.read_claims(con)
 
 
 def claims_transaction(wait):
@@ -182,7 +189,10 @@ def shared_facts():
 	hit = _EVENTS.get(path)
 	if hit is None or hit[0] is not state:
 		facts = records.facts(state)
-		hit = _EVENTS[path] = (state, records.active(state, facts), facts)
+		active = records.active(state, facts)
+		if hit and hit[1] == active and hit[2] == facts:	# a write without a ledger fact (a run record, a measurement): the lists stay
+			active, facts = hit[1], hit[2]
+		hit = _EVENTS[path] = (state, active, facts)
 	return hit
 
 
@@ -215,10 +225,31 @@ def ledger_events(warn=True, *, metrics=None):
 	files = _ledger_files(path)
 	hit = _INFO.get(path)
 	if hit is None or hit[0] != files:
-		info = {}
-		hit = _INFO[path] = (files, revisions.load(path, metrics=info).n, info)
+		hit = _INFO[path] = (files, *_ledger_info(path, files, hit))
 	metrics.update(_ledger_metrics(hit[1], hit[2]))
 	return ledger_events(False)
+
+
+def _ledger_info(path, files, last):
+	"""(last event number, file figures) of the ledger. An append leaves the figures of the last full restore right, but for the size:
+	only a new history file, another or a shorter ledger file or another first line needs a full restore again."""
+	try:
+		with open(path, "rb") as f:
+			first = f.readline()
+	except FileNotFoundError:
+		first = b""
+	active = next((row for row in files if row[0] == path), None)
+	history = [row for row in files if row[0] != path]
+	if last and first and active:
+		before = next((row for row in last[0] if row[0] == path), None)
+		info = last[2]
+		if (before and info.get("first_line") == first and before[3] == active[3] and before[1] < active[1]
+		        and history == [row for row in last[0] if row[0] != path]):
+			state = revisions.load(path)
+			if state.n > last[1]:
+				return state.n, dict(info, active_bytes=info["active_bytes"] + active[1] - before[1])
+	info = {"first_line": first}
+	return revisions.load(path, metrics=info).n, info
 
 
 def project_ids(events):

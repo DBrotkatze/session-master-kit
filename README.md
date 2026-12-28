@@ -8,7 +8,7 @@
 ![Platforms: macOS, Linux, Windows](https://img.shields.io/badge/platforms-macOS%20%7C%20Linux%20%7C%20Windows-64748b)
 [![Licence: MIT](https://img.shields.io/badge/licence-MIT-4f46e5)](LICENSE)
 
-**Version 15.8.0** · [Technical Report (arXiv)](https://arxiv.org/abs/2612.39690) · [Quick start](#quick-start) · [Handoff](#what-happens-on-handoff) · [Dashboard](#dashboard) · [Providers](#supported-agents) · [Privacy](#data-privacy-and-limits) · [Engineering](#engineering) · [Manual](INSTRUCTIONS.md)
+**Version 15.9.0** · [Technical Report (arXiv)](https://arxiv.org/abs/2612.39690) · [Quick start](#quick-start) · [Handoff](#what-happens-on-handoff) · [Dashboard](#dashboard) · [Providers](#supported-agents) · [Privacy](#data-privacy-and-limits) · [Engineering](#engineering) · [Manual](INSTRUCTIONS.md)
 
 </div>
 
@@ -88,6 +88,8 @@ python3 -I session-master-kit/master.py report --weekly --by task
 | **One master lock**<br>One session coordinates at a time. Older sessions report through a shared inbox. | **Tasks and questions**<br>Numbered `T<n>` and `Q<n>` threads with history, stored in project files. | **Written briefs**<br>Templates include project rules, work folder, and status file. Workers return short reports. |
 | **Local search indexes**<br>Look up a doc section or code symbol in SQLite instead of reading whole files. | **Token accounting**<br>Tracks tokens, time, and estimated cost per task, agent, model, and provider. | **Handover support**<br>Handover files and inbox messages survive restarts and context resets. |
 | **Parallel working copies**<br>Isolate agents in separate copies, merge in order, and test after each merge. | **Quota checks**<br>Uses cached allowance data to warn when low or suggest another provider. | [**Plugins**](INSTRUCTIONS.md#plugins)<br>Extend commands, observers, and checks in `session-master-kit/plugins/`. |
+
+**Joint reviews.** Finished changes can be joined on one copy, tested together and reviewed together instead of one by one. The reviewer checks how the changes work with each other and plants faults in each change to see whether its tests catch them. Use `batch add JOB`, `batch run N` and `batch review N`; the review step needs the setting `batch.review` ([commands](INSTRUCTIONS.md#commands)).
 
 ## How it works
 

@@ -15,6 +15,12 @@ class DataReader(Reader):
         self.entries = entries
 
 
+def _whole(value: str) -> str:
+    """VALUE with its escaped UTF-16 pairs joined and a lone half replaced: such a half cannot be stored."""
+    return value.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
+
+
 def entry(limit: int, line: int, format: str, kind: str, name: str, owner: str, signature: str, text: str) -> DataRow:
     """Collapse signature whitespace before applying the display limit."""
+    name, owner, signature, text = map(_whole, (name, owner, signature, text))
     return DataRow(line, format, kind, name, owner, re.sub(r"\s+", " ", signature).strip()[:limit], text)

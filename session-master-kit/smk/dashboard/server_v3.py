@@ -27,11 +27,11 @@ _RECORD = threading.Lock()	# no record is written while or after the server stop
 def _read_fd(fd, sink):
 	"""Read the raw descriptor FD to EOF into SINK (a daemon thread never blocks in a buffered reader at interpreter exit)."""
 	try:
-		while len(sink) <= _OUT_CAP:
+		while True:	# to EOF: a child with a full pipe would wait until the timeout
 			chunk = os.read(fd, 65536)
 			if not chunk:
 				break
-			sink.extend(chunk)
+			sink.extend(chunk[:max(0, _OUT_CAP + 1 - len(sink))])	# one byte over the limit tells that it was cut
 	except OSError:
 		pass
 
@@ -55,6 +55,10 @@ def _run_child(argv, cwd, env, timeout=RUN_TIMEOUT):
 		t.join(5)
 	for pipe in (p.stdout, p.stderr):
 		pipe.close()
+	for sink in (out, err):
+		if len(sink) > _OUT_CAP:
+			del sink[_OUT_CAP:]
+			err.extend(b"\nSMK server: output cut at %d bytes\n" % _OUT_CAP)
 	return rc, out.decode("utf-8", "replace"), err.decode("utf-8", "replace")
 
 
@@ -72,6 +76,15 @@ def saved_in_ledger(rid):
 	return append.request_saved(rid)
 
 
+def _foreign(req):
+	"""The project that the request REQ was made in when it is not the one served here (two installations share the state folder)."""
+	env = req.get("env")
+	root = env.get("SESSION_MASTER_PROJECT_DIR") if isinstance(env, dict) else None
+	if isinstance(root, str) and root and platform_compat.folder_key(root) != platform_compat.folder_key(shared.M.PROJECT):
+		return root
+	return None
+
+
 def run_request(req, waiting=False):
 	"""Run one request {id, argv, cwd, env} under the writer lock; a request whose id is already saved is not run again.
 	New requests (WAITING false) wait until the waiting folder is taken in."""
@@ -81,6 +94,8 @@ def run_request(req, waiting=False):
 	if not (isinstance(rid, str) and server_client.REQUEST_ID.fullmatch(rid) and isinstance(argv, list) and argv
 	        and all(isinstance(a, str) for a in argv)):
 		return 400, {"ok": False, "error": "bad request: id and argv are required"}
+	if _foreign(req):
+		return 409, {"ok": False, "error": "request of another project (%s); not run here" % _foreign(req)}
 	cwd = req.get("cwd") if isinstance(req.get("cwd"), str) and os.path.isdir(req["cwd"]) else shared.M.PROJECT
 	with _WRITER:
 		done = server_client.read_result(shared.M.STATE, rid)
@@ -163,9 +178,14 @@ def _take_in(folder, names, when="when the server started"):
 			try:
 				with open(path, encoding="utf-8") as f:
 					req = json.load(f)
+				if not isinstance(req, dict):
+					raise ValueError("not an object")
 			except (OSError, ValueError) as ex:
 				req, res = None, {"rc": 2, "out": "", "err": "unreadable waiting request: %s\n" % ex}
-			if req is not None and req.get("hook"):	# a hook call of hook_client.py while the server was down
+			if req is not None and _foreign(req):
+				res = {"rc": 2, "out": "", "err": "request of another project (%s); not run here\n" % _foreign(req)}
+				req = dict(req, env=None, stdin=None)	# kept in the done folder for its owner
+			elif req is not None and req.get("hook"):	# a hook call of hook_client.py while the server was down
 				from smk.dashboard import hook_api
 				code, res = hook_api.run_waiting(req)
 				req = dict(req, env=None, stdin=None)	# no environment or tool input in the done folder

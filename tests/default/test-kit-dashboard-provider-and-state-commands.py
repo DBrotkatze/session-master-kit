@@ -195,7 +195,7 @@ class DashboardCommands(unittest.TestCase):
 		     patch.object(D, "_port_holder", return_value=""), patch.object(D, "PORT_SEARCH_COUNT", 2), \
 		     patch.dict(os.environ, SESSION_MASTER_DASHBOARD_BIND_WAIT="0", SESSION_MASTER_DASHBOARD_START_PORT="8100"), patch.object(D, "time") as clock, \
 		     contextlib.redirect_stderr(self.out):
-			clock.time.return_value = 10
+			clock.time.return_value = clock.monotonic.return_value = 10
 			for port in (None, 8100):
 				with self.assertRaises(M.KitError) as result:
 					D._bind_server(None, port)
@@ -325,7 +325,7 @@ class ProviderNotices(unittest.TestCase):
 		quota.rank_providers_by_quota.side_effect = lambda usable, quotas: usable
 		quota.probe_all_providers.return_value = {"claude": {"status": "exhausted", "remaining_pct": 0, "window": "weekly"},
 		                                          "gpt": {"status": "low", "remaining_pct": 12}}
-		quota.resolve_thresholds.return_value = {}
+		quota.resolve_thresholds.return_value = {"warn_below_pct": 5.0, "block_below_pct": 2.0}
 		with patch.object(HOOK, "_FULL_CFG", {"general_settings": {"follow_master_only": True}}), \
 		     patch.object(HOOK, "_load_provider_quota", return_value=quota), \
 		     patch.object(HOOK.P, "local_models", return_value=("empty", [])) as models:
@@ -344,7 +344,7 @@ class ProviderNotices(unittest.TestCase):
 					self.assertNotIn("LOCAL MODELS UNAVAILABLE", text)
 					self.assertNotIn("ollama (", text)
 			models.return_value = ("available", ["local-model"])
-			quota.resolve_thresholds.return_value = {"skip_exhausted": False}
+			quota.resolve_thresholds.return_value = {"warn_below_pct": 5.0, "block_below_pct": 2.0, "skip_exhausted": False}
 			text = HOOK.provider_policy_notice()
 			self.assertNotIn("QUOTA SKIP:", text)
 			self.assertIn("local-model", text)
@@ -370,7 +370,7 @@ class ProviderNotices(unittest.TestCase):
 		quota = Mock()
 		quota.rank_providers_by_quota.side_effect = lambda usable, quotas: usable
 		quota.probe_all_providers.return_value = {}
-		quota.resolve_thresholds.return_value = {}
+		quota.resolve_thresholds.return_value = {"warn_below_pct": 5.0, "block_below_pct": 2.0}
 		env = {k: v for k, v in os.environ.items() if k != "SESSION_MASTER_OLLAMA_MODELS"}
 		env["SESSION_MASTER_OLLAMA_HOST"] = "http://127.0.0.1:11434"
 		with patch.dict(os.environ, env, clear=True), patch.object(HOOK, "_load_provider_quota", return_value=quota), \

@@ -96,7 +96,7 @@ class Provider(object):
 
 	# ---- dashboard ----
 	CHART_LABEL = ""	# label of this provider's own series in the token chart ("" = counted only under "All providers")
-	DEFAULT_RULE = {}	# default routing rule: {"complexity": very_low..very_high, "instructions": text}
+	DEFAULT_RULE = {}	# default routing rule: {"complexity": very_low..very_high, "instructions": text, optional role limits}
 	MODEL_LIST_NOTES = {}	# model discovery state ("empty", "unavailable") -> note shown next to the provider's models
 	REVIEW_MODELS = ()	# model ids the host records for automatic reviews; such rows count as reviews, not sessions
 	SYNTHETIC_MODELS = ()	# model ids the host records for turns that are no model request (API error, interrupted turn)
@@ -745,6 +745,7 @@ class Provider(object):
 	AGENT_LEAN_TOOLS = ()	# tools of a lean agent start; () = the host has no lean start
 	AGENT_REQUIRES_STATUS = False
 	AGENT_DEFAULT_MINUTES = 60	# runtime limit of a job without --limit; None = no limit (and --no-runtime-limit is allowed)
+	AGENT_FIXED_PROMPT = False	# the launcher gives this provider rules and project files as a fixed part
 	AGENT_KEEPS_LOGS = False	# the worker log of an earlier run is renamed, not overwritten, and its path checked for writing
 	QUOTA_ALWAYS_REFRESH = False	# probe the quota anew for every launch
 
@@ -790,6 +791,10 @@ class Provider(object):
 	def agent_environment(self, env, config):
 		"""Return the environment of a child agent (default: unchanged)."""
 		return env
+
+	def agent_cache_environment(self, env, length, root, args=()):
+		"""Return (environment of a job of LENGTH working in ROOT, what was chosen for the prompt cache or "")."""
+		return env, ""
 
 	def service_environment(self, env):
 		"""Return ENV without the variables that belong to one running session of this host: a service outlives that session."""
@@ -871,6 +876,14 @@ class Provider(object):
 	def effort_levels(self, model):
 		"""Return the levels for MODEL, or the CLI's general levels when the model is unknown."""
 		return self.model_effort_levels().get(model, self.EFFORT_LEVELS)
+
+	def agent_first_request(self, log):
+		"""Return {"written", "read"}, the cache tokens of the first request in the LOG of a run, else None."""
+		return None
+
+	def agent_fixed_prompt(self, args, work, text, excludes):
+		"""Return the command ARGS with the fixed part TEXT in the system prompt (only with AGENT_FIXED_PROMPT)."""
+		return args
 
 	def effort_args(self, model, effort):
 		"""Return the CLI arguments for an explicit effort. Auto produces no arguments."""

@@ -124,7 +124,7 @@ class TestKimiQuota(unittest.TestCase):
 	def test_regional_quota_and_cache(self):
 		"""The quota of the regional endpoint is read, cached and stored without secrets."""
 		q = self.probe()
-		self.assertEqual((q["remaining_pct"], q["window"], q["status"], q["source"]), (4.0, "weekly", "exhausted", "kimi-code-usage"))
+		self.assertEqual((q["remaining_pct"], q["window"], q["status"], q["source"]), (4.0, "weekly", "low", "kimi-code-usage"))
 		self.assertEqual([(w["window"], w["remaining_pct"]) for w in q["windows"]], [("5h", 75.0), ("weekly", 4.0), ("monthly", 50.0)])
 		self.assertEqual(q["resets_epoch"], Q._parse_iso_epoch(USAGE["usages"]["limit_7d"]["reset_time"]))
 		request = self.http.call_args.args[0]
@@ -178,7 +178,7 @@ class TestKimiQuota(unittest.TestCase):
 			self.assertEqual(q["status"], "login_required")
 			self.assertNotIn("private-", json.dumps(q))
 		self.http.side_effect = lambda *a, **kw: io.BytesIO(json.dumps(USAGE).encode("utf-8"))
-		self.assertEqual(self.probe(force=True)["status"], "exhausted")
+		self.assertEqual(self.probe(force=True)["status"], "low")
 		self.assertFalse(Q.login_warning(str(self.state), "kimi"))
 
 	def test_malformed_responses_and_reset(self):

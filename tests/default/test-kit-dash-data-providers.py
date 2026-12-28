@@ -62,7 +62,7 @@ def test_claude_usage_numbers():
 	q = _row(F.snapshot())["quota"]
 	assert (q["used_24h_tokens"], q["used_7d_tokens"]) == (133000, 137000), (q["used_24h_tokens"], q["used_7d_tokens"])
 	assert q["used_7d_usd"] > q["used_24h_usd"] > 0
-	assert q["thresholds"] == {"warn_below_pct": 20.0, "block_below_pct": 5.0, "skip_exhausted": True}
+	assert q["thresholds"] == {"warn_below_pct": 5.0, "block_below_pct": 2.0, "skip_exhausted": True}
 
 
 def test_claude_allowance_from_budget():
@@ -115,22 +115,22 @@ def test_api_provider_row():
 
 def test_api_provider_row_exhausted():
 	"""An exhausted allowance shows the used percentage and the status `exhausted` in the API row."""
-	with _with_budget(140000):
+	with _with_budget(139000):
 		row = next(r for r in F.api("/panels/providers", fresh=True)["providers"] if r["id"] == "claude")
-	assert row["quota"]["status"] == "exhausted" and row["quota_view"]["label"].startswith("EXHAUSTED \u00b7 98% used"), row["quota_view"]
+	assert row["quota"]["status"] == "exhausted" and row["quota_view"]["label"].startswith("EXHAUSTED \u00b7 99% used"), row["quota_view"]
 
 
 def test_api_kimi_quota_windows():
 	"""The Kimi row displays the most restrictive plan limit and all cached allowance windows."""
 	windows = [{"window": w, "remaining_pct": pct, "used_pct": 100 - pct, "detail": f"{w}: {pct}% left"}
-	           for w, pct in (("5h", 80), ("weekly", 4), ("monthly", 60))]
+	           for w, pct in (("5h", 80), ("weekly", 1), ("monthly", 60))]
 	probe = dict(windows[1], source="kimi-code-usage", resets_at="", windows=windows)
 	path = os.path.join(F.STATE, "kimi-quota-cache.json")
 	with F.changed_files({path: json.dumps({"fetched_at": F.NOW, "reset_epochs": [], "probe": probe})}):
 		row = next(r for r in F.api("/panels/providers", fresh=True)["providers"] if r["id"] == "kimi")
 	assert row["quota"]["status"] == "exhausted", row
 	view = row["quota_view"]
-	assert view["left_pct"] == 4 and view["color"] == "danger" and view["show_details"], view
+	assert view["left_pct"] == 1 and view["color"] == "danger" and view["show_details"], view
 	assert view["details"] == [w["detail"] for w in windows] + ["kimi-code-usage"], view
 
 

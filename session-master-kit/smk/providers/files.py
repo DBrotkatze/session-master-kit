@@ -1,5 +1,6 @@
 """File helpers of the registry: retrying replace/unlink/open, atomic writes, the file lock and a locked JSON update."""
 import os
+import shutil
 import time
 
 from smk.base import platform_compat as PC
@@ -108,10 +109,33 @@ class file_lock:
 
 
 def keep_damaged(path):
-	"""Move the unreadable state file PATH aside to `<path>.damaged-<time>` so a rewrite does not destroy it; returns the new name or None."""
-	aside = "%s.damaged-%s" % (path, time.strftime("%Y%m%d-%H%M%S"))
+	"""Move the unreadable state file PATH aside to `<path>.damaged-<time>` so a rewrite does not destroy it; a second one of the same
+	second gets -2, -3, ... Returns the new name or None."""
+	return _set_aside(path, PC.replace_atomic)
+
+
+def copy_damaged(path):
+	"""keep_damaged() that leaves PATH in place."""
+	return _set_aside(path, shutil.copy2)
+
+
+def _set_aside(path, transfer):
+	"""TRANSFER(PATH, a free name beside it); the name, or None."""
+	first = aside = "%s.damaged-%s" % (path, time.strftime("%Y%m%d-%H%M%S"))
+	n = 1
 	try:
-		PC.replace_atomic(path, aside)
+		while True:
+			try:
+				os.close(os.open(aside, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))	# reserves the name
+				break
+			except FileExistsError:
+				n += 1
+				aside = "%s-%d" % (first, n)
+		try:
+			transfer(path, aside)
+		except OSError:
+			os.remove(aside)
+			raise
 		return aside
 	except OSError:
 		return None

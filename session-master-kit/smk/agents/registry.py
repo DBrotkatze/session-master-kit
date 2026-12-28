@@ -122,7 +122,7 @@ def unknown_tasks(tasks):
 	return [n for n in tasks or () if "T%d" % n not in values]
 
 
-def agent_add(owner, name, what, status, agent_id=None, me=None, by=None, quiet=False, tasks=None, work_dir=None, job_kind=None, fresh=False, provider=None, model=None, effort=None, prompt="", brief_path=None, context_limit=None, continues=None, est=None, devices=None, *, run_id=None, worker_pid=None, worker_start=None, status_root=None, reservation=None, reasons=None, require_limit=False):
+def agent_add(owner, name, what, status, agent_id=None, me=None, by=None, quiet=False, tasks=None, work_dir=None, job_kind=None, fresh=False, provider=None, model=None, effort=None, prompt="", brief_path=None, context_limit=None, continues=None, est=None, devices=None, *, run_id=None, worker_pid=None, worker_start=None, status_root=None, reservation=None, reasons=None, require_limit=False, length=None):
 	"""tasks (10.2.0): task numbers the agent works on; kept from an earlier entry of the same agent when not given, else read from the
 	job name or the description (infer_tasks; entry field tasks_from). job_kind: the brief's kind (agent-done default kind).
 	work_dir: absolute path of the agent's work folder (`archive` removes it); kept from an earlier entry when not given.
@@ -239,7 +239,7 @@ def agent_add(owner, name, what, status, agent_id=None, me=None, by=None, quiet=
 			entry["added"] = prev[0].get("added", entry["added"])
 			# A task link updates the same run. Keep the launch evidence used by model resolution and liveness checks.
 			for key in ("manual_devices", "agent_run", "launcher_pid", "launcher_lstart", "worker_pid", "worker_lstart", "worker_exit",
-			            "worker_rc", "worker_seconds", "worker_tokens", "pending_history", "external", "log", "followup_from", "followups", "requested_model", "observed_model", "launch_effort", "observed_effort"):
+			            "worker_rc", "worker_seconds", "worker_tokens", "pending_history", "external", "detached", "mail_run", "log", "followup_from", "followups", "requested_model", "observed_model", "launch_effort", "observed_effort"):
 				if key in prev[0]:
 					entry[key] = prev[0][key]
 			if entry.get("external") or entry.get("agent_run") or run_id:
@@ -276,12 +276,20 @@ def agent_add(owner, name, what, status, agent_id=None, me=None, by=None, quiet=
 		entry["project_id"] = project_for_tasks(tl, status_files.entry_key(prev[0]) if prev else target if status else None)
 		if prior_run.get("run_id") == entry["run_id"] and status_files.entry_key(prior_run) == entry["project_id"]:
 			entry["project_id"] = prior_run.get("project_id", "home")	# the ledger has the run under the key that the entry was recorded with
+		if run_id and _submod("ledger").ledger_mode():	# refused before the row is saved: the ledger would refuse it afterwards
+			from smk.ledger import revisions
+			held = revisions.load(LEDGER, fresh=True).values.get("R:" + run_id) or {}
+			if held.get("agent", name) != name or held.get("project_id", entry["project_id"]) != entry["project_id"]:
+				raise KitError(f"agent-add: run ID {run_id} belongs to another job")
 		if entry.get("external") and prev and (entry["project_id"] != prior_run.get("project_id", "home")
 		                                       or name != prior_run.get("agent") or status != prior_run.get("status")):
 			raise KitError("agent-add: external run belongs to a different job or project")
 		jk = job_kind or next((p["job_kind"] for p in prev if p.get("job_kind")), None)
 		if jk:
 			entry["job_kind"] = jk
+		job_size = length or next((p["length"] for p in prev if p.get("length")), None)
+		if job_size:
+			entry["length"] = job_size
 		wd = work_dir or next((p["work_dir"] for p in prev if p.get("work_dir")), None)
 		if wd:
 			entry["work_dir"] = wd
@@ -365,14 +373,19 @@ def _ledger_file():
 LEDGER = _ledger_file()
 
 
-def task_category(tasks):
-	"""Category of the first of TASKS that has one in the tasks ledger, else None (never raises)."""
+def task_categories(tasks):
+	"""The category of each of TASKS in the tasks ledger, None for one without (never raises)."""
 	try:
 		ledger = _submod("ledger")
 		facts = ledger.task_facts(ledger.ledger_events(False))
-		return next((facts[n]["category"] for n in tasks if facts.get(n, {}).get("category")), None)
+		return [facts.get(n, {}).get("category") for n in tasks]
 	except Exception:
-		return None
+		return [None] * len(tasks)
+
+
+def task_category(tasks):
+	"""Category of the first of TASKS that has one in the tasks ledger, else None (never raises)."""
+	return next(filter(None, task_categories(tasks)), None)
 
 
 def agent_runs(rows=None):

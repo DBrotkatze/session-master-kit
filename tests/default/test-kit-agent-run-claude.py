@@ -45,6 +45,7 @@ resume = "--resume" in args
 if resume:
 	assert args[args.index("--resume") + 1] == os.environ["FAKE_SESSION"]
 (work / "argv.json").write_text(json.dumps(args))
+(work / "ttl.json").write_text(json.dumps(os.environ.get("CLAUDE_CODE_PROMPT_CACHE_TTL")))
 (work / "names.json").write_text(json.dumps(sorted(n for n in os.environ if n.startswith(("ZZ_", "OPENAI_")))))
 print("diagnostic", file=sys.stderr)
 if mode == "sleep":
@@ -102,6 +103,7 @@ class AgentRunClaude(unittest.TestCase):
 		                CLAUDE_CODE_MESSAGING_TOKEN="t", CLAUDE_CODE_CHILD_SESSION="1", AI_AGENT="x",
 		                CLAUDE_CODE_OAUTH_TOKEN="subscription", ANTHROPIC_API_KEY="sk-test")
 		self.env["EXPECT_RAG"] = self.env["EXPECT_INDEX"] = self.env["SESSION_MASTER_RAG_DIR"]
+		self.env["CLAUDE_CONFIG_DIR"] = str(self.root / "claude-config")
 		self.fake("claude", FAKE)
 		self.fake("git", "import sys\nsys.exit(7)\n")
 
@@ -338,19 +340,114 @@ class AgentRunClaude(unittest.TestCase):
 			with self.assertRaisesRegex(ValueError, "only supported for Claude"):
 				provider.agent_start({}, str(self.root), tools=["WebFetch"])
 
-	def test_launch_mode_default(self):
-		"""Claude starts separate processes by default; a saved choice wins and other providers keep their defaults."""
-		sys.path.insert(0, str(KIT))
+	def models(self):
+		"""The launch settings module of the copied kit."""
+		sys.path.insert(0, str(self.kit))
 		try:
-			from smk.providers.models import agent_launch_mode
+			from smk.providers import models
 		finally:
-			sys.path.remove(str(KIT))
-		self.assertEqual(agent_launch_mode("claude", {}), "process")
-		self.assertEqual(agent_launch_mode("claude", {"agent_launch_modes": {"gpt": "process"}}), "process")
-		for mode in ("auto", "native_fresh", "native_inherited"):
-			self.assertEqual(agent_launch_mode("claude", {"agent_launch_modes": {"claude": mode}}), mode)
-		self.assertEqual(agent_launch_mode("claude", {"agent_launch_modes": {"claude": "bogus"}}), "process")
-		self.assertEqual((agent_launch_mode("gpt", {}), agent_launch_mode("gemini", {})), ("native_fresh", "auto"))
+			sys.path.pop(0)
+		return models
+
+	def test_launch_mode_default(self):
+		"""Without a saved value each length has its own built-in mode."""
+		m = self.models()
+		for pid, short, long in (("claude", "process", "process"), ("gpt", "native_fresh", "process"), ("gemini", "auto", "auto")):
+			self.assertEqual(m.agent_launch_modes(pid, {}), {"short": short, "long": long}, pid)
+			self.assertEqual(m.agent_launch_mode(pid, {}), long, "unknown length is long")
+			self.assertEqual(m.agent_launch_mode(pid, {}, "short"), short)
+
+	def test_launch_mode_forms(self):
+		"""A single saved value counts for both lengths; the new form names one value per length."""
+		m = self.models()
+		for mode in m.AGENT_LAUNCH_MODES:
+			self.assertEqual(m.agent_launch_modes("gpt", {"agent_launch_modes": {"gpt": mode}}), {"short": mode, "long": mode})
+		saved = {"agent_launch_modes": {"gpt": {"short": "process"}, "claude": {"short": "auto", "long": "bogus"}, "gemini": "bogus"}}
+		self.assertEqual(m.agent_launch_modes("gpt", saved), {"short": "process", "long": "process"})
+		self.assertEqual(m.agent_launch_modes("claude", saved), {"short": "auto", "long": "process"})
+		self.assertEqual(m.agent_launch_modes("gemini", saved), {"short": "auto", "long": "auto"})
+
+	def test_launch_mode_project_and_dashboard_merge(self):
+		"""A saved value of one length keeps the other length of the project's single value."""
+		m = self.models()
+		(self.state / "general-settings.json").write_text(json.dumps({"agent_launch_modes": {"gpt": {"short": "process"}}}), encoding="utf-8")
+		config = {"general_settings": {"agent_launch_modes": {"gpt": "native_inherited"}}}
+		self.assertEqual(m.agent_launch_modes("gpt", m.saved_settings(str(self.state), config)), {"short": "process", "long": "native_inherited"})
+
+	def test_job_length(self):
+		"""Read-only and small text kinds are short, everything else and unknown is long, an explicit length wins."""
+		m = self.models()
+		for kind, want in (("sweep", "short"), ("translate", "short"), ("summary", "short"), ("lookup", "short"), ("text", "short"),
+		                   ("sweep,text", "short"), ("sweep,test", "long"), ("code", "long"), ("review", "long"), ("docs", "long"), (None, "long"), ("", "long")):
+			self.assertEqual(m.job_length(None, kind)[0], want, kind)
+		self.assertEqual(m.job_length("short", "code"), ("short", "--length"))
+		self.assertEqual(m.job_length("long", "sweep"), ("long", "--length"))
+
+	def ttl(self):
+		"""The cache lifetime the fake saw in its environment."""
+		return json.loads((self.work / "ttl.json").read_text(encoding="utf-8"))
+
+	def test_cache_lifetime_by_length(self):
+		"""A short job asks for the 5 minute cache, a long one keeps the program's default; the launcher says why."""
+		for job, options, want, said in (("a", ["--kind", "sweep"], "5m", "short job (kind sweep)"), ("b", ["--kind", "code"], None, "long job (kind code)"),
+		                                 ("c", [], None, "long job (kind unknown)"), ("d", ["--kind", "code", "--length", "short"], "5m", "short job (--length)"),
+		                                 ("e", ["--kind", "sweep", "--length", "long"], None, "long job (--length)")):
+			self.work = self.state / "agents" / job
+			result = self.run_job(job, str(self.brief), "--provider", "claude", "--task", "1", *options)
+			self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+			self.assertEqual(self.ttl(), want, job)
+			self.assertIn(said, result.stderr, job)
+
+	def test_follow_up_keeps_length(self):
+		"""A follow-up has the length of the run it continues and takes no new one."""
+		self.assertEqual(self.run_job("job", str(self.brief), "--provider", "claude", "--task", "1", "--kind", "sweep").returncode, 0)
+		(self.work / "ttl.json").unlink()
+		result = self.run_job("--follow-up", "job", str(self.brief))
+		self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+		self.assertEqual(self.ttl(), "5m")
+		self.assertEqual(self.run_job("--follow-up", "job", str(self.brief), "--length", "long").returncode, 2)
+
+	def test_users_cache_lifetime_wins(self):
+		"""A lifetime set in the environment or in a settings file is not changed."""
+		self.env["CLAUDE_CODE_PROMPT_CACHE_TTL"] = "1h"
+		self.assertEqual(self.run_job("job", str(self.brief), "--provider", "claude", "--task", "1", "--length", "short").returncode, 0)
+		self.assertEqual(self.ttl(), "1h")
+		del self.env["CLAUDE_CODE_PROMPT_CACHE_TTL"]
+		for number, (place, doc) in enumerate(((self.root / "claude-config" / "settings.json", {"promptCacheTtl": "1h"}),
+		                                       (self.root / ".claude" / "settings.local.json", {"env": {"ENABLE_PROMPT_CACHING_1H": "1"}}))):
+			place.parent.mkdir(exist_ok=True)
+			place.write_text(json.dumps(doc), encoding="utf-8")
+			self.work = self.state / "agents" / f"set{number}"
+			result = self.run_job(f"set{number}", str(self.brief), "--provider", "claude", "--task", "1", "--length", "short")
+			self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+			self.assertIsNone(self.ttl(), place)
+			place.unlink()
+
+	def test_cache_lifetime_of_the_settings_an_added_project_gets(self):
+		"""Its job runs with the home's settings file and without the settings of its own folder."""
+		other = tempfile.TemporaryDirectory()
+		self.addCleanup(other.cleanup)
+		own, home = Path(other.name).resolve() / ".claude" / "settings.json", self.root / ".claude" / "settings.json"
+		for path in (own, home):
+			path.parent.mkdir(exist_ok=True)
+		self.fake("claude", FAKE.replace('"--setting-sources", ', "").replace(
+			'assert args[args.index("--settings") + 1] == str(work / "mail" / "settings.json"), args\n', ""))
+		config = {"projects": {"other": {"folder": str(own.parent.parent)}}}
+		self.env.update(SESSION_MASTER_PROJECT_ID="other", EXPECT_INDEX=os.path.join(self.env["SESSION_MASTER_RAG_DIR"], "projects", "other"))
+		for job, chosen, want in (("homes", home, None), ("owns", own, "5m")):
+			for path in (own, home):
+				path.write_text(json.dumps({"promptCacheTtl": "1h"} if path == chosen else {}), encoding="utf-8")
+			self.work = self.state / "agents" / job
+			result = self.run_job(job, str(self.brief), "--provider", "claude", "--project", "other", "--length", "short", config=config)
+			err = self.work / "claude.stderr.log"
+			self.assertEqual(result.returncode, 0, result.stdout + result.stderr + (err.read_text() if err.is_file() else ""))
+			self.assertEqual(self.ttl(), want, job)
+
+	def test_cache_lifetime_of_a_parent_job_is_not_inherited(self):
+		"""A long job started by a short one does not take its parent's 5 minutes for the user's choice."""
+		self.env.update(CLAUDE_CODE_PROMPT_CACHE_TTL="5m", SMK_PROMPT_CACHE_TTL="5m")
+		self.assertEqual(self.run_job("job", str(self.brief), "--provider", "claude", "--task", "1", "--length", "long").returncode, 0)
+		self.assertIsNone(self.ttl())
 
 	def test_brief_advises_process_until_saved(self):
 		"""Briefs for Claude name agent-run by default and honour a saved native choice."""

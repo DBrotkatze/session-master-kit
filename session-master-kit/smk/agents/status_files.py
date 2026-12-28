@@ -7,6 +7,7 @@ import sys
 import time
 
 from smk.base import once
+from smk.base import reuse
 from smk.base import timefmt
 from smk.base.errors import KitError
 from smk.base.flat import submod as _submod
@@ -361,16 +362,46 @@ def _located(p, strict):
 		return _resolve_place(e, p, strict)
 	key = p if e is None else (p, e.get("project_id"), str(e.get("tasks")), e.get("status_base"),
 	                           bool(e.get("done") or e.get("archived") or e.get("ended")))
-	return once.listed(("status", e is None, key), lambda: _resolve_place(e, p, False))
+	return once.listed(("status", e is None, key), lambda: _placed(e, p, key))
+
+
+_PLACED = (None, {})	# (what the found places depend on, place by entry): a long-running reader keeps them between its reads
+
+
+def _placed(e, p, key):
+	"""_resolve_place() of the entry E; in a long-running reader the same answer while no status folder gained or lost a name."""
+	global _PLACED
+	if not reuse.active() or e is None or os.path.isabs(p) or not _added() or not _in_status_folder(p):
+		return _resolve_place(e, p, False)
+	state = once.listed("status places", _places_state)	# taken before the first lookup: a later change is seen by the next read
+	kept = _PLACED	# other threads replace it as a whole
+	if kept[0] is not state:	# compared once per read, not once per entry
+		kept = _PLACED = (state, kept[1] if kept[0] == state else {})
+	found = kept[1].get(key)
+	if found is None:
+		found = kept[1][key] = _resolve_place(e, p, False)
+	return found
+
+
+def _places_state():
+	"""All that _resolve_place() of a relative status path reads besides the entry: the names in the status folders and their archives
+	(a folder's time changes with them), the projects and the task owners of the ledger."""
+	folders = [os.path.join(home.PROJECTS.folder(key) if key != "home" else home.REPO, _status_rel()) for key in ["home", *_added()]]
+	for _, folder in status_dirs():
+		archive = os.path.join(folder, "archive")
+		folders += [folder, archive, *(os.path.join(archive, month) for month in once.shared(("archive-months", archive), lambda: _months(archive)))]
+	return (tuple((folder, *reuse.stamp(folder)) for folder in folders), tuple((k, row["folder"]) for k, row in home.PROJECTS.rows.items()),
+	        home.REPO, once.listed("task owners", _owners))
 
 
 def _resolve_place(e, p, strict):
 	"""_located() of the path P of the entry E (None: a plain path)."""
 	archive = e is not None and not strict and bool(e.get("done") or e.get("archived") or e.get("ended"))
 	if os.path.isabs(p):
-		return (archive and _added() and _archived(p) or p), p
+		return (archive and _archived(p) or p), p
 	if e is None or not _added():
-		return (os.path.join(home.REPO, p),) * 2
+		path = os.path.join(home.REPO, p)
+		return (archive and _archived(path) or path), path
 	found, path = _found(e, archive)
 	if len(found) > 1:
 		text = "status file %s is in the projects %s" % (p, ", ".join(key for key, _, _ in found))
@@ -447,8 +478,8 @@ def status_base(status, prior=None):
 	return prior.get("status_base") if prior and prior.get("status") == status else home.PROJECTS.folder("home")
 
 
-def _status_lines(p, nbytes=16384):
-	"""Last lines of a status file (reads only its tail)."""
+def _status_lines(p, nbytes=16384, strict=False):
+	"""Last lines of a status file (reads only its tail). STRICT: a file that is there and cannot be read raises."""
 	p = status_abspath(p)
 	if not p:
 		return []
@@ -458,7 +489,11 @@ def _status_lines(p, nbytes=16384):
 			size = f.tell()
 			f.seek(max(0, size - nbytes))
 			return [l.rstrip() for l in f.read(nbytes).decode("utf-8", "replace").splitlines()]
+	except FileNotFoundError:
+		return []
 	except Exception:
+		if strict:
+			raise
 		return []
 
 
@@ -720,6 +755,9 @@ def collect_status(job, root, status, *, key="home", force=False, dry=False):
 			kept = PC.checked_write_path("%s.prev-%s.md" % (os.path.splitext(dst)[0], hashlib.sha256(old).hexdigest()[:12]))
 			if not os.path.exists(kept):
 				PC.state_files().write_file(kept, old)
+			with open(kept, "rb") as copy:
+				if copy.read() != old:
+					raise FileExistsError(f"{kept} does not hold the earlier report: {dst} is not replaced")
 
 	def exclusive(tmp, path):
 		"""A concurrent creator wins even after the existence check."""

@@ -43,6 +43,22 @@ def prepare(work):
 			PC.replace_atomic(path, box / "unconfirmed" / path.name)
 	for path in (box / "new").glob("*.msg"):
 		PC.replace_atomic(path, box / "late" / path.name)
+	stranded = 0
+	for path in (box / "next").glob("*.msg"):
+		mark = Path(str(path) + ".by")
+		try:
+			holder = int(mark.read_text(encoding="utf-8"))
+		except (FileNotFoundError, ValueError):
+			holder = None	# interrupted before the mark
+		except OSError:	# not readable now: the holder may live
+			continue
+		if holder != os.getpid() and (holder is None or PC.pid_alive(holder) is False):
+			PC.replace_atomic(path, box / "unconfirmed" / path.name)
+			mark.unlink(missing_ok=True)
+			stranded += 1
+	if stranded:
+		print("agent message: %d of an interrupted follow-up, delivery not confirmed: check before sending again (%s)"
+		      % (stranded, box / "unconfirmed"), file=sys.stderr)
 	return box
 
 
@@ -108,6 +124,7 @@ def carry(box, run):
 			os.rename(path, held)
 		except OSError:
 			continue	# a reader or the sender took it
+		Path(str(held) + ".by").write_text(str(os.getpid()), encoding="utf-8")
 		try:
 			text = held.read_bytes().decode("utf-8")
 			if not text.strip() or _size(text) > MAX_MESSAGE:
@@ -125,6 +142,7 @@ def settle(rows, delivered):
 		held = row["mail"]
 		target = held.parent.parent / ("done" if delivered else "late") / held.name
 		PC.replace_atomic(held, target)
+		Path(str(held) + ".by").unlink(missing_ok=True)
 		if delivered:
 			Path(str(target) + ".at").write_text("%s in a follow-up run\n" % time.strftime("%Y-%m-%d %H:%M:%S"), encoding="utf-8")
 

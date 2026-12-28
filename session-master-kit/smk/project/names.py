@@ -212,6 +212,19 @@ def add(project, kit_dir, name, aliases=(), folder=None):
 	paths = config_mod.config_paths(project, kit_dir)
 	if not paths:
 		raise KitError("there is no settings file to store the project in")
+	from smk.base import side_files
+	with side_files.lock(paths[-1]):	# from the read to the write: two adds keep both
+		return _add(project, kit_dir, paths, name, aliases, folder)
+
+
+def _add(project, kit_dir, paths, name, aliases, folder):
+	"""The reading, merging and replacing of add()."""
+	for p in paths:
+		try:
+			if not isinstance(config_mod.json5_load(p), dict):
+				raise ValueError("not an object")
+		except (OSError, ValueError) as ex:
+			raise KitError("the settings file %s is not readable (%s); nothing was changed" % (p, str(ex)[:120]))
 	merged = config_mod.load_config(project, kit_dir)
 	listed = Names(merged, project)
 	row = listed.find(name, folders=False)

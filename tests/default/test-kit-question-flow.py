@@ -6,6 +6,8 @@ import contextlib
 import io
 import json
 import os
+import subprocess
+import threading
 import sys
 import time
 import unittest
@@ -14,6 +16,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import kit as tkit  # noqa: E402,F401  (shared test helper; a direct run gets folders of its own)
 import dashfix as F
 from dash_request import Client
+import fixture_cli
 sys.path.pop(0)
 
 # name: (turn, master_replied). The page shows:
@@ -49,17 +52,30 @@ CHANGES = {
 }
 
 
+_RUN = subprocess.run
+
+
+def writers_here(cmd, **options):
+	"""The dashboard's one-shot writer (`python -I -c SCRIPT KIT`) runs in this process; every other program really starts."""
+	if list(cmd[1:3]) == ["-I", "-c"] and threading.current_thread() is threading.main_thread():
+		return fixture_cli.code(cmd[3], cmd[4:], **options)
+	return _RUN(cmd, **options)
+
+
 class QuestionFlow(unittest.TestCase):
 	"""One isolated project with real ledger files; each case uses a question of its own."""
 
 	@classmethod
 	def setUpClass(cls):
 		"""Build the fixture and an in-memory dashboard client."""
-		F.build()
+		F.build(data=False)
 		isolated = patch.dict(os.environ, F.ENV)
 		isolated.start()
 		cls.addClassCleanup(isolated.stop)
 		cls.client = Client(F.KIT)
+		writers = patch.object(subprocess, "run", writers_here)
+		writers.start()
+		cls.addClassCleanup(writers.stop)
 		cls.ledger = cls.client.api.D.M._submod("ledger")
 
 	@classmethod
@@ -576,4 +592,4 @@ class QuestionFlow(unittest.TestCase):
 
 
 if __name__ == "__main__":
-	unittest.main()
+	unittest.main(failfast=True)

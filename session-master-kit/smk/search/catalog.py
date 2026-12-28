@@ -18,6 +18,11 @@ DEFAULTS = {
 EXAMPLE = re.compile(r"(?<![\w./-])(?:\./)?((?:[\w.-]+/)*[\w.-]+\.\w+)\b")
 DATED = re.compile(r"(?<!\d)20\d\d[-_]?\d\d[-_]?\d\d(?!\d)")
 FULL_SECONDS = 600  # `index --quick` reads every file again when the last full read is older than this
+FILE_STATE = "create table if not exists file_state(key text primary key, state text, stamp text)"
+CATALOG_FILES = "create table if not exists catalog_files(role, path, stamp, first, last, primary key(role,path))"
+CATALOG = ("create virtual table if not exists catalog using fts5(name, body, role unindexed, path unindexed, "
+           "line unindexed, day unindexed, tokenize='porter unicode61')")
+SCHEMA = ";".join((FILE_STATE, CATALOG_FILES, CATALOG))
 RACY_NS = 3_000_000_000  # a file changed this recently may change again with the same times (coarse disk clocks): not trusted
 
 
@@ -30,7 +35,7 @@ class Snapshot:
 
     def __init__(self, db, quick, rebuild=False):
         """Load the records; a run that is not quick, rebuilds the index or is due for a full read trusts none of them."""
-        db.execute("create table if not exists file_state(key text primary key, state text, stamp text)")
+        db.execute(FILE_STATE)
         self.db = db
         self.now = time.time()
         self.start = time.time_ns()  # taken before any file is looked at
@@ -188,9 +193,8 @@ def update(db, root, project, sources, paths, metrics, snapshot=None):
     if not prior or prior[0] != sig:
         if paths is not None:
             raise ValueError("full scan required after a search source change")
-        db.execute("create table if not exists catalog_files(role, path, stamp, first, last, primary key(role,path))")
-        db.execute("create virtual table if not exists catalog using fts5(name, body, role unindexed, path unindexed, "
-                   "line unindexed, day unindexed, tokenize='porter unicode61')")
+        db.execute(CATALOG_FILES)
+        db.execute(CATALOG)
         db.execute("delete from catalog")
         db.execute("delete from catalog_files")
         db.execute("insert or replace into meta values('catalog', ?)", (sig,))

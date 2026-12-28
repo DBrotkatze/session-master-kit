@@ -16,7 +16,7 @@ import time
 
 from provider_base import Provider
 from smk import project
-from smk.base import side_files
+from smk.base import reuse, side_files
 from smk.session import identity
 from smk.providers.compact_advice import compact_advice as _compact_advice
 
@@ -107,7 +107,10 @@ class ClaudeProvider(Provider):
 	CHART_LABEL = "Claude Code"
 	DEFAULT_RULE = {
 		"complexity": "very_high",
-		"instructions": "Most suitable for complex architecture and multi-file refactors",
+		"instructions": "Very suitable for session master (top tier) and coding tasks (mid tier). Most suitable for complex architecture and multi-file refactors.",
+		"master_context": 500000,
+		"agent_context": 230000,
+		"research_context": "max",
 	}
 	HELPER_PRIORITY = 2
 	SKILL_PATH = ".claude/skills/handover-session-master/SKILL.md"
@@ -896,8 +899,10 @@ class ClaudeProvider(Provider):
 		return Provider.quota_error(self, record)
 
 	def quota_offline(self, quota, now):
-		"""Return the rate-limit records of the Claude Code transcripts (no CLI, no network)."""
-		return self._probe_claude_native(quota, now=now)
+		"""Return the rate-limit records of the Claude Code transcripts (no CLI, no network). A long-running reader (within
+		reuse.on) keeps the answer 30 s: finding the newest transcripts asks the file system for every one of them."""
+		home = os.path.expanduser(os.environ.get("CLAUDE_CONFIG_DIR") or "~/.claude")
+		return reuse.kept(("claude-native-quota", home), None, lambda: self._probe_claude_native(quota, now=now), max_age=30)
 
 	def _map_claude_rate_limit_window(self, rl_type, text=""):
 		"""Map a Claude rate-limit type or message to a window name (weekly, 5h, daily, monthly)."""
@@ -1146,7 +1151,7 @@ class ClaudeProvider(Provider):
 		try:
 			os.makedirs(state_dir, exist_ok=True)
 			argv = [cli, "-p", "/usage", "--output-format", "json", "--no-session-persistence", "--safe-mode"]
-			proc = quota.PC.run_shell_capture(argv, 20, cwd=state_dir)
+			proc = quota.PC.run_shell_capture(argv, 60, cwd=state_dir)	# about 10 s of processor time: a busy machine needs far longer
 			if quota._auth_error(getattr(proc, "stderr", ""), proc.stdout):
 				failure = self.login_required("claude-usage")
 				doc = {}
@@ -1652,6 +1657,50 @@ class ClaudeProvider(Provider):
 			args += ["--append-system-prompt-file", path]
 		return args
 
+	AGENT_FIXED_PROMPT = True
+
+	def agent_first_request(self, log):
+		"""-> {"written", "read"}: the cache tokens of the first request in the stream LOG of a run, else None."""
+		try:
+			with open(log, encoding="utf-8", errors="replace") as f:
+				for line in f:
+					try:
+						doc = json.loads(line)
+					except ValueError:
+						continue
+					for row in doc if isinstance(doc, list) else [doc]:	# --verbose: one array of all messages
+						try:
+							usage = row["message"]["usage"]
+							if row.get("type") == "assistant" and not row.get("parent_tool_use_id"):
+								return {"written": int(usage.get("cache_creation_input_tokens") or 0),
+								        "read": int(usage.get("cache_read_input_tokens") or 0)}
+						except (ValueError, KeyError, TypeError, AttributeError):
+							continue
+		except OSError:
+			pass
+		return None
+
+	def agent_fixed_prompt(self, args, work, text, excludes):
+		"""Put TEXT, the same for every job of a project and kind, into the system prompt, ahead of everything of the job; EXCLUDES:
+		instruction files the host must not load (their content is in TEXT). They go into the settings file of the run."""
+		path = os.path.join(work, self.AGENT_OUTPUTS[3])
+		self.P.write_atomic(path, text.encode("utf-8"))
+		args = list(args)
+		if "--append-system-prompt-file" not in args:
+			args += ["--append-system-prompt-file", path]
+		if excludes:
+			target = os.path.join(work, self.AGENT_OUTPUTS[2])
+			settings = {}
+			if "--settings" in args:
+				at = args.index("--settings")
+				with open(args[at + 1], encoding="utf-8") as src:
+					settings = json.load(src)
+				args = args[:at] + args[at + 2:]
+			settings["claudeMdExcludes"] = settings.get("claudeMdExcludes", []) + excludes
+			self.P.write_atomic(target, json.dumps(settings, indent="\t").encode("utf-8"))
+			args += ["--settings", target]
+		return args
+
 	@staticmethod
 	def _saved_line(work, name):
 		"""Return the text of the file NAME in WORK ("" without one)."""
@@ -1683,6 +1732,43 @@ class ClaudeProvider(Provider):
 		if not (isinstance(keys, dict) and keys.get(self.NAME) is True):
 			env = {k: v for k, v in env.items() if k not in self._AGENT_ENV_KEYS}
 		return env
+
+	_CACHE_TTL = "CLAUDE_CODE_PROMPT_CACHE_TTL"
+	_CACHE_TTL_OWN = "SMK_PROMPT_CACHE_TTL"	# names the value the kit set, so that a job started by this one does not take it for the user's
+	_CACHE_CHOICES = (_CACHE_TTL, "ENABLE_PROMPT_CACHING_1H", "FORCE_PROMPT_CACHING_5M")
+
+	def agent_cache_environment(self, env, length, root, args=()):
+		"""A short job asks for the 5 minute prompt cache; a long one keeps the program's default. A lifetime the user chose, in the
+		environment or in a settings file (promptCacheTtl or one of the variables under "env"), is never changed. The settings
+		files are those the child of ARGS loads: its --settings file, and with --setting-sources user none of the folder ROOT."""
+		env = dict(env)
+		if env.pop(self._CACHE_TTL_OWN, None) == env.get(self._CACHE_TTL):
+			env.pop(self._CACHE_TTL, None)
+		if any(env.get(name) for name in self._CACHE_CHOICES) or any(map(self._chooses_cache, self._loaded_settings(args, root))):
+			return env, "prompt cache lifetime as the user set it"
+		if length != "short":
+			return env, "prompt cache lifetime of the program"
+		env[self._CACHE_TTL] = env[self._CACHE_TTL_OWN] = "5m"
+		return env, "prompt cache 5 minutes"
+
+	def _loaded_settings(self, args, root):
+		"""The settings files of a child started with ARGS in ROOT."""
+		files = self.settings_files(str(root))
+		if "--setting-sources" in args:	# "user": the folder's own files are left out
+			files = files[2:]
+		return files + [value for flag, value in zip(args, args[1:]) if flag == "--settings"]
+
+	def _chooses_cache(self, path):
+		"""True when the settings file PATH chooses a prompt cache lifetime."""
+		try:
+			with open(path, encoding="utf-8-sig") as f:
+				doc = json.load(f)
+		except (OSError, ValueError):
+			return False
+		if not isinstance(doc, dict):
+			return False
+		env = doc.get("env")
+		return "promptCacheTtl" in doc or isinstance(env, dict) and any(name in env for name in self._CACHE_CHOICES)
 
 	@staticmethod
 	def _agent_results(lines):

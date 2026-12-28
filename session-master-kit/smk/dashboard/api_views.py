@@ -29,7 +29,6 @@ PANELS = (
 	("models", "Agent results by model", lambda snap, args: {"rows": snap.get("model_feedback") or []}),
 	("processes", "Processes", api_panels._panel_processes),
 	("locks", "File locks", api_panels._panel_locks),
-	("savings", "Guard savings", api_panels._panel_savings),
 	("sqlite", "SQLite", api_panels._panel_sqlite),
 	("refusals", "Safety refusals by agent", api_panels._panel_refusals),
 	("test-timings", "Test and CI durations", api_panels._panel_test_timings),
@@ -39,7 +38,7 @@ PANELS = (
 )
 _PANEL_BY_ID = {pid: fn for pid, _title, fn in PANELS}
 LIVE_PANELS = ("context", "tasks", "questions", "processes", "locks", "refusals", "speed", "test-timings", "ledger", "projects")
-_VIEW_PANELS = (set(_PANEL_BY_ID) - {"usage", "savings"}) | {"usage-recent", "usage-history", "task-loop", "queue"}
+_VIEW_PANELS = (set(_PANEL_BY_ID) - {"usage"}) | {"usage-recent", "usage-history", "task-loop", "queue"}
 _PROJECT_PANELS = _VIEW_PANELS - {"providers", "notes", "ledger", "task-loop", "projects", "speed", "queue"}
 _VIEW_OPTIONS = {
 	"height": ("small", "medium", "large", "extra_large"), "wide": bool, "limit": int,
@@ -49,7 +48,7 @@ _VIEW_OPTIONS = {
 _USAGE_VIEW_OPTIONS = {"range": tuple(row[0] for row in api_core.USAGE_RANGES), "provider": "providers", "mode": ("fresh", "all")}
 _PANEL_VIEW_OPTIONS = {
 	"context": {"subagentsLimit": int, "inboxLimit": int, "showSubagents": bool},
-	"efficiency": {"showDetails": bool, "showColdCache": bool, "showSavings": bool},
+	"efficiency": {"showDetails": bool, "showColdCache": bool},
 	"providers": {"showAll": bool, "settingsOpen": bool, "showUsage": bool},
 	"usage-recent": _USAGE_VIEW_OPTIONS, "usage-history": _USAGE_VIEW_OPTIONS,
 	"activities": {"range": ("24h", "7d", "30d", "all"), "model": "digest"},
@@ -191,7 +190,7 @@ def sqlite_probe(probes, project):
 
 
 # Their numbers cannot be told apart in the page: the answer carries one variant per project. The other panels' rows carry `project_id`.
-PER_PROJECT_PANELS = {"efficiency", "savings", "usage", "task-groups", "agents", "activities", "models", "sqlite"}
+PER_PROJECT_PANELS = {"efficiency", "usage", "task-groups", "agents", "activities", "models", "sqlite"}
 
 
 def project_data(snap, ids, ctx):

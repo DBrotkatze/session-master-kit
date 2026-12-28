@@ -173,7 +173,6 @@ for what, text, needles in (
 	("SQLite: avg column and detail rows", PAGE + APP, ["<th>Avg</th>", "db.avg_query_ms", "Live read probe", "WAL ", "freelist", "Last query", "db.error"]),
 	("project filter covers questions and completed tasks (no project = repository project)", APP + PAGE, ["recentShown()", "questionsShown()", "projectOf(x)"]),
 	("sorting of groups, agents, usage by provider and databases", APP + PAGE, ["'task-groups': { def", "agents: { def", "providers: { def", "sqlite: { def", "sorted(q().dbs, 'sqlite')"]),
-	("guard savings are part of the Efficiency card", APP + PAGE, ["also: ['savings']", "extra('savings')", "showSavings"]),
 	("Reopen only in the task dialog, after a confirmation", APP + PAGE, ["reopenTask(modal.task)", "askConfirm('Reopen T'"]),
 	("T273 item 13: confirmations use the page's own dialog; restart/shutdown keep their server calls and tokens",
 	 APP + PAGE, ["modal.kind === 'confirm'", "confirmGo()", "askConfirm('Restart dashboard'", "askConfirm('Shut down dashboard'", "askConfirm('Reset layout'", "loadDefaultRules()",
@@ -205,16 +204,14 @@ for what, text, needles in (
 	ok(all(n in text for n in needles), "parity: " + what)
 
 tiers = PAGE.split("modal.kind === 'tiers'", 1)[1].split("</form>", 1)[0]
-ok(PAGE.count("setAgentLaunchMode(") == 1 and "setAgentLaunchMode(modal.pc.id, $event.target)" in tiers and
-   "agent_launch_modes[modal.pc.id]" in tiers and "agent_launch_modes: { [id]: select.value }" in APP,
-   "only the provider's tier dialog reads and saves its launch preference")
-ok(all(part in tiers for part in ('for="agent-launch"', 'id="agent-launch"', 'aria-describedby="agent-launch-help"',
-                                   'id="agent-launch-help"', 'value="auto"', 'value="native_fresh"',
-                                   'value="native_inherited"', 'value="process"')) and 'select:not(#agent-launch)' in APP,
-   "the labeled launch selector saves independently of unsaved model changes")
-ok(all(f'value="{mode}" :disabled="!(modal.pc.native_agent_modes || []).includes({mode!r})"' in tiers
-       for mode in ("native_fresh", "native_inherited")),
-   "each native launch option checks its provider capability")
+ok(PAGE.count("setAgentLaunchMode(") == 1 and "setAgentLaunchMode(modal.pc.id, length, $event.target)" in tiers and
+   "agent_launch_modes[modal.pc.id][length]" in tiers and "agent_launch_modes: { [id]: { [length]: select.value } }" in APP,
+   "only the provider's tier dialog reads and saves its launch preferences")
+ok(all(part in tiers for part in ("['short','Short tasks',", "['long','Long tasks',", ":for=\"'agent-launch-' + length\"", ":id=\"'agent-launch-' + length\"",
+                                  ":aria-describedby=\"'agent-launch-help-' + length\"", ":id=\"'agent-launch-help-' + length\"", "data-agent-launch",
+                                  'value="auto"', 'value="native_fresh"', 'value="native_inherited"', 'value="process"'))
+   and 'select:not([data-agent-launch])' in APP, "the two labeled launch selectors save independently of unsaved model changes")
+ok(all(f"includes({mode!r})" in tiers for mode in ("native_fresh", "native_inherited")), "each native launch option checks its provider capability")
 
 # --- static: the panel table defines the default order and widths
 panels = re.search(r"const PANELS = \[([\s\S]*?)\n\];", APP).group(1)
@@ -234,6 +231,7 @@ ok('@click="createSnapshot(stats)"' in PAGE and ':disabled="!canSnapshot(stats)"
 ok(panel_ids[:len(expected)] == expected and len(panel_ids) == len(set(panel_ids))
    and "const ORDER" not in APP and "const defaults = PANELS.map(p => p.id)" in APP,
    "the panel table supplies the default order and names each panel once")
+ok("savings" not in (APP + PAGE).lower(), "the page has no guard savings panel, option or data request")
 strip = re.findall(r"'([a-z-]+)'", re.search(r"const STRIP = \[(.*?)\]", APP).group(1)) + ["providers"]
 bindings = re.findall(r'''<div data-panel="([^"]+)" :class="panelClass\('([^']+)'\)"''', PAGE)
 chart_ids = re.findall(r"id: '([^']+)'[^\n]+chart: true", panels)

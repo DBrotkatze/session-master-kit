@@ -19,6 +19,9 @@ def _kit_loader():
 
 _KL = _kit_loader()
 _KL.install()
+if __name__ == "__main__" and sys.argv[1:2] == ["gate"]:
+	from smk.gate import shield
+	shield.raise_shield(_KL)	# before any other module: another person reads what this process prints
 if __name__ == "__main__":
 	import gc
 	gc.set_threshold(50000)  # one command makes few reference cycles; the default threshold collects again and again while the ledger loads
@@ -166,6 +169,9 @@ def _run():
 	if len(sys.argv) == 3 and sys.argv[1] == "hook-server":	# the hook process of the SMK server (smk/hooks/served.py)
 		from smk.hooks import served
 		sys.exit(served.zygote(os.path.dirname(os.path.abspath(__file__)), int(sys.argv[2])))
+	if sys.argv[1:2] == ["gate"]:	# without the command table's preamble: no plugins, server or keep-awake
+		from smk.gate import serve
+		sys.exit(serve.main(sys.argv[2:]))
 	from smk.cli import main
 	return main.main()
 

@@ -262,7 +262,7 @@ def analyse(path, kind, provider=None):
 	writes_1h = 0  # the part of cache_creation written for one hour
 	pauses, last_ts = [0, 0, 0], None  # cache_ttl.pause: count, re-usable tokens, written again
 	extra = {}  # model -> what its requests cost above or below list price (price_extra_usd)
-	unlisted = {}  # model without a list price -> its tokens, which the row's totals hold too
+	by_model = {}  # model -> its tokens, which the row's totals hold too
 	priced = ""  # the model of the last request that can have a list price: the row's model
 
 	for ev in P.parse_transcript(fmt, path, include_timing=True):
@@ -308,9 +308,8 @@ def analyse(path, kind, provider=None):
 			model = ev.get("model") or model
 			if ev.get("price_extra"):
 				extra[model] = P.add_price_extra(extra.get(model), ev["price_extra"])
-			if P.unlisted(model):
-				unlisted[model] = P.add_price_extra(unlisted.get(model), tokens + [ev.get("cache_creation_1h") or 0])
-			else:
+			by_model[model] = P.add_price_extra(by_model.get(model), tokens + [ev.get("cache_creation_1h") or 0])
+			if not P.unlisted(model):
 				priced = model
 			effort = ev.get("effort") or ev.get("reasoning_effort") or ""
 			for cname, cargs in ev.get("tool_uses") or []:
@@ -360,6 +359,8 @@ def analyse(path, kind, provider=None):
 		big.append((n // 4, later, name, summ))
 	big.sort(reverse=True)
 	priced = priced or model
+	unlisted = {m: t for m, t in by_model.items() if P.unlisted(m)}
+	other = {m: t for m, t in by_model.items() if m and m != priced and m not in unlisted}	# priced, but not at the row's rates
 	total_in = usage["input_tokens"] + usage["cache_read_input_tokens"] + usage["cache_creation_input_tokens"]
 	if kind == "session" and priced in P.review_models():	# T80: the approval reviewer is not a session: counted as its own kind "review"
 		kind = "review"
@@ -367,7 +368,7 @@ def analyse(path, kind, provider=None):
 		"file": _ledger_file(path), "provider": prov, "kind": kind, "model": priced, **timing.summary(),
 		**({"effort": effort} if isinstance(effort, str) and effort else {}),
 		**({"cache_creation_1h": writes_1h} if writes_1h else {}), **({"price_extra": extra} if extra else {}),
-		**({"price_unlisted": unlisted} if unlisted else {}),
+		**({"price_unlisted": unlisted} if unlisted else {}), **({"price_other": other} if other else {}),
 		**({"cache_pauses": pauses} if usage["cache_creation_input_tokens"] else {}),
 		"requests": req_index, "input": usage["input_tokens"], "cache_read": usage["cache_read_input_tokens"],
 		"cache_creation": usage["cache_creation_input_tokens"], "output": usage["output_tokens"], "total_in": total_in,
@@ -430,12 +431,22 @@ def _archived_files():
 	return out
 
 
+def _older_sample(row, saved):
+	"""True when ROW was read from a shorter, not newer transcript than the SAVED row: a slower collector that writes last."""
+	try:
+		return saved["size"] > row["size"] and saved["mtime_ns"] >= row["mtime_ns"]
+	except (KeyError, TypeError):
+		return False
+
+
 def upsert(rows):
 	"""Merge `rows` into the statistics ledger: rows with the same `file` replace the old ones, all other rows and damaged lines are kept."""
 	sf = P.PC.state_files()
 	with sf.locked(LEDGER):	# read-modify-write: parallel recorders must not drop each other's rows
 		lines = sf.read_jsonl(LEDGER, sf.is_object)
 		old = [o for _, o, _ in lines if o is not None]
+		saved = {_transcript_key(o): o for o in old}
+		rows = [r for r in rows if not _older_sample(r, saved.get(_transcript_key(r)))]
 		keys = {_transcript_key(r) for r in rows}
 		done = _archived_files()
 		old = [o for o in old if _transcript_key(o) not in keys] + [r for r in rows if _transcript_key(r) not in done]

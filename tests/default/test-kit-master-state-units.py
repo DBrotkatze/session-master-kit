@@ -243,6 +243,16 @@ class Registry(unittest.TestCase):
 		self.assertFalse(byname["b"].get("done"))
 		self.assertEqual(quiet(M.sync_status_done)[0], [])
 
+	def test_sync_status_done_while_the_claims_are_not_known(self):
+		"""Claims that are locked or cannot be read: the agent is closed all the same."""
+		from unittest.mock import patch
+		from smk.agents import unregistered
+		for name, error in (("u-a", TimeoutError("locked")), ("u-b", M.KitError("unreadable"))):
+			self.add(name, status(name, ["x"]))
+			status(name, ["x", "STATUS: DONE ok"])
+			with patch.object(unregistered.file_locks, "read_file_locks", side_effect=error):
+				self.assertEqual([e["agent"] for e in quiet(M.sync_status_done)[0]], [name])
+
 	def test_native_stop_records_only_matching_agent(self):
 		"""A potentially blockable native stop records evidence without closing an agent."""
 		from unittest.mock import patch

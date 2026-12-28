@@ -31,7 +31,11 @@ TOOLS = os.path.join(P, "session-master-kit")
 PY = sys.executable
 
 
-ok = tkit.ok
+def ok(cond, *args):
+	"""tkit.ok; the first failed check ends the file."""
+	tkit.ok(cond, *args)
+	if not cond:
+		sys.exit(1)
 
 
 def run(script, *args, inp=None, env=None, cwd=None, now=None):
@@ -141,18 +145,21 @@ if part != "1/2":
 
 # ---- code-search (9.2.0) ----
 CS = "code-search.py"
-CSE = dict(BASE, CODE_SEARCH_DB=os.path.join(T, "cs", "code.sqlite"))
-os.makedirs(os.path.join(P, "svc", "src", "a"), exist_ok=True)
-os.makedirs(os.path.join(P, "web", "node_modules", "x"), exist_ok=True)
-os.makedirs(os.path.join(P, "gen"), exist_ok=True)
-open(os.path.join(P, "svc", "src", "a", "Base.java"), "w").write('package a;\n/** Base thing. Second. */\npublic abstract class Base implements Runnable {\n\tfinal static public String TYPE = "b";\n\t/** Does the work. */\n\tpublic void work(final int n) {\n\t\thelper(n); // zqfakecall( in comment\n\t\tString s = "zqfakecall(call) {";\n\t}\n\tprotected abstract int size();\n}\n')
-open(os.path.join(P, "svc", "src", "a", "Sub.java"), "w").write('package a;\npublic class Sub extends Base {\n\tpublic int size() { return Slowed.TYPE.length(); }\n}\n')
-open(os.path.join(P, "svc", "src", "a", "Strings.java"), "w").write('package a;\npublic class Strings {\n\tpublic static String HELLO_WORLD_CONSTANT = "x";\n}\n')
-open(os.path.join(P, "svc", "tool.py"), "w").write('class Shape(Base):\n    """Draws a shape. More."""\n    def __init__(self, n):\n        self.n = n\n\n    def render_shape(self, canvas):\n        """Render onto canvas."""\n        helper(canvas)\n        return len(canvas)\n\n\ndef top_level(x):\n    return render_shape(x)\n')
-open(os.path.join(P, "web", "app.ts"), "w").write('export class Widget extends Component {\n}\nexport function mountWidget(el) {\n  return createRoot(el);\n}\n')
-open(os.path.join(P, "web", "node_modules", "x", "skip.ts"), "w").write("export function skipped() {}\n")
-open(os.path.join(P, "gen", "out.java"), "w").write("class Generated { void gone() {} }\n")
-open(os.path.join(P, "svc", "levels.xml"), "w").write("<unit><attributes>Slowed,2</attributes></unit>\n")
+# the search has a project of its own: only the files below, not the kit around them
+C = os.path.join(T, "cs-proj")
+os.makedirs(os.path.join(C, ".claude"))
+CSE = dict(BASE, CLAUDE_PROJECT_DIR=C, SESSION_MASTER_PROJECT_DIR=C, CODE_SEARCH_DB=os.path.join(T, "cs", "code.sqlite"))
+os.makedirs(os.path.join(C, "svc", "src", "a"), exist_ok=True)
+os.makedirs(os.path.join(C, "web", "node_modules", "x"), exist_ok=True)
+os.makedirs(os.path.join(C, "gen"), exist_ok=True)
+open(os.path.join(C, "svc", "src", "a", "Base.java"), "w").write('package a;\n/** Base thing. Second. */\npublic abstract class Base implements Runnable {\n\tfinal static public String TYPE = "b";\n\t/** Does the work. */\n\tpublic void work(final int n) {\n\t\thelper(n); // zqfakecall( in comment\n\t\tString s = "zqfakecall(call) {";\n\t}\n\tprotected abstract int size();\n}\n')
+open(os.path.join(C, "svc", "src", "a", "Sub.java"), "w").write('package a;\npublic class Sub extends Base {\n\tpublic int size() { return Slowed.TYPE.length(); }\n}\n')
+open(os.path.join(C, "svc", "src", "a", "Strings.java"), "w").write('package a;\npublic class Strings {\n\tpublic static String HELLO_WORLD_CONSTANT = "x";\n}\n')
+open(os.path.join(C, "svc", "tool.py"), "w").write('class Shape(Base):\n    """Draws a shape. More."""\n    def __init__(self, n):\n        self.n = n\n\n    def render_shape(self, canvas):\n        """Render onto canvas."""\n        helper(canvas)\n        return len(canvas)\n\n\ndef top_level(x):\n    return render_shape(x)\n')
+open(os.path.join(C, "web", "app.ts"), "w").write('export class Widget extends Component {\n}\nexport function mountWidget(el) {\n  return createRoot(el);\n}\n')
+open(os.path.join(C, "web", "node_modules", "x", "skip.ts"), "w").write("export function skipped() {}\n")
+open(os.path.join(C, "gen", "out.java"), "w").write("class Generated { void gone() {} }\n")
+open(os.path.join(C, "svc", "levels.xml"), "w").write("<unit><attributes>Slowed,2</attributes></unit>\n")
 rc, out = run(CS, "index", env=CSE)
 ok(rc == 0 and "indexed" in out and "symbols" in out, "code-search index (defaults: Java, Python, TypeScript)")
 rc, out = run(CS, "def", "Base", env=CSE)
@@ -177,7 +184,7 @@ rc, out = run(CS, "stats", env=CSE)
 ok("symbols" in out and "files" in out, "code-search stats")
 cfg = {"code_search": {"roots": ["svc"], "extensions": [".java", ".py"], "exclude_regex": ["tool\\.py$"], "skip_fts_owners": ["Strings"],
                        "data_files": {"extensions": [".xml"], "ref_regex": "<attributes>\\s*([A-Z]\\w*)"}}}
-json.dump(cfg, open(os.path.join(P, ".claude", "session-master-config.json"), "w"))
+json.dump(cfg, open(os.path.join(C, ".claude", "session-master-config.json"), "w"))
 rc, out = run(CS, "index", env=CSE)
 ok("indexed" in out, "code-search index with config in .claude/session-master-config.json")
 rc, out = run(CS, "def", "mountWidget", env=CSE)
@@ -190,7 +197,7 @@ rc, out = run(CS, "def", "Strings.HELLO_WORLD_CONSTANT", env=CSE)
 ok("HELLO_WORLD_CONSTANT" in out, "config: skip_fts_owners symbols still found by def")
 rc, out = run(CS, "uses", "Slowed", env=CSE)
 ok("1 XML files" in out and "levels.xml" in out, "config: data_files refs shown by uses")
-os.remove(os.path.join(P, ".claude", "session-master-config.json"))
+os.remove(os.path.join(C, ".claude", "session-master-config.json"))
 alt = os.path.join(T, "alt.json")
 json.dump({"roots": ["web"], "extensions": [".ts"]}, open(alt, "w"))
 rc, out = run(CS, "index", "--config", alt, env=CSE)
@@ -200,11 +207,11 @@ rc, out = run(CS, "index", "--config", alt, env=CSE)
 ok("indexed 0/" in out, "code-search incremental: nothing changed, 0 files")
 rc, out = run(CS, "index", "--config", os.path.join(T, "missing.json"), env=CSE)
 ok(rc != 0, "code-search: missing --config file is an error")
-CSS = dict(BASE)
+CSS = dict(CSE)
 CSS.pop("CODE_SEARCH_DB", None)
 run(CS, "index", env=CSS)
 rc, out = run(CS, "stats", env=CSS)
-ok(os.path.join(P, ".smk", "db") in out, "code-search db defaults to the project's database folder")
+ok(os.path.join(C, ".smk", "db") in out, "code-search db defaults to the project's database folder")
 
 # ---- context-cap hook ----
 hk = "context-cap-hook.py"

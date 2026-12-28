@@ -179,7 +179,7 @@ class _Values(MutableMapping):
 
 	def __init__(self, archives, doc, past=None):
 		"""Load checkpoint values and index unresolved historical values by archive and revision.
-		PAST (sidecar path, snapshot bytes) names the file that holds all unresolved values at once."""
+		PAST (sidecar path, snapshot digest) names the file that holds all unresolved values at once."""
 		self.values_by_key = doc["values"]
 		self.missing = {}
 		self.past = past
@@ -249,9 +249,9 @@ def _snapshot(archives, reader=None):
 				continue
 			state = State()
 			state.n, state.versions, state.next_ids = doc["n"], doc["versions"], doc["next_ids"]
-			state.values = _Values(archives[:i + 1], doc, (archives[i].with_suffix(".past"), raw)) if doc["past"] else doc["values"]
+			state.values = _Values(archives[:i + 1], doc, (archives[i].with_suffix(".past"), sha256(raw).hexdigest())) if doc["past"] else doc["values"]
 			if reader is not None and i == len(archives) - 1:
-				reader.snapshot = raw
+				reader.snapshot = sha256(raw).digest()
 			return state, i + 1
 		except (OSError, ValueError, TypeError, KeyError):
 			continue
@@ -267,7 +267,7 @@ def _read_past(path, snapshot, missing):
 			return {}
 		doc = json.loads(payload)
 		values = doc["values"]
-		if (doc["v"] != 2 or doc["snapshot"] != sha256(snapshot).hexdigest() or not isinstance(values, dict)
+		if (doc["v"] != 2 or doc["snapshot"] != snapshot or not isinstance(values, dict)
 		        or not set(missing) <= values.keys()):
 			return {}
 		return {key: values[key] for key in missing}
@@ -351,11 +351,11 @@ _INPUTS = weakref.WeakKeyDictionary()	# state -> (history names, active bytes) i
 
 
 def _snapshot_bytes(archives):
-	"""Return the newest snapshot file (b"" without sealed history), or None when it cannot be read."""
+	"""Return the digest of the newest snapshot file (b"" without sealed history), or None when it cannot be read."""
 	if not archives:
 		return b""
 	try:
-		return state_files._read_bytes(str(archives[-1].with_suffix(".snapshot")))
+		return sha256(state_files._read_bytes(str(archives[-1].with_suffix(".snapshot")))).digest()
 	except OSError:
 		return None
 
@@ -426,7 +426,7 @@ class _Read:
 	def _same_snapshot(self, part):
 		"""An unavailable snapshot requires the normal fallback through sealed history."""
 		try:
-			return state_files._read_bytes(str(part.with_suffix(".snapshot"))) == self.snapshot
+			return sha256(state_files._read_bytes(str(part.with_suffix(".snapshot")))).digest() == self.snapshot
 		except OSError:
 			return False
 
@@ -434,6 +434,23 @@ class _Read:
 def parts(path):
 	"""(sealed history files in order, bytes of the active file not in them), as `history` reads them."""
 	return _parts(path)
+
+
+def holds_request(data, rid):
+	"""True when a whole revision among the lines DATA carries the request id RID; a cut-off line saved nothing."""
+	for line in _complete(data).split(b"\n"):
+		if rid.encode("ascii") in line:
+			try:
+				if json.loads(line).get("req") == rid:
+					return True
+			except (ValueError, AttributeError):
+				pass
+	return False
+
+
+def request_sealed(path, rid, after):
+	"""True when a sealed history file of PATH with revisions past AFTER carries the request id RID."""
+	return any(holds_request(_verified(part), rid) for part in _parts(path)[0] if int(part.name.split("-")[1]) > after)
 
 
 def rows_of(part):

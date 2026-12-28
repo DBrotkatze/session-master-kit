@@ -267,7 +267,7 @@ def findings(rows, now, cfg):
 	window = _window(rows, now, cfg["hang_minutes"])
 	for run, title in (window[-1].get("running") or []) if window else []:
 		use = [r["jobs"][run] for r in window if run in (r.get("jobs") or {})]
-		if len(use) == len(window) and all(u["cpus"] < cfg["hang_cpus"] and u["bytes_s"] < cfg["hang_bytes_s"] for u in use):
+		if run not in (window[-1].get("held") or ()) and len(use) == len(window) and all(u["cpus"] < cfg["hang_cpus"] and u["bytes_s"] < cfg["hang_bytes_s"] for u in use):
 			out[("hang", run)] = "%s quiet job: %s used %.3f processors and %.0f bytes/s of disk for %g minutes (hangs or waits)" % (
 				_clock(now), title, sum(u["cpus"] for u in use) / len(use), sum(u["bytes_s"] for u in use) / len(use), cfg["hang_minutes"])
 	window = _window(rows, now, cfg["memory_minutes"])

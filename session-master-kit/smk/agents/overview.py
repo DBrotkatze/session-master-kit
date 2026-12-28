@@ -1,4 +1,5 @@
 """Process list, adoption, status of all agents, waiting and archive."""
+import functools
 import os
 import re
 import signal
@@ -265,7 +266,7 @@ def archive(names=(), before=None, keep_dir=False, force=False):
 				e["archived"] = stamp
 				done.append(e["agent"])
 				if e.get("work_dir"):
-					dirs.append((e["agent"], e["work_dir"]))
+					dirs.append((e["agent"], e["work_dir"], e.get("status")))
 		running.write_procs(procs)
 	for agent in done:
 		results.finish_agent(agent, "archived")
@@ -278,18 +279,30 @@ def archive(names=(), before=None, keep_dir=False, force=False):
 			keep, keep_error = (workdirs.keep_jobs(strict=True) if dirs else {}), None
 		except Exception as ex:
 			keep, keep_error = {}, str(ex) or type(ex).__name__
-		for agent, d in dirs:
+		for agent, d, status in dirs:
 			if keep_error:
 				print(f"work dir kept (keep-list failed: {keep_error}): {d}")
 				continue
-			why = workdirs.keep_match(agent, keep)
-			if why:
-				print(f"work dir kept (keep-list: {'; '.join(why)}): {d}")
-				continue
 			with workdirs.deferred_removal(), open(master_lock.GUARD, "a+") as g:
 				locking.lock_ex(g)
-				line = workdirs.remove_work_dir(d, job=agent)
+				line = _archive_refusal(agent, d, status, keep) or workdirs.remove_work_dir(d, job=agent)
 			print(line)
+
+
+def _archive_refusal(agent, d, status, keep):
+	"""The line that says why the work folder D of the archived AGENT with the report STATUS stays, else None. The caller holds the guard:
+	a run registered or a question asked since the archive mark counts. KEEP is the keep-list read before."""
+	user = next((e.get("agent") for e in running.read_procs() if e.get("kind") == "agent" and not e.get("archived")
+	             and e.get("work_dir") and os.path.realpath(e["work_dir"]) == os.path.realpath(d)), None)
+	if user:
+		return f"work dir kept (in use by {user}): {d}"
+	try:
+		now = workdirs.keep_jobs(strict=True)
+	except Exception as ex:
+		return f"work dir kept (keep-list failed: {str(ex) or type(ex).__name__}): {d}"
+	names = [agent] + ([os.path.splitext(os.path.basename(status))[0]] if status else [])
+	why = [r for name in names for held in (keep, now) for r in workdirs.keep_match(name, held)]
+	return f"work dir kept (keep-list: {'; '.join(dict.fromkeys(why))}): {d}" if why else None
 
 
 def proc_wait(pids):
@@ -368,11 +381,12 @@ def proc_wait(pids):
 		time.sleep(30)
 
 
-def agent_live_signs(e, window):
+def agent_live_signs(e, window, commands=None):
 	"""Reasons an agent registered as E is still working although its status file is quiet: a registered live process of its owner or
 	naming the agent, a process whose command line names its job folder (`tools/<job>/`, `agents/<job>`) or the status file
 	(not the process of another project with a job of the same name), or a file
-	under tools/<job>/ (or named in its status file) changed within WINDOW seconds. Empty list = no sign of life."""
+	under tools/<job>/ (or named in its status file) changed within WINDOW seconds. Empty list = no sign of life.
+	COMMANDS() gives the process table instead of a read of its own."""
 	name = e.get("agent") or ""
 	stem = os.path.splitext(os.path.basename(e.get("status") or ""))[0]
 	jobs = [j for j in {name, stem} if j]
@@ -386,7 +400,7 @@ def agent_live_signs(e, window):
 	needles = ["tools/%s/" % j for j in jobs] + ["agents/%s" % j for j in jobs] + status_files.status_names(e)
 	if needles:
 		folders = None
-		for row in processes.command_rows():
+		for row in (commands or processes.command_rows)():
 			line = row["cmd"]
 			if any(n in line for n in needles) and not any(w in line for w in ("master.py", "ps -axo")):
 				folders = folders or PC.folder_forms(workdirs.own_folders([os.path.expanduser(e[k]) for k in ("work_dir", "workdir", "cache") if isinstance(e.get(k), str) and e[k]]))
@@ -463,6 +477,7 @@ def _log_written(e, since):
 		return False
 
 
+@once.reads(files=True)	# one listing of each status folder for all agents of the registry
 def agents_stalled(minutes=None):
 	"""Watchdog: [(agent, why, key)] for RUNNING agents with no status file for MINUTES (default TOOLING["watchdog_minutes"], else task_loop stall_seconds, 1200 s) since
 	registration, or whose status file has no new line for MINUTES. A quiet status file is NOT reported while the agent shows live signs
@@ -479,8 +494,9 @@ def agents_stalled(minutes=None):
 	out = []
 	registered = running.read_procs()
 	rows = None
+	commands = functools.cache(processes.command_rows)	# one process table for all quiet agents
 	for e in registered:
-		if e.get("kind") != "agent" or e.get("archived"):
+		if e.get("kind") != "agent" or not registry.execution.may_run(e):
 			continue
 		st = registry.agent_state(e)
 		if st not in registry.execution.RESERVED or st == "WAITING":
@@ -521,7 +537,7 @@ def agents_stalled(minutes=None):
 			if now - last >= minutes * 60:
 				if until > now:
 					continue
-				live = agent_live_signs(e, minutes * 60)
+				live = agent_live_signs(e, minutes * 60, commands)
 				if live and now - last < live_limit * 60:
 					continue
 				why = "status file has no new line for %d min" % ((now - last) // 60)
@@ -579,13 +595,16 @@ def leftover_programs(now=None):
 	by_pid = {r["pid"]: r for r in rows}
 	roots = {pid for pid, start in live if start and pid in by_pid and processes.same_start(start, by_pid[pid].get("start"))}
 	mine.update(r["pid"] for _depth, r in PC.descendant_rows(rows, roots))
-	out = []
+	out, keys = [], [(agent, wd, ended, PC.path_key(wd)) for agent, wd, ended in finished]
 	for r in rows:
 		cmd = r.get("cmd") or ""
 		if r.get("pid") in mine:
 			continue
-		for agent, wd, ended in finished:
-			if PC.names_path(cmd, wd):
+		text = PC.posix_path(cmd)
+		lower = text.lower()
+		for agent, wd, ended, key in keys:
+			# thousands of finished folders for each process: names_path() is asked only when the folder's key is in the command line
+			if (key in text or key in lower) and PC.names_path(cmd, wd):
 				if 0 <= now - ended < 300 and _start_command(cmd, wd):
 					continue
 				out.append((agent, "finished, but pid %s still runs from its work folder (%s)" % (r["pid"], " ".join(cmd.split())[:60]),

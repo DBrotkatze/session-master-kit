@@ -36,7 +36,7 @@ class AnswerHandling(unittest.TestCase):
 	def setUp(self):
 		"""Reset the ledger, inbox, cursor and ownership files before each test."""
 		F.write_jsonl(F.ENV["MASTER_LEDGER_FILE"], [])
-		for path in (self.master.INBOX, self.master.INBOX + ".offset", self.master.CURSOR, self.master.LOCK, self.master.FENCE_FILE):
+		for path in (self.master.INBOX, self.master.INBOX + ".offset", self.master.INBOX + ".top", self.master.CURSOR, self.master.LOCK, self.master.FENCE_FILE):
 			Path(path).unlink(missing_ok=True)
 		shutil.rmtree(Path(self.master.INBOX).parent / "archive", ignore_errors=True)
 

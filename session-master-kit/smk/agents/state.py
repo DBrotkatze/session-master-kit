@@ -12,6 +12,12 @@ RESERVED = LIVE + ("UNKNOWN", "REGISTERED")
 FINAL = ("DONE", "FAILED", "PARTIAL", "BLOCKED", "CANCELLED", "STOPPED")
 
 
+def may_run(entry):
+	"""False when the registry entry alone rules out a RESERVED state: archived, or done with no worker left to check.
+	resolve() gives such an entry no RESERVED state whatever its status file says, so a caller that wants only those skips the read."""
+	return not entry.get("archived") and not (entry.get("done") and (not entry.get("worker_pid") or entry.get("worker_exit")))
+
+
 def resolve(entry, project, root=None, line=None, now=None, probe=None, locate=None):
 	"""Separate observed execution from the reported result and the owner's session. LOCATE(entry) names the status file (default: below PROJECT)."""
 	now = time.time() if now is None else now

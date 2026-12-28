@@ -9,6 +9,7 @@ P = _KL.providers(KIT_DIR)
 # Installed in <project>/session-master-kit/ -> the project is the folder above it
 from smk import project as _project  # noqa: E402
 from smk.base.errors import KitError
+from smk.agents import prompt_order
 from smk.project import names
 from smk.providers.protocol import audit_ids
 from smk.session import disk_guard
@@ -235,10 +236,15 @@ def main():
 			return P.emit_pre_tool_result(proto, denied_reason=(
 				'Blocked: Agent model "%s" is the %s tier. Coding sub-agents use the mid tier (model "%s") unless the brief records a '
 				'justification (`master.py brief JOB --model %s --model-reason TEXT --task N`, MODEL line "(reason: ...)").' % (model, tier, mid, tier)))
-		blocked = project_rules_block(inp) or status_place_block(inp, data.get("cwd")) or task_provider_block(inp, prov)
+		try:
+			job = _brief_job(prompt)
+		except Exception:
+			job = ""
+		refusal, order_hint = prompt_order.check(prompt, job)
+		blocked = refusal or project_rules_block(inp) or status_place_block(inp, data.get("cwd")) or task_provider_block(inp, prov)
 		if blocked:
 			return P.emit_pre_tool_result(proto, denied_reason=blocked)
-		hints = []
+		hints = [order_hint] if order_hint else []
 		model_hints = P.protocol_has(proto, "agent_model_hints")	# the host's Agent tool takes a model; replies in the default format
 		if not model and model_hints:
 			hints.append("No Agent `model` set: the sub-agent inherits the master's (top) model. Set model to the brief's MODEL line (mid tier) for coding tasks.")

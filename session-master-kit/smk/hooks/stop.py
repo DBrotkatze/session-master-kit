@@ -96,21 +96,40 @@ def _stop_chain_text(data, active):
 	text = _stop_nudge_text(data)
 	lines = [l for l in (text or "").splitlines() if l.strip()]
 	path = os.path.join(home.STATE, "stop-chain.json")
-	shown = []
-	if active:
-		try:
-			with open(path, encoding="utf-8") as f:
-				saved = json.load(f)
-			shown = [l for l in saved.get("lines") or [] if isinstance(l, str)] if isinstance(saved, dict) else []
-		except (OSError, ValueError, AttributeError):
-			shown = []
-		lines = [l for l in lines if l not in shown]
+	sid = str(data.get("session_id") or "")
 	try:
-		P.write_atomic(path, json.dumps({"lines": shown + lines, "ts": time.time()}), fsync=False)
+		sf = PC.state_files()
+		with sf.locked(path, sf.HOOK_WAIT, suffix=".flock"):
+			lines = _record_chain(path, sid, lines, active)
 	except Exception:
 		if active:
 			return None	# the chain cannot be recorded: do not risk an endless block
 	return "\n".join(lines) or None
+
+
+def _record_chain(path, sid, lines, active):
+	"""Record LINES in the chain of session SID in the file PATH and return those that block. The file holds the chain that
+	stopped last; the chains of other sessions lie below `others` for an hour."""
+	try:
+		with open(path, encoding="utf-8") as f:
+			saved = json.load(f)
+		others = dict(saved.pop("others", {}))
+		others[str(saved.get("sid", sid))] = saved
+		mine = others.pop(sid, {})
+		others = {k: v for k, v in others.items() if time.time() - v["ts"] < 3600}
+	except (OSError, ValueError, AttributeError, KeyError, TypeError):
+		mine, others = {}, {}
+	shown = []
+	if active:
+		shown = [l for l in mine.get("lines") or [] if isinstance(l, str)]
+		lines = [l for l in lines if l not in shown]
+	record = {"lines": shown + lines, "ts": time.time()}
+	if sid:
+		record["sid"] = sid
+	if others:
+		record["others"] = others
+	P.write_atomic(path, json.dumps(record), fsync=False)
+	return lines
 
 
 def _stop_nudge_text(data):

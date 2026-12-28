@@ -355,7 +355,7 @@ class Delegation(unittest.TestCase):
 		r = Q.check_delegation(self.prov, state_dir=STATE, config={}, enabled_providers=[self.prov, self.other])
 		self.assertEqual((r["allowed"], r["status"]), (False, "exhausted"))
 		self.assertEqual(r["alternatives"], [self.other])
-		Q.save_quota_override(STATE, self.prov, remaining_pct=10, window="weekly")
+		Q.save_quota_override(STATE, self.prov, remaining_pct=4, window="weekly")
 		r = Q.check_delegation(self.prov, state_dir=STATE, config={}, enabled_providers=[self.prov, self.other])
 		self.assertEqual((r["allowed"], r["warning"], r["status"]), (True, True, "low"))
 		Q.save_quota_override(STATE, self.prov, remaining_pct=70, window="weekly")
@@ -385,14 +385,14 @@ class Delegation(unittest.TestCase):
 			self.assertIn(self.prov, json.loads(o))
 		finally:
 			Q.probe_all_providers = real
-		rc, o, _ = cli("set", self.prov, "--remaining-pct", "3", "--window", "daily", "--resets-at", "2099-01-01T00:00:00Z", "--note", "n", "--bogus")
+		rc, o, _ = cli("set", self.prov, "--remaining-pct", "1", "--window", "daily", "--resets-at", "2099-01-01T00:00:00Z", "--note", "n", "--bogus")
 		self.assertEqual(rc, 0)
-		self.assertIn("recorded 3% daily", o)
+		self.assertIn("recorded 1% daily", o)
 		self.assertEqual(cli("check", self.prov)[0], 2)
 		rc, o, _ = cli("check", self.prov, "--json")
 		self.assertEqual(rc, 2)
 		self.assertFalse(json.loads(o)["allowed"])
-		cli("set", self.prov, "--remaining-pct", "15")
+		cli("set", self.prov, "--remaining-pct", "4")
 		self.assertEqual(cli("check", self.prov)[0], 1)
 		cli("set", self.prov, "--remaining-pct", "80")
 		rc, o, _ = cli("check", self.prov)
@@ -417,14 +417,14 @@ class LocalUsage(unittest.TestCase):
 	def test_thresholds(self):
 		"""Config then dashboard settings override the defaults; bad values are ignored; warn never below block."""
 		d = Q.resolve_thresholds()
-		self.assertEqual((d["warn_below_pct"], d["block_below_pct"]), (20.0, 5.0))
+		self.assertEqual((d["warn_below_pct"], d["block_below_pct"]), (5.0, 2.0))
 		t = Q.resolve_thresholds({"provider_quotas": {"warn_below_pct": "30", "block_below_pct": 150, "skip_exhausted": 0}},
 		                         {"quota_thresholds": {"warn_below_pct": "x", "block_below_pct": "y"}})
-		self.assertEqual((t["warn_below_pct"], t["block_below_pct"], t["skip_exhausted"]), (20.0, 5.0, True))
+		self.assertEqual((t["warn_below_pct"], t["block_below_pct"], t["skip_exhausted"]), (5.0, 2.0, True))
 		t = Q.resolve_thresholds({"provider_quotas": {"warn_below_pct": 1, "block_below_pct": 4}})
 		self.assertEqual((t["warn_below_pct"], t["block_below_pct"]), (4.0, 4.0))
 		self.assertEqual(Q._classify(None, d), "unknown")
-		self.assertEqual([Q._classify(x, d) for x in (1, 10, 50)], ["exhausted", "low", "ok"])
+		self.assertEqual([Q._classify(x, d) for x in (1, 4, 50)], ["exhausted", "low", "ok"])
 
 	def test_window_names(self):
 		"""Window length in minutes -> name."""

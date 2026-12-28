@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Dashboard data correctness, Processes, SQLite and Guard savings panels: a fixture project with a known process registry, a SQLite
-database with recorded query metrics and a guard-savings ledger is read through `dashboard.py --json` and `/api/v2`. Exact
+"""Dashboard data correctness, Processes and SQLite panels: a fixture project with a known process registry, a SQLite
+database with recorded query metrics is read through `dashboard.py --json` and `/api/v2`. Exact
 values for states, row counts, sizes, timings and RAG yield/reuse, and the invariants between the summary and the per-database rows.
 T145 findings that are still wrong pin the CORRECT value and are listed as expected failures.
 Usage: python3 test-kit-dash-data-system.py KIT_PROJECT_ROOT"""
@@ -209,27 +209,20 @@ def test_t145_14_summary_timing_matches_database_rows():
 	assert sq["total_queries"] == sum(d["query_count"] for d in sq["dbs"]), sq["total_queries"]
 
 
-def test_guard_savings_totals():
-	"""Count each advisory once and expose the same potential savings through both dashboard data interfaces."""
-	rows = [{"guard": "reread", "event_id": "e1", "tokens_saved": 0, "potential_tokens": 1000, "potential_usd": 0.01},
-	        {"guard": "reread", "event_id": "e1", "tokens_saved": 0, "potential_tokens": 1000, "potential_usd": 0.01},
-	        {"guard": "reread", "event_id": "e2", "tokens_saved": 0, "potential_tokens": 500, "potential_usd": 0.005},
-	        {"guard": "tip", "event_id": "e3", "tokens_saved": 0, "potential_tokens": 200, "potential_usd": 0.002},
-	        {"guard": "context", "event_id": "e4"}, {"guard": "other", "event_id": "e5", "potential_tokens": 99}]
-	with F.changed_files({os.path.join(F.STATE, "guard-savings.jsonl"): F.jsonl_text(rows)}):
-		g = F.fresh_snapshot()["guard_savings"]
-		api = F.api("/panels/savings", fresh=True)
-	assert (g["reread"], g["tip"], g["context"], g["potential_tokens"], g["ledger_present"]) == (2, 1, 1, 1700, True), g
-	assert abs(g["potential_usd"] - 0.017) < 1e-9 and g["estimated"] == 3 and g["priced"] == 3, g
-	assert {"tokens_saved", "usd_saved"}.isdisjoint(g), g
-	assert api == {"savings": g, "note": ""}, api
-
-
-def test_guard_savings_without_ledger_is_explained():
-	"""Without guard-savings.jsonl the API note says so instead of showing silent zeros."""
-	g = F.snapshot()["guard_savings"]
-	assert g["ledger_present"] is False and (g["reread"], g["tip"], g["context"], g["potential_tokens"]) == (0, 0, 0, 0)
-	assert "guard-savings.jsonl does not exist" in F.api("/panels/savings")["note"]
+def test_no_guard_savings_panel():
+	"""Recorded guard events are not shown: no route, no computation; an address or saved view naming the panel still loads."""
+	rows = [{"guard": "reread", "event_id": "e1", "potential_tokens": 1000}]
+	layout = {"order": ["savings", "locks"], "hidden": ["savings", "models"], "opts": {"efficiency": {"showSavings": False, "showDetails": False}}}
+	with F.changed_files({os.path.join(F.STATE, "guard-savings.jsonl"): F.jsonl_text(rows),
+	                      os.path.join(F.STATE, "dashboard-view-settings.json"): json.dumps({"layout": layout})}):
+		assert "guard_savings" not in F.fresh_snapshot()
+		status = F.request("/api/v2/panels/savings")[0]
+		assert status == 404, status
+		assert list(F.api("/panels?ids=savings,locks")["panels"]) == ["locks"]
+		assert F.api("/panels?ids=savings")["panels"] == {}
+		assert "savings" not in F.api("/panels")["panels"]
+		saved = F.api("/view-settings")["layout"]
+		assert saved == {"order": ["locks"], "hidden": ["models"], "opts": {"efficiency": {"showDetails": False}}}, saved
 
 
 if __name__ == "__main__":

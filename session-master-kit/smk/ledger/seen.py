@@ -137,11 +137,11 @@ def check_write(events, pid):
 		refuse(numbers, pid)
 
 
-def answers_recorded(changes, pid):
+def answers_recorded(changes, pid, read=None):
 	"""An author message the session records itself (question, follow-up, answer) is one it has seen."""
 	typed = [int(d["id"]) for d in changes if d["kind"] == "q" and d.get("event") in ("ask", "followup", "answer") and not d.get("imported")]
 	if typed and pid and not _dashboard():
-		threads = replay.question_threads(store.ledger_events(False))
+		threads = replay.question_threads(read.events() if read else store.ledger_events(False))
 		mark({n: [_latest(threads[n])] for n in typed if n in threads}, pid)
 
 
@@ -150,7 +150,7 @@ def shown_block(n, printed_messages, size, threads):
 	thread = threads.get(n)
 	if not thread or size > PRINT_MAX:
 		return
-	_record(threads)
+	_record()	# the baseline covers every question; THREADS may hold this one only
 	first = 0 if printed_messages is None else len(thread["messages"]) - printed_messages
 	revisions = [rev for rev, i in thread.get("author_marks", ()) if i >= first]
 	if revisions:

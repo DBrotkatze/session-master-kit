@@ -743,17 +743,9 @@ class FilesAndPrograms(unittest.TestCase):
 		self.a, self.b = os.path.join(self.tmp.name, "a"), os.path.join(self.tmp.name, "b")
 
 	def test_case_rename_failure(self):
-		"""Failure on the second move restores the original entry and removes the staging folder."""
+		"""A refused rename leaves the entry as it is, and nothing beside it."""
 		Path(self.a).write_bytes(b"original")
-		replace = PC.replace_atomic
-
-		def fail_second(src, dst):
-			"""Refuse just the new spelling."""
-			if os.path.basename(dst) == "A":
-				raise PermissionError(dst)
-			replace(src, dst)
-
-		with mock.patch.object(PC, "replace_atomic", side_effect=fail_second):
+		with mock.patch.object(PC, "_rename_new", side_effect=PermissionError("planted")):
 			self.assertRaises(PermissionError, PC.rename_case, self.tmp.name, "a", "A")
 		self.assertEqual(os.listdir(self.tmp.name), ["a"])
 		self.assertEqual(Path(self.a).read_bytes(), b"original")

@@ -91,14 +91,13 @@ REPORT_SECTIONS = ("task", "category", "kind", "model", "provider", "kit", "acti
 _utc_epoch = timefmt.parse_utc
 
 
-def _jsonl(path):
-	"""Use durable run records for agent totals, and local JSONL for telemetry."""
+def _jsonl(path, copy=True):
+	"""Use durable run records for agent totals, and local JSONL for telemetry. COPY False: the kept rows themselves, only for reading."""
 	if path == M.LEDGER:
 		return M.agent_runs()
 	try:
-		rows = reuse.kept(("jsonl", path), reuse.stamp(path),
-		                  lambda: list(PC.state_files().iter_rows(path)))	# line by line: the 12 MB stats ledger is not held as bytes and raw lines too
-		return [dict(row) for row in rows]
+		rows = reuse.jsonl_rows(path) if reuse.active() else PC.state_files().iter_rows(path)
+		return [dict(row) for row in rows] if copy else list(rows)
 	except OSError:
 		return []
 
@@ -271,7 +270,7 @@ def report_data(lo, hi, overlap=False, events=None, stats_rows=None, own=None):
 		ov["rereads"] += sum(max(int(num(c)) - 1, 0) for c in (r.get("reread") or {}).values())
 		for pth, c in (r.get("reread") or {}).items():	# files read again (count - 1 extra reads)
 			ov["reread_files"][pth] = ov["reread_files"].get(pth, 0) + max(int(num(c)) - 1, 0)
-		for b in r.get("targets") or []:	# largest single command / tool outputs
+		for b in reuse.field(r, "targets") or []:	# largest single command / tool outputs
 			if b.get("result_tokens"):
 				k = f"{b.get('tool')}: {str(b.get('what'))[:70]}"
 				ov["outputs"][k] = max(ov["outputs"].get(k, 0), int(num(b.get("result_tokens"))))
@@ -312,8 +311,8 @@ def report_data(lo, hi, overlap=False, events=None, stats_rows=None, own=None):
 			add("activity", "tokens", k, int(num(v.get("cost_weight"))))
 			add("activity", "time", k, num(v.get("seconds")))
 			add("activity", "count", k, int(num(v.get("calls"))))
-		for b in (r.get("targets") or [{"tool": b.get("tool"), "what": b.get("what"), "cost_weight": int(num(b.get("tokens"))) * int(num(b.get("later_requests")))}
-		                               for b in r.get("biggest") or []]):
+		for b in (reuse.field(r, "targets") or [{"tool": b.get("tool"), "what": b.get("what"), "cost_weight": int(num(b.get("tokens"))) * int(num(b.get("later_requests")))}
+		                               for b in reuse.field(r, "biggest") or []]):
 			k = f"{b.get('tool')}: {str(b.get('what'))[:70]}"
 			add("file", "tokens", k, int(num(b.get("cost_weight"))))
 			add("file", "time", k, num(b.get("seconds")))

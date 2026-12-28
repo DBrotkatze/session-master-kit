@@ -1,4 +1,5 @@
 """Handlers of the question and task commands and of the ledger."""
+import os
 import re
 import sys
 
@@ -33,27 +34,59 @@ _Q_ADD = ("--title", "--board", "--where", "--asked", "--default", "--supersedes
 _Q_WRITE = ("--newlines", "--ask", "--default", "--picture", "--project", "--task", "--note", "--replace")
 
 
+SCRIPT_ARG_MAX = 300
+
+
+class _Literal(list):
+	given = False	# `--` was there, also with nothing after it
+
+
+def _split_literal(args):
+	"""(the words before the first `--`, the words after it, which are always the text)."""
+	cut = args.index("--") if "--" in args else len(args)
+	literal = _Literal(args[cut + 1:])
+	literal.given = "--" in args
+	return args[:cut], literal
+
+
+def _refuse_stray(args, literal):
+	if literal.given and args:
+		sys.exit(f"{args[0][:60]!r} stands before --: the whole text goes after -- and options need their names. Nothing was changed.")
+
+
+def _check_message(text, given=()):
+	"""Refuse a message which starts with the path of a file: a picture or script which lost its option."""
+	words, lines = text.split(None, 1), text.strip().splitlines()
+	for word in (words[0].rstrip(":,;") if words else "", lines[0] if lines else "", *given[:1]):	# given: the arguments as typed
+		if os.path.isabs(word) and os.path.isfile(word):
+			sys.exit('The message begins with the path of a file; use: q-write N --picture PATH [PATH ...] -- "TEXT". Nothing was changed.')
+
+
 def _actions(args, options_of_command):
-	"""Remove the `--action LABEL SCRIPT [ARGS...]` groups, which end the command line: each runs to the next `--action`, or to
-	`--end-action`, after which other options may follow. None without a group, else (groups, the check of the session layer)."""
+	"""Remove the `--action LABEL SCRIPT [ARGS...]` groups from the words before `--`: each runs to the next `--action` or option of
+	the command; one closed by `--end-action` keeps such words as script arguments. None without a group, else (groups, the check of
+	the session layer)."""
 	from smk.session import script_runs
 	specs = []
 	while "--action" in args:
 		start = args.index("--action")
 		end = next((i for i in range(start + 1, len(args)) if args[i] in ("--action", "--end-action")), len(args))
-		if args[end:end + 1] != ["--end-action"]:
-			held = next((word for word in args[start + 3:end] if word in options_of_command), None)
-			if held:
-				sys.exit(f"{held} stands inside an --action group and would be an argument of its script. "
-				         "Put it before --action, or close the group with --end-action. Nothing was changed.")
-		specs.append(args[start + 1:end])
-		del args[start:end + (args[end:end + 1] == ["--end-action"])]
+		closed = args[end:end + 1] == ["--end-action"]
+		if not closed:
+			end = next((i for i in range(start + 3, end) if args[i] in options_of_command), end)
+		spec = args[start + 1:end]
+		if any("\n" in word or "\r" in word for word in spec[1:]) or any(len(word) > SCRIPT_ARG_MAX for word in spec[2:]):	# the cap: ARGS
+			sys.exit('--action takes short one-line arguments, the text goes last: --action "LABEL" SCRIPT [ARG ...] -- "TEXT". Nothing was changed.')
+		specs.append(spec)
+		del args[start:end + closed]
 	return (specs, script_runs.validate) if specs else None
 
 
 def cmd_q_action(name, args):
 	"""q-action N (--clear | --action LABEL SCRIPT [ARGS...] ...): attach, replace or remove the script buttons of a question."""
-	specs = _actions(args, ("--clear",))
+	head, literal = _split_literal(args)
+	specs = _actions(head, ("--clear",))
+	args = head + (["--"] if literal else []) + literal
 	clear = "--clear" in args
 	if clear:
 		args.remove("--clear")
@@ -70,6 +103,7 @@ def cmd_q_add(name, args):
 	usage = ('usage: master.py q-add --title "short title" [--board B] [--where "x,y"] [--asked YYYY-MM-DD] [--default a|TEXT] [--supersedes N]\n'
 	         '        [--task N[,N]] [--agent JOB] [--session NAME] [--model ID] [--source chat|demo|review|agent-report] [--category C] [--blocks N[,N]] [--batch ID] [--project NAME] [--topic LABEL [--new-topic]] [--approval [--all-pictures]] [--picture PATH ...] "question"\n'
 	         '(--title is required; nothing was added)')
+	args, literal = _split_literal(args)
 	actions = _actions(args, _Q_ADD)
 	pictures = options._picture_args(args, usage)
 	kw = {k: options._opt(args, "--" + k, usage=usage) for k in ("board", "where", "title", "asked", "default", "supersedes", "topic")}
@@ -84,9 +118,12 @@ def cmd_q_add(name, args):
 		args.remove("--new-topic")
 	pv = {k: options._opt(args, "--" + k, usage=usage) for k in ("task", "agent", "session", "model", "source", "category", "blocks", "batch")}	# 10.2.0
 	project = options._opt(args, "--project", usage=usage)	# 10.9.0: validated by q_add
-	question = _message_text(args)
-	if not args or not kw.get("title") or (args[0].startswith("-") and not args[0].startswith("- ")):
-		sys.exit(options.missing_args_text(usage, kw.get("title"), args, "question text"))
+	question = _message_text(args, literal)
+	_refuse_stray(args, literal)
+	words = args + literal
+	if not question.strip() or not kw.get("title") or (args and args[0].startswith("-") and not args[0].startswith("- ")):
+		sys.exit(options.missing_args_text(usage, kw.get("title"), words, "question text"))
+	_check_message(question, words)
 	if kw.get("supersedes"):
 		try:
 			kw["supersedes"] = int(str(kw["supersedes"]).lstrip("Qq"))
@@ -130,10 +167,7 @@ def cmd_q_edit(name, args):
 def cmd_q_chat(name, args):
 	"""q-reply N [--project NAME] [--ask [--default D]] [--picture PATH ...] "RESPONSE"."""
 	n = checks.item_number(args.pop(0))
-	literal = []
-	if "--" in args:
-		cut = args.index("--")
-		args, literal = args[:cut], args[cut + 1:]
+	args, literal = _split_literal(args)
 	tasks = _linked_tasks(args)
 	if "--note" in args:
 		return _q_note_message(args, literal, n, tasks, {"--ask", "--default", "--picture", "--project"} & set(args))
@@ -151,6 +185,8 @@ def cmd_q_chat(name, args):
 	text = _message_text(args, literal)
 	if any(x.startswith("--") for x in args):
 		sys.exit(f"Unknown option for {name}. Use -- before literal text.")
+	_refuse_stray(args, literal)
+	_check_message(text, args + literal)
 	_submod("ledger").chat_write("reply", n, text, project, ask=ask, default=default, pictures=pictures)
 	_submod("ledger").after_message(n, text, tasks)
 
@@ -161,6 +197,8 @@ def _q_note_message(args, literal, n, tasks, refused):
 	text = _message_text(args, literal)
 	if refused or not text.strip() or any(x.startswith("--") for x in args):
 		sys.exit("usage: master.py q-write N --note [--newlines] [--task N[,N]] [--] \"TEXT\"  (no --ask, --default, --picture, --project or --action)")
+	_refuse_stray(args, literal)
+	_check_message(text, args + literal)
 	_submod("ledger").q_message(n, text, tasks)
 
 
@@ -181,14 +219,11 @@ def cmd_q_write(name, args):
 	"""q-write N [--ask] [--default D] [--picture PATH ...] [--project NAME] "TEXT": reply, reopen or edit, as the question's turn allows."""
 	usage = 'usage: master.py q-write N [--replace] [--newlines] [--ask] [--default a|TEXT] [--picture PATH ...] [--project NAME] [--] "TEXT"'
 	n = checks.item_number(args.pop(0))
+	args, literal = _split_literal(args)
 	actions = _actions(args, _Q_WRITE)
 	if actions:
 		from smk.session import script_runs
 		script_runs.refuse_running(n)
-	literal = []
-	if "--" in args:
-		cut = args.index("--")
-		args, literal = args[:cut], args[cut + 1:]
 	tasks = _linked_tasks(args)
 	if "--note" in args:
 		return _q_note_message(args, literal, n, tasks, actions or {"--ask", "--default", "--picture", "--project"} & set(args))
@@ -204,6 +239,8 @@ def cmd_q_write(name, args):
 	text = _message_text(args, literal)
 	if not text.strip() or any(x.startswith("--") for x in args):
 		sys.exit(usage)
+	_refuse_stray(args, literal)
+	_check_message(text, args + literal)
 	_submod("ledger").q_write(n, text, ask=ask, default=default, pictures=pictures, project=project, scripts=actions, replace=replace)
 	_submod("ledger").after_message(n, text, tasks)
 
@@ -564,20 +601,21 @@ def cmd_t_pause(name, args):
 	usage = ('usage: master.py t-pause N[,N] [TN ...] [REASON] | t-pause --project NAME [REASON] | t-pause --unassigned [REASON]' if name == "t-pause"
 	         else 'usage: master.py t-resume N[,N] [N ...] | t-resume --project NAME | t-resume --unassigned')
 	lg = _submod("ledger")
+	numbered = r"[Tt]?[0-9]+(,[Tt]?[0-9]+)*,?"	# a word which names tasks
 	unassigned = "--unassigned" in args
 	args = [x for x in args if x != "--unassigned"]
 	project = options._opt(args, "--project")
 	if unassigned:
-		if project is not None or (args and (name == "t-resume" or args[0].lstrip("Tt").isdigit())):
+		if project is not None or (args and (name == "t-resume" or re.fullmatch(numbered, args[0]))):
 			sys.exit(usage + "\n  --unassigned replaces N and --project")
 		lg.t_pause_project(None, " ".join(args), resume=name == "t-resume", unassigned=True)
 	elif project is not None:
-		if (args and name == "t-resume") or (args and args[0].lstrip("Tt").isdigit()):
+		if (args and name == "t-resume") or (args and re.fullmatch(numbered, args[0])):
 			sys.exit(usage + "\n  --project replaces N")
 		lg.t_pause_project(project, " ".join(args), resume=name == "t-resume")
 	else:
 		numbers, spaced, joined = [], [], True	# spaced: numbers that could as well be the start of the reason
-		while args and re.fullmatch(r"[Tt]?[0-9]+(,[Tt]?[0-9]+)*,?", args[0]):
+		while args and re.fullmatch(numbered, args[0]):
 			word = args.pop(0)
 			if not joined and word[:1] not in "Tt":
 				spaced.append(word)

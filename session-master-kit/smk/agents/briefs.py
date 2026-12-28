@@ -13,7 +13,7 @@ from smk.agents import overview
 from smk.agents import registry
 from smk.agents import status_files
 from smk.agents import workdirs
-from smk.providers.models import agent_launch_mode
+from smk.providers.models import agent_launch_mode, job_length
 from smk.session import file_locks
 from smk.session import home
 from smk.session import locking
@@ -188,15 +188,18 @@ BRIEF_EFFORT_LINE = re.compile(r"(?m)^[ \t]*EFFORT: ([a-z0-9_-]+)\.")
 TEXT_KINDS = {"story", "text", "docs"}
 TEXT_BRIEF = """<Project> repo <absolute path>.
 0. RULES: Read docs/hard-rules.md first (whole) and write `Hard rules read: docs/hard-rules.md` at the top of your status file.
-   Status file: docs/agent-status/<job>-<yyyymmdd>.md. Log milestones there and finish with STATUS: DONE or STATUS: FAILED plus the reason.
-   WORK DIR: <work directory>
-   Then read: the writing guide for the files in scope.
-1. MODEL: <mid | light | top | deep>
-2. TASK
-<task details>
+   Your status file (path under THIS JOB below): log milestones there and finish with STATUS: DONE or STATUS: FAILED plus the reason.
 3. CHECKS
    Read the changed text in context and verify it follows the task and the writing guide. Run the text checks called for by the task.
-7. REPORT: Six lines headed DONE, CHECKS, JUDGEMENT CALLS, RULES, QUESTIONS and COST; with no question write exactly `QUESTIONS: none`. List the changed files and checks run in the status file."""
+7. REPORT: Six lines headed DONE, CHECKS, JUDGEMENT CALLS, RULES, QUESTIONS and COST; with no question write exactly `QUESTIONS: none`. List the changed files and checks run in the status file.
+
+THIS JOB: <job>
+   Then read: the writing guide for the files in scope.
+   Status file: docs/agent-status/<job>-<yyyymmdd>.md.
+   WORK DIR: <work directory>
+8. MODEL: <mid | light | top | deep>
+2. TASK
+<task details>"""
 
 
 def _text_brief_tasks(ledger, tasks, label):
@@ -214,9 +217,17 @@ def _text_brief_tasks(ledger, tasks, label):
 	return "\n\n".join(details)
 
 
-def _launch_preference(provider):
-	"""Translate the project's preference into advice the current host can use."""
-	mode = agent_launch_mode(provider, P.saved_settings(home.STATE, home.CONFIG))
+def _length(length, kind):
+	"""job_length, a bad LENGTH being a refusal of the command."""
+	try:
+		return job_length(length, kind)
+	except ValueError as exc:
+		raise KitError(str(exc), code=2)
+
+
+def _launch_preference(provider, length="long"):
+	"""Translate the project's preference for jobs of LENGTH into advice the current host can use."""
+	mode = agent_launch_mode(provider, P.saved_settings(home.STATE, home.CONFIG), length)
 	if mode == "auto":
 		return None
 	if mode != "process" and provider == processes.session_provider():
@@ -227,13 +238,14 @@ def _launch_preference(provider):
 	return dict(mode="process", tool="agent-run", options={})
 
 
-def _brief_launch_hint(provider):
+def _brief_launch_hint(provider, length, why):
 	"""Keep launch advice with the master, outside the worker prompt."""
-	pref = _launch_preference(provider)
+	print(f"# master.py brief: {length} job ({why})", file=sys.stderr)
+	pref = _launch_preference(provider, length)
 	if not pref:
 		return
 	if pref["mode"] == "process":
-		print(f"# master.py brief: prefer a separate process via agent-run JOB FILE --provider {provider}.", file=sys.stderr)
+		print(f"# master.py brief: prefer a separate process via agent-run JOB FILE --provider {provider} --length {length}.", file=sys.stderr)
 		return
 	args = ", ".join(f"{key}={json.dumps(value)}" for key, value in pref["options"].items())
 	tool = pref["tool"] + (f"({args})" if args else "")
@@ -285,8 +297,8 @@ def _brief_run_context(text, provider, model, registered):
 	return (_brief_context_text(text, provider, model, limit) if named or limit else text), limit
 
 
-CONTINUE_BRIEF = """You continue the job {job} in the project {repo}. An earlier agent stopped before the end ({state}); its work stays as it is.
-0. RULES: Read {rules} first (whole) and write `Hard rules read: {rules}` as a new line in the status file.
+CONTINUE_BRIEF = """0. RULES: Read {rules} first (whole) and write `Hard rules read: {rules}` as a new line in the status file.
+You continue the job {job} in the project {repo}. An earlier agent stopped before the end ({state}); its work stays as it is.
 1. Read the status file whole. Status file: {status}. Append to it, never overwrite it: one dated line per milestone.
 2. Read the original brief: {original}. Its goal, checks, limits and report format are valid for you too.
 3. Check the state before the first edit: the changed files the status file lists exist with the changes; every process it lists is
@@ -404,7 +416,7 @@ def brief_continue(job, model=None, owner=None, register=True, tasks=None, provi
 	PC.checked_write_path(spath)
 	if not os.path.isfile(spath):
 		raise KitError(f"brief {job} --continue: no status file {status}: nothing to continue (use `brief {job}`)")
-	final = status_files.status_final(status) or ""
+	final = status_files.status_final(spath, decorated=True) or ""
 	if final.startswith("STATUS: DONE"):
 		raise KitError(f"brief {job} --continue: the status file ends with `STATUS: DONE`; for follow-up work use `brief NEWJOB --continues {job}`")
 	state = registry.agent_state(named) if old else "HANDOFF" if status_files.status_handoff(status) else "not registered"
@@ -481,18 +493,19 @@ def brief_continue(job, model=None, owner=None, register=True, tasks=None, provi
 			raise KitError(f"{wpath}: file exists, not overwritten")
 		where = write or status_files.shown(wpath)
 		print(f"# master.py brief: brief of the successor written to {where}")
-	_brief_launch_hint(provider)
+	length, why = (old.get("length"), "kept from the earlier run") if old.get("length") else _length(None, kind)
+	_brief_launch_hint(provider, length, why)
 	if not original:
 		print(f"# master.py brief: no original brief of {job} found: fill its path in point 2", file=sys.stderr)
 	if not register:
 		return
-	if old.get("agent_id"):	# file claims the stopped agent made under its own id would block the successor
-		file_locks.unlock_files(old["agent_id"], quiet=True)
 	owner = owner or (master_lock.read_lock() or {}).get("name") or "master"
 	overview.load_warnings(skip_agent=job)
 	registry.agent_add(owner, job, f"continue {job} (registered by master.py brief, model {display.split(' ')[0]})", status, quiet=True, tasks=tasks,
 	          work_dir=wdir, fresh=True, reasons=reasons, provider=provider, model=model, effort=effort, job_kind=(kind or "").split(",")[0] or None,
-	          context_limit=limit, status_root=old.get("status_root"), continues=list(dict.fromkeys([*old.get("continues", []), status])))
+	          context_limit=limit, length=length, status_root=old.get("status_root"), continues=list(dict.fromkeys([*old.get("continues", []), status])))
+	if old.get("agent_id"):	# file claims the stopped agent made under its own id would block the successor
+		file_locks.unlock_files(old["agent_id"], quiet=True)
 	with PC.protected_append(spath, create=False) as f:
 		f.seek(max(0, f.seek(0, os.SEEK_END) - 8192))
 		data = f.read(8192)
@@ -757,16 +770,18 @@ def _brief_register(a):
 		registry.agent_add(owner, job, f"brief {job} (registered by master.py brief, model {model})", status, quiet=True, tasks=tasks, work_dir=wdir,
 		          job_kind=kinds[0] if kinds else kind, provider=provider, model=model, effort=effort,
 		          brief_path=wpath, context_limit=limit, continues=prior_statuses,
-		          reservation=a.reservation.get("run_id"), reasons=a.reasons)
+		          reservation=a.reservation.get("run_id"), reasons=a.reasons, length=getattr(a, "registered_length", None))
 		print(f"# master.py brief: registered agent {job} (owner {owner}, status file {status}"
 		      + (", tasks " + ",".join("T%d" % n for n in tasks) if tasks else "") + f"); `agent-done {job}` when it finishes", file=sys.stderr)
 	except KitError:
 		raise
 	except Exception as ex:
+		if a.register_only:	# the registration is all this command does
+			raise KitError(f"brief {job}: not registered ({ex})") from ex
 		print(f"# master.py brief: could not register {job} ({ex}): run agent-add by hand", file=sys.stderr)
 
 
-def brief(job, model=None, board=None, owner=None, register=True, continues=None, tasks=None, provider=None, reason=None, repo=None, register_only=False, write=None, work_dir=None, no_work_dir=False, kind=None, effort=None, context_limit=None, copy=None, retry=None):
+def brief(job, model=None, board=None, owner=None, register=True, continues=None, tasks=None, provider=None, reason=None, repo=None, register_only=False, write=None, work_dir=None, no_work_dir=False, kind=None, effort=None, context_limit=None, copy=None, retry=None, length=None):
 	"""Create the brief skeleton for the sub-agent `job` from the brief template and, with `register`, register the agent.
 
 	The model tier is resolved for the target provider; top and deep tiers require `reason` and linked `tasks`, which are
@@ -781,14 +796,21 @@ def brief(job, model=None, board=None, owner=None, register=True, continues=None
 	a = types.SimpleNamespace(job=job, model=model, board=board, owner=owner, register=register, continues=continues, tasks=tasks,
 	                        provider=provider, reason=reason, repo=repo, register_only=register_only, write=write,
 	                        work_dir=work_dir, no_work_dir=no_work_dir, kind=kind, effort=effort, context_limit=context_limit,
-	                        copy=copy, retry=retry)
+	                        copy=copy, retry=retry, length=length)
+	if length:
+		_length(length, kind)	# refuse before anything is written
 	_brief_parse(a)
 	_brief_decide(a)
+	categories = registry.task_categories(a.tasks) if a.tasks and not kind else []
+	# the kinds of all its tasks: one long or unknown among them makes a long job
+	known = kind or (",".join(dict.fromkeys(c or "unknown" for c in categories)) if any(categories) else None)
+	a.length, a.length_why = _length(length, known)
+	a.registered_length = a.length if length or known else None	# an unknown one stays open for agent-run --kind
 	_brief_fill(a)
 	_brief_write(a)
 	_brief_register(a)
 	if not a.register_only:
-		_brief_launch_hint(a.provider)
+		_brief_launch_hint(a.provider, a.length, a.length_why)
 
 
 def _brief_check_warnings(text):
@@ -845,11 +867,24 @@ def brief_check(job, path=None):
 	return bpath, text, entry
 
 
-def brief_launch(job, path=None, provider=None):
+def _launch_kinds(text):
+	"""The kinds a ready brief names, else None: a `rules --kind` command, with or without --project, or the kit's job line."""
+	found = re.search(r"""master\.py["']?[ \t]+rules\b[^\n`]*?--kind[ \t]+([\w-]+(?:,[\w-]+)*)""", text) or re.search(
+		r"the hard rules for this job \(kinds: ([\w-]+(?:,[\w-]+)*)\)", text)
+	return found[1] if found else None
+
+
+def brief_launch(job, path=None, provider=None, length=None):
 	"""Check a ready brief, register its agent, and print the local launch hook's accepted Agent input as JSON."""
 	bpath, text, entry = brief_check(job, path)
 	_, tasks = _brief_tasks(job, entry.get("tasks"))
 	provider = _brief_provider(provider or entry.get("provider"), tasks)
+	from smk.agents import prompt_order
+	refusal, hint = prompt_order.check(text, job)
+	if refusal:
+		raise KitError("brief-launch: " + refusal)
+	if hint:
+		print("# brief-launch: " + hint, file=sys.stderr)
 	line = BRIEF_MODEL_LINE.search(text)
 	status = status_files.status_res()[0].search(text)
 	if not line or not status:
@@ -865,6 +900,13 @@ def brief_launch(job, path=None, provider=None):
 		need, need_tier, _ = P.requires_context_limit(provider, model, P.saved_settings(home.STATE, home.CONFIG), home.CONFIG)
 		if need:
 			raise KitError("brief-launch: " + P.context_limit_missing(provider, model, need_tier) + " (write the brief again with it)")
+	kinds = _launch_kinds(text)
+	if entry.get("length") and not length:
+		size, why = entry["length"], "registered for this job"
+	else:
+		size, why = _length(length, kinds or entry.get("job_kind"))
+	# the launcher and a continuation read it from the entry; an unknown kind stays open for agent-run --kind
+	saved_length = size if length or kinds or entry.get("job_kind") or entry.get("length") else None
 	tiers = P.model_tiers(home.CONFIG, P.saved_settings(home.STATE, home.CONFIG))
 	tier = _submod("context_tuning").model_tier(model, provider, tiers)
 	description = " ".join([*(f"T{n}" for n in tasks), job])
@@ -880,19 +922,18 @@ def brief_launch(job, path=None, provider=None):
 	if result.returncode:
 		raise KitError((result.stderr or result.stdout).strip() or f"brief-launch: launch hook exited {result.returncode}")
 	registered = (entry.get("provider"), entry.get("brief_model"), entry.get("brief_effort"), entry.get("status"), entry.get("brief_path"))
-	if registered != (provider, model, effort, status[1], bpath) or limit != (entry.get("context_limit") or {}) or (
+	if registered != (provider, model, effort, status[1], bpath) or limit != (entry.get("context_limit") or {}) or saved_length not in (None, entry.get("length")) or (
 		entry.get("done") or entry.get("archived") or status_files.status_final(status[1])
 	):
 		reasons = []
 		_brief_model(job, requested, provider, reason, tasks, True, effort, reasons=reasons)
-		kind = re.search(r"master\.py[\"']? rules --kind ([\w-]+)", text)
 		work = re.search(r"(?m)^[ \t]*(?:6\. ENV: |5\. )?WORK DIR:? ([^\n]+?)(?: \(full job name;[^\n]*)?$", text)
 		owner = entry.get("owner") or (master_lock.read_lock() or {}).get("name") or "master"
 		registry.agent_add(owner, job, f"brief-launch {description}", status[1], quiet=True, tasks=tasks, brief_path=bpath,
 		          work_dir=work[1].strip() if work and work[1].strip() != "none" else None,
-		          job_kind=kind[1] if kind else None, reasons=reasons, provider=provider, model=model, effort=effort, context_limit=limit)
-	result = dict(job=job, brief=bpath, provider=provider, tier=tier, effort=effort, tool_input=inp)
-	preference = _launch_preference(provider)
+		          job_kind=kinds.split(",")[0] if kinds else None, reasons=reasons, provider=provider, model=model, effort=effort, context_limit=limit, length=saved_length)
+	result = dict(job=job, brief=bpath, provider=provider, tier=tier, effort=effort, length=size, length_reason=why, tool_input=inp)
+	preference = _launch_preference(provider, size)
 	if preference:
 		result["launch_preference"] = preference
 	print(json.dumps(result, indent=2))

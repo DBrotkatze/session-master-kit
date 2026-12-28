@@ -449,25 +449,22 @@ class UnseenAuthorMessage(unittest.TestCase):
 	def test_message_saved_while_show_runs(self):
 		"""A q-show during which a message is saved counts nothing: neither the new one nor an older, unprinted one."""
 		history = sys.modules["smk.ledger.history"]
-		views = sys.modules["smk.ledger.views"]
-		for owner, step in ((history, "_trim_conversation"), (views, "q_load")):	# after and before the block is read
+		chat = sys.modules["smk.ledger.chat"]
+		for owner, step in ((history, "_trim_conversation"), (chat, "question_snapshot")):	# while and right after the question is read
 			with self.subTest(step=step):
 				n = self.question()
 				self.author(n, "Older one")
 				real, done = getattr(owner, step), []
 
 				def arrive(*args, **kw):
-					if done:
-						return real(*args, **kw)
-					done.append(1)
-					if step == "q_load":
-						self.author(n, "Saved meanwhile")
-						return real(*args, **kw)
 					block = real(*args, **kw)
-					self.author(n, "Saved meanwhile")
+					if not done:
+						done.append(1)
+						self.author(n, "Saved meanwhile")
 					return block
 				with patch.object(history, "SHOW_MESSAGES", 1), patch.object(owner, step, arrive):
 					self.show(n)
+				self.assertEqual(done, [1])
 				why = self.refused(self.reply, n)
 				self.assertIn("Saved meanwhile", why)
 				self.assertIn("Older one", why)

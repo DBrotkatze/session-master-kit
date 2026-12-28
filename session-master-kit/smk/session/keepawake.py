@@ -1,6 +1,7 @@
 """Keep-awake process of the master session."""
 import os
 import subprocess
+import sys
 import time
 
 from smk.session import home
@@ -31,15 +32,18 @@ def _caffeine_locked(argv, minutes, quiet):
 	"""Body of caffeine(), run under the caffeine lock: reuse a running keep-awake that covers MINUTES, else restart it."""
 	st = locking.read_json(CAFFEINE, {})
 	pid, until = st.get("pid"), st.get("until", 0)
-	running = processes.keepawake_alive(pid, st.get("lstart"))
+	running = bool(st.get("lstart")) and processes.keepawake_alive(pid, st.get("lstart"))	# without a start time a reused pid cannot be told apart
 	want = time.time() + minutes * 60
 	if minutes and running and until >= want - 120:	# already covers the next MINUTES (2 min slack: no restart on every call)
 		return
 	if running:
 		try:
 			processes.terminate(pid)
-		except Exception:
+		except ProcessLookupError:
 			pass
+		except Exception as ex:	# still running: keep its record, start no second one
+			print(f"caffeine: cannot stop pid {pid}: {ex}", file=sys.stderr)
+			return
 	if not minutes:
 		locking.write_json(CAFFEINE, {})
 		if not quiet:

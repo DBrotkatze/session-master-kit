@@ -39,6 +39,7 @@ class Messages(unittest.TestCase):
 		Path(self.ledger.ledger_path()).write_bytes(b"")
 		tkit.drop_ledger_database(self.ledger.ledger_path())	# accept the emptied file
 		Path(self.master.INBOX).write_bytes(b"")
+		Path(self.master.INBOX + ".top").unlink(missing_ok=True)
 		self.entry = dict(kind="agent", agent="worker", run_id="a", agent_id="child", provider="claude")
 		self.master.write_procs([self.entry])
 		self.lock = {"name": "primary", "provider": "claude", "pid": 3}

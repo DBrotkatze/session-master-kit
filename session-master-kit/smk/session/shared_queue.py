@@ -84,13 +84,22 @@ def load(folder):
 	"""Return the queue state of FOLDER; a damaged file is moved aside and the queue starts empty."""
 	path = os.path.join(folder, "queue.json")
 	try:
-		with open(path, encoding="utf-8") as f:
-			st = json.load(f)
+		for again in range(4, -1, -1):
+			try:
+				with open(path, encoding="utf-8") as f:
+					st = json.load(f)
+				break
+			except FileNotFoundError:
+				raise
+			except OSError:	# a state that cannot be read is not damaged: try again, then fail without a grant
+				if not again:
+					raise
+				time.sleep(0.1)
 		if not isinstance(st, dict) or not isinstance(st.get("waiting", []), list):
 			raise ValueError("not a queue")
 	except FileNotFoundError:
 		st = {}
-	except (OSError, ValueError):
+	except ValueError:
 		os.replace(path, path + ".damaged-%d" % int(time.time()))
 		st = {}
 	st.setdefault("holder", None)
@@ -266,14 +275,19 @@ def release(folder, entry_id, keep=0.0, let_in=0.0):
 	"""End the hold of ENTRY_ID (with its legacy lock); KEEP > 0 reserves the machine for its next hold."""
 	with Locked(folder):
 		st = load(folder)
-		h = st["holder"]
-		if h and h["id"] == entry_id:
-			drop_legacy(h.get("legacy"), entry_id)
-			st["holder"] = None
-			if keep > 0:
-				st["reserved"] = {"name": h["name"], "let_in": let_in, "until": time.time() + keep * 60}
-		st["waiting"] = [w for w in st["waiting"] if w["id"] != entry_id]
+		_drop(st, entry_id, keep, let_in)
 		save(folder, st)
+
+
+def _drop(st, entry_id, keep=0.0, let_in=0.0):
+	"""The change of release() in the state ST; the caller holds the lock."""
+	h = st["holder"]
+	if h and h["id"] == entry_id:
+		drop_legacy(h.get("legacy"), entry_id)
+		st["holder"] = None
+		if keep > 0:
+			st["reserved"] = {"name": h["name"], "let_in": let_in, "until": time.time() + keep * 60}
+	st["waiting"] = [w for w in st["waiting"] if w["id"] != entry_id]
 
 
 # ---- machine side ----
@@ -304,7 +318,7 @@ def wait_turn(folder, a, ev):
 			if not any(w["id"] == me["id"] for w in st["waiting"]):	# released from outside
 				save(folder, st)
 				return None
-			first = pick(st, now) if st["holder"] is None else None
+			first = pick(st, now) if st["holder"] is None and not ev.is_set() else None	# a cancelled waiter gets no slot
 			if first is not None and first["id"] == me["id"] and take_legacy(me["legacy"], me):
 				grant(st, me)
 				save(folder, st)
@@ -325,10 +339,10 @@ def wait_turn(folder, a, ev):
 
 
 def holding(folder, entry_id):
-	"""True while ENTRY_ID is still the holder (`release ID` from elsewhere ends it)."""
+	"""True while ENTRY_ID is still the holder and `release` from elsewhere has not ended it."""
 	with Locked(folder):
 		h = load(folder)["holder"]
-	return bool(h) and h["id"] == entry_id
+	return bool(h) and h["id"] == entry_id and not h.get("cancel")
 
 
 def stop_event(watch_stdin):
@@ -362,8 +376,12 @@ def cmd_hold(folder, a):
 	if me is None:
 		return EXIT_BUSY
 	print(me["id"], flush=True)
-	if a.until_pid is not None and _background(lambda: adopt(folder, me)):
-		return 0
+	try:
+		if a.until_pid is not None and _background(lambda: adopt(folder, me)):
+			return 0
+	except RuntimeError:
+		release(folder, me["id"])
+		raise
 	try:
 		while not ev.wait(POLL):
 			if not holding(folder, me["id"]) or (a.until_pid is not None and not alive({"pid": a.until_pid})):
@@ -380,7 +398,15 @@ def cmd_run(folder, a):
 	if me is None:
 		return EXIT_BUSY
 	_say("granted %s" % me["id"])
+	child = None
 	try:
+		with Locked(folder):
+			st = load(folder)
+			if st["holder"] and st["holder"]["id"] == me["id"]:
+				st["holder"]["run"] = True	# `release` only marks it: the slot stays taken until the child has ended
+				save(folder, st)
+		if ev.is_set() or not holding(folder, me["id"]):
+			return EXIT_BUSY
 		child = subprocess.Popen(a.command, stdin=subprocess.DEVNULL)
 		while child.poll() is None:
 			if ev.wait(0.5) or not holding(folder, me["id"]):
@@ -392,6 +418,13 @@ def cmd_run(folder, a):
 				break
 		return child.wait()
 	finally:
+		if child and child.poll() is None:	# a fault here: the slot is not freed under a running child
+			child.terminate()
+			try:
+				child.wait(30)
+			except subprocess.TimeoutExpired:
+				child.kill()
+				child.wait()
 		release(folder, me["id"], a.keep, a.let_in)
 
 
@@ -401,7 +434,14 @@ def cmd_release(folder, a):
 		st = load(folder)
 	ids = [e["id"] for e in ([st["holder"]] if st["holder"] else []) + st["waiting"] if a.target in (e["id"], e["name"])]
 	for i in ids:
-		release(folder, i)
+		with Locked(folder):
+			st = load(folder)
+			h = st["holder"]
+			if h and h["id"] == i and h.get("run") and alive(h):
+				h["cancel"] = True
+			else:	# decided and released under one lock: the holder cannot start its command in between
+				_drop(st, i)
+			save(folder, st)
 	print("released %d" % len(ids))
 	return 0 if ids else 1
 
@@ -473,8 +513,10 @@ def _background(first=None):
 	r, w = os.pipe()
 	if os.fork():
 		os.close(w)
-		os.read(r, 1)
+		ready = os.read(r, 1)
 		os.close(r)
+		if not ready:
+			raise RuntimeError("the background process did not start")
 		return True
 	os.close(r)
 	os.setsid()
@@ -482,7 +524,10 @@ def _background(first=None):
 	for fd in (0, 1, 2):
 		os.dup2(null, fd)
 	if first:
-		first()
+		try:
+			first()
+		except BaseException:
+			os._exit(1)	# the parent sees the closed pipe
 	os.write(w, b"1")
 	os.close(w)
 	return False

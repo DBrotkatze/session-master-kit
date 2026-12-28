@@ -69,12 +69,15 @@ def recover(dry):
 				if not dry:
 					os.unlink(path)
 				continue
-			if (len(found) > 1 or _digest(prior) != rec.get("before") or not entry.get("external") or entry.get("kind") != "agent"
-			    or processes.identity_state(entry.get("worker_pid"), entry.get("worker_lstart")) != "alive"):
+			state = processes.identity_state(entry.get("worker_pid"), entry.get("worker_lstart"))
+			same = len(found) <= 1 and _digest(prior) == rec.get("before")
+			if not same or not entry.get("external") or entry.get("kind") != "agent" or state != "alive":
 				if not rec.get("reported"):
 					warnings.append("external launch unconfirmed for " + name)
 					if not dry:
 						PC.state_files().write_file(path, json.dumps(dict(rec, reported=True)))
+				if same and state == "dead" and not dry:	# nothing can be recovered: kept as evidence, out of the next attachment's way
+					PC.replace_atomic(path, "%s.dead-%s" % (path[:-5], _digest(entry["run_id"])[:12]))
 				continue
 			if not dry:
 				if not found:

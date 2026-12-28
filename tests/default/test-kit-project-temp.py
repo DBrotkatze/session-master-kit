@@ -178,7 +178,7 @@ class Folder(Case):
 		self.assertEqual(names(self.one / ".smk" / "tmp"), [])
 
 	def test_merges(self):
-		"""The stage of a patch merge and of a letter-case change lie in .smk/tmp of the target."""
+		"""The stage of a patch merge lies in .smk/tmp of the target; a letter-case change needs no folder."""
 		seen = []
 		target = self.write(self.one / "a.txt", "old\n").parent
 		real = tempfile.mkdtemp
@@ -186,14 +186,12 @@ class Folder(Case):
 		state = patches._read(target / "a.txt")
 		with mock.patch.object(side_files, "note", return_value=str(self.write(self.root / "note"))):
 			patches._install(target, {"a.txt": state}, {"a.txt": (b"new\n", state[1])}, {"a.txt": "p"})
-		PC.rename_case(str(target), "a.txt", "A.txt", folders.temp_place([str(target)]))
-		self.assertEqual(seen, [str(self.one / ".smk" / "tmp")] * 2)
+		PC.rename_case(str(target), "a.txt", "A.txt")
+		self.assertEqual(seen, [str(self.one / ".smk" / "tmp")])
 		self.assertEqual(names(self.one), [".smk/.gitignore", ".smk/tmp", "A.txt", "docs"])
-		PC.rename_case(str(target), "A.txt", "a.txt")
-		self.assertEqual(seen[-1], str(target), "without a place beside the entry, as before")
 
 	def test_letter_case_changes(self):
-		"""A restore and an install change the letter case of a kit file through .smk/tmp; a restored file waits there too."""
+		"""A restore and an install change the letter case of a kit file; a restored file waits in .smk/tmp."""
 		place = folders.temp_place([str(self.one)])
 		self.patch(installer.PC, "TEMP_PLACE", place)
 		dest, store = self.one / "kit", self.root / "store"
@@ -206,14 +204,14 @@ class Folder(Case):
 		self.patch(installer, "kit_payload", lambda kit_dir=None: [])
 		manifest = {"files": {"a.txt": installer._sha256(str(kept))}, "added": []}
 		self.assertEqual(installer._restore_previous(str(store), str(dest), manifest), [])
-		self.assertEqual(renamed, [(str(dest), "A.txt", "a.txt", place)])
+		self.assertEqual(renamed, [(str(dest), "A.txt", "a.txt")])
 		self.assertEqual(moved, [str(self.one / ".smk" / "tmp")])
 		del renamed[:]
 		self.patch(installer.M, "KIT_DIR", str(store / "files"))
 		self.patch(installer, "kit_payload", lambda kit_dir=None: ["A.txt"] if kit_dir else ["a.txt"])
 		with contextlib.redirect_stdout(io.StringIO()):
 			installer._copy_kit(str(dest))
-		self.assertEqual(renamed, [(str(dest), "A.txt", "a.txt", place)])
+		self.assertEqual(renamed, [(str(dest), "A.txt", "a.txt")])
 
 	def test_decision_export(self):
 		"""The export of a decision is written there too, and published only over a file of its own."""

@@ -8,6 +8,7 @@ import time
 from types import SimpleNamespace
 
 from smk.base import reuse
+from smk.base.errors import KitError
 from smk.agents import native as native_jobs
 from smk.base import facts_cache
 from smk.base import once
@@ -135,7 +136,7 @@ def _collect_live():
 
 	stats_path = os.path.join(shared.M.STATE, "session-stats.jsonl")
 	stats_sig = snapshot_cache._file_sig(stats_path)
-	stats_rows = shared.reporting.jsonl(stats_path)
+	stats_rows = shared.reporting.jsonl(stats_path, copy=False)
 	progress = task_tokens._load_task_progress_db(agents)
 	task_usage = task_tokens.cached_task_usage(stats_rows, stats_sig)
 	dependencies = {}
@@ -232,7 +233,10 @@ def _live_file_locks():
 	"""Filter expired claims in memory without pruning the shared registry on GET."""
 	if not hasattr(shared.M, "read_file_locks"):
 		return {}
-	locks = shared.M.read_file_locks(prune=False)
+	try:
+		locks = shared.M.read_file_locks(prune=False)
+	except (OSError, KitError) as ex:	# the panel says so instead of showing no claims
+		return {"not known: %s" % ex: {"owner": "?"}}
 	dead = {pid for pid in {v.get("pid") for v in locks.values()} if pid and shared.M.owner_state({"pid": pid}) == "dead"}
 	return {k: v for k, v in locks.items() if v.get("pid") not in dead}
 

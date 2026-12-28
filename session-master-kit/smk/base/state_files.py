@@ -204,7 +204,7 @@ class locked:
 		os.makedirs(os.path.dirname(os.path.abspath(self.path)), exist_ok=True)
 		f = open(self.path, "a+")
 		try:
-			identity = lock_identity()
+			identity = lock_identity() if self.record else None	# it may start `ps`, and only the record needs it
 			began = time.monotonic()
 			end, n = began + self.wait, 0
 			while not PC.lock_try(f):
@@ -281,12 +281,12 @@ def _stamp(path):
 	return st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
 
 
-def load_json(path, kind=None):
+def load_json(path, kind=None, decode=None):
 	"""Read the JSON file PATH and return (status, data, why): status "ok", "missing", "damaged" (not JSON, or not of type KIND) or
-	"unreadable" (any other OS error); data is None and WHY names the reason unless the status is "ok"."""
+	"unreadable" (any other OS error); data is None and WHY names the reason unless the status is "ok". DECODE(bytes) replaces the parse."""
 	stamp = _stamp(path)	# before the read: a file replaced during it is parsed again
 	try:
-		data = json.loads(_read_bytes(path).decode("utf-8"))
+		data = decode(_read_bytes(path)) if decode else json.loads(_read_bytes(path).decode("utf-8"))
 	except FileNotFoundError:
 		return "missing", None, "no such file"
 	except OSError as ex:
@@ -362,7 +362,7 @@ def write_json(path, data, fsync=True, tag="corrupt", **dumps):
 	write_file(path, text, fsync)
 
 
-def update_json(path, fn, default=None, hook=False, wait=None, fsync=True, tag="corrupt", replace=None, **dumps):
+def update_json(path, fn, default=None, hook=False, wait=None, fsync=True, tag="corrupt", replace=None, codec=None, **dumps):
 	"""Locked read-modify-write of the JSON file PATH: call FN(state) and write what it returns (None = leave the file as it is).
 
 	The state is DEFAULT (or {}) when the file is missing or damaged; a file of another JSON type counts as damaged. Returns the
@@ -377,15 +377,17 @@ def update_json(path, fn, default=None, hook=False, wait=None, fsync=True, tag="
 		if not hook:
 			raise
 	try:
-		status, state, why = load_json(path, type(default))
+		status, state, why = load_json(path, type(default), codec and codec.decode)
 		if status == "unreadable" and not hook:
 			_guard_old(path, status, why, tag)
 		new = fn(state if status == "ok" else default)
 		if new is not None and lock is not None:
-			text = json.dumps(new, **dumps)
+			text = codec.encode(new) if codec else json.dumps(new, **dumps)
 			try:
 				_guard_old(path, status, why, tag)
 				write_file(path, text, fsync, replace)
+				if codec:
+					codec.written(path, new, text)
 			except OSError:
 				if not hook:
 					raise
@@ -518,14 +520,14 @@ def _inbox_number(path):
 
 
 def heal_inbox(path):
-	"""Repair the master inbox PATH when its read cursor is past the last row (the file was overwritten or cut): every row is unread again,
-	post numbers go on above all given ones and one alarm post says so. The caller holds the guard of the inbox. True when repaired."""
+	"""Repair the master inbox PATH when its read cursor is past the last row or a given post number is (the file was overwritten or cut):
+	every row is unread again, post numbers go on above all given ones and one alarm post says so. The caller holds the guard of the inbox. True when repaired."""
 	cursor = os.path.splitext(path)[0] + ".cursor"
 	cur = _inbox_number(cursor)
-	if not cur or os.path.exists(path + ".pending"):	# an interrupted archive is finished first
+	if os.path.exists(path + ".pending"):	# an interrupted archive is finished first
 		return False
 	rows = read_jsonl(path, is_object, errors="replace")
-	if cur <= len(rows):
+	if cur <= len(rows) and not (_inbox_number(path + ".top") > _inbox_number(path + ".offset") + len(rows)):
 		return False
 	out = [row if row is not None and row.pop("handled", None) is not None else raw for _, row, raw in rows]
 	out.append({"ts": time.strftime("%Y-%m-%d %H:%M:%S"), "from": "inbox", "pid": None,

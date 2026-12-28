@@ -42,7 +42,6 @@ async function steps() {
   await sleep(2500);
   const shown = await near(), first = panelReads(await during(3000));
   const allowed = new Set([...STRIP, ...shown.map(data)].map(x => 'panels:' + x));
-  if (shown.includes('efficiency')) allowed.add('panels:savings');
   if (shown.includes('task-loop')) allowed.add('/task-loop/nudges');
   if (!shown.includes('providers')) allowed.add('panels:providers:strip');
   check('asks only for the screen and the strip', first.every(x => allowed.has(x)) && STRIP.every(x => first.includes('panels:' + x)), JSON.stringify({ shown, first }));
@@ -54,7 +53,7 @@ async function steps() {
   await js(`${APP}.toggleHidden('efficiency')`);
   await sleep(1500);
   const hidden = await during(3000);
-  check('a hidden panel is not asked for', seen.includes('panels:efficiency') && !hidden.includes('panels:efficiency') && !hidden.includes('panels:savings')
+  check('a hidden panel is not asked for', seen.includes('panels:efficiency') && !hidden.includes('panels:efficiency')
     && hidden.includes('panels:tasks'), JSON.stringify({ seen, hidden }));
   await js(`(() => { ${APP}.toggleHidden('efficiency'); window.scrollTo({top: 0, behavior: 'instant'}); })()`);
 
@@ -134,15 +133,15 @@ async function steps() {
 
   const waiting = (middle) => js(`(async () => { const v = ${APP}, t = window.t; t.sent.length = 0; t.mode = 'hold'; t.demand('models'); const first = v.poll(); ${middle}
     t.open(); await first; await nap(1500); return [...t.sent]; })()`).then(found => Array.isArray(found) ? found : [JSON.stringify(found)]);
-  const next = await waiting(`t.demand('savings'); v.poll(); await nap(150); t.demand('notes'); v.poll(); await nap(150);`);
+  const next = await waiting(`t.demand('efficiency'); v.poll(); await nap(150); t.demand('notes'); v.poll(); await nap(150);`);
   check('after a slow read only the newest demand is asked', next.join() === 'models,notes', JSON.stringify(next));
-  const gone = await waiting(`t.demand('savings'); v.poll(); await nap(150); t.demand('models');`);
-  check('a panel scrolled away during a slow read is not asked for', !gone.includes('savings'), JSON.stringify(gone));
-  const unseen = await waiting(`t.demand('savings'); v.poll(); await nap(150);
+  const gone = await waiting(`t.demand('efficiency'); v.poll(); await nap(150); t.demand('models');`);
+  check('a panel scrolled away during a slow read is not asked for', !gone.includes('efficiency'), JSON.stringify(gone));
+  const unseen = await waiting(`t.demand('efficiency'); v.poll(); await nap(150);
     Object.defineProperty(document, 'hidden', {configurable: true, get: () => true}); document.dispatchEvent(new Event('visibilitychange'));`);
   check('a tab hidden during a slow read asks for nothing more', unseen.join() === 'models', JSON.stringify(unseen));
   const back = await js(`(async () => { const t = window.t; t.sent.length = 0; delete document.hidden; document.dispatchEvent(new Event('visibilitychange')); await nap(1500); return [...t.sent]; })()`);
-  check('and asks for it when shown again', back.includes('savings'), JSON.stringify(back));
+  check('and asks for it when shown again', back.includes('efficiency'), JSON.stringify(back));
 
   const timed = await js(`(async () => { const v = ${APP}, t = window.t; t.demand('tasks'); measured.on = true; measured.filled = false; measured.all = []; measured.refresh = [];
     t.mode = 'no tasks'; await v.poll(); const failed = { filled: measured.filled, all: measured.all.length };

@@ -138,7 +138,7 @@ def _records_newest_first(path, prov, fmt, nbytes):
 			fh.seek(0, 2)
 			size = fh.tell()
 			fh.seek(max(0, size - nbytes))
-			lines = fh.read().decode("utf-8", "replace").splitlines()
+			lines = [line.decode("utf-8", "replace") for line in fh.read().split(b"\n")]	# U+2028 is text inside a JSON line
 	except OSError:
 		return
 	for line in reversed(lines):

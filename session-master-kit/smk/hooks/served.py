@@ -72,6 +72,8 @@ def run_here(kit, name, stdin_bytes, args=()):
 
 def _child(conn, kit):
 	"""In the forked child: one hook call on CONN, then exit."""
+	if hasattr(signal, "SIGCHLD"):
+		signal.signal(signal.SIGCHLD, signal.SIG_DFL)	# the hook waits for its own children
 	try:
 		send_msg(conn, {"pid": os.getpid(), "read": _READ, "folders": _FOLDERS})
 		req = recv_msg(conn)

@@ -35,7 +35,7 @@ OWNED = {
 		),
 		'metrics_sqlite': (
 			'_DISCOVER_CACHE _DISCOVER_TTL_S _SQLITE_INSPECT_CACHE _SQLITE_PROBE_HISTORY _SQLITE_RECOUNT_S _collect_sqlite_stats '
-			'_discover_sqlite_dbs _guard_savings _inspect_sqlite_db _percentile _read_sqlite_metrics _registry _sqlite_metrics_path '
+			'_discover_sqlite_dbs _inspect_sqlite_db _percentile _read_sqlite_metrics _registry _sqlite_metrics_path '
 			'_sqlite_status _walk_sqlite_dbs '
 		),
 		'metrics_usage_rows': (
@@ -56,7 +56,7 @@ OWNED = {
 		),
 		'render': (
 			'REPOSITORY_URL _FAVICON_DATA_URI _FAVICON_SVG _active_time _fmt_dur _fmt_k _load_favicon _recorded_session_timing '
-			'_render_provider_model_availability _rollup_token_buckets _savings_note '
+			'_render_provider_model_availability _rollup_token_buckets '
 		),
 		'restart': (
 			'_AUTO_RESTART_SECONDS _VERSION_CHECK_SECONDS _check_restart _handle_server_error _kit_signature _restart_error _watch_kit_files '
@@ -103,7 +103,7 @@ OWNED = {
 		),
 		'metrics_sqlite': (
 			'_DISCOVER_CACHE _DISCOVER_TTL_S _SQLITE_INSPECT_CACHE _SQLITE_PROBE_HISTORY _SQLITE_RECOUNT_S _collect_sqlite_stats '
-			'_discover_sqlite_dbs _guard_savings _inspect_sqlite_db _percentile _read_sqlite_metrics _registry _sqlite_metrics_path '
+			'_discover_sqlite_dbs _inspect_sqlite_db _percentile _read_sqlite_metrics _registry _sqlite_metrics_path '
 			'_sqlite_status _walk_sqlite_dbs '
 		),
 		'metrics_usage_rows': (
@@ -118,7 +118,7 @@ OWNED = {
 	'dashboard_render.py': {
 		'render': (
 			'REPOSITORY_URL _FAVICON_DATA_URI _FAVICON_SVG _active_time _fmt_dur _fmt_k _load_favicon _recorded_session_timing '
-			'_render_provider_model_availability _rollup_token_buckets _savings_note '
+			'_render_provider_model_availability _rollup_token_buckets '
 		),
 	},
 	'dashboard_api_v2.py': {
@@ -135,7 +135,7 @@ OWNED = {
 		),
 		'api_panels': (
 			'_configured_name _done_epochs _heatmap _models_view _outstanding_work _panel_activities _panel_agents _panel_context _panel_efficiency _panel_locks '
-			'_panel_notes _panel_processes _panel_providers _panel_questions _panel_refusals _panel_savings _panel_sqlite _panel_task_groups '
+			'_panel_notes _panel_processes _panel_providers _panel_questions _panel_refusals _panel_sqlite _panel_task_groups '
 			'_panel_tasks _panel_test_timings _provider_master_model_warning _quota_view _repo_name _row_project _task_actions _task_list_item '
 			'_task_models _task_times _task_view _usage '
 		),

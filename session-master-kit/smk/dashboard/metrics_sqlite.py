@@ -1,10 +1,12 @@
-"""Metrics: SQLite databases of the project, guard savings and their statistics."""
+"""Metrics: SQLite databases of the project and their statistics."""
+import contextlib
 import os
 import re
 import sqlite3
 import threading
 import time
 from collections import deque
+from pathlib import Path
 
 from smk.base import reuse
 from smk.base import timefmt
@@ -243,12 +245,18 @@ def _discover_sqlite_dbs():
 
 
 def _is_database(path):
-	"""True when the file PATH starts with the header of an SQLite database."""
+	"""True when SQLite reads the file PATH as a database. The file is never opened and closed beside SQLite: on POSIX that would
+	drop the record locks that this process holds on it."""
 	try:
-		with open(path, "rb") as f:
-			return f.read(16) == b"SQLite format 3\0"
+		if os.path.getsize(path) < 16:
+			return False
+		with contextlib.closing(sqlite3.connect(Path(path).absolute().as_uri() + "?mode=ro", uri=True, timeout=0)) as con:
+			con.execute("PRAGMA schema_version").fetchone()
+		return True
 	except OSError:
 		return False
+	except sqlite3.DatabaseError as ex:	# busy or not readable read-only: still a database
+		return "not a database" not in str(ex)
 
 
 def _walk_sqlite_dbs(shallow=False):
@@ -434,31 +442,6 @@ def _inspect_sqlite_db(rel, full):
 		"probe_samples": len(_SQLITE_PROBE_HISTORY.get(rel) or []),
 		**info,
 	}
-
-
-def _guard_savings(project_id=None):
-	"""Count each advisory once. Context overruns may overlap rereads, so never sum them as savings."""
-	seen = set()
-	totals = dict(reread=0, tip=0, context=0, priced=0, estimated=0, potential_tokens=0,
-	              potential_usd=0.0)
-	ledger = os.path.join(shared.M.STATE, "guard-savings.jsonl")
-	totals["ledger_present"] = os.path.isfile(ledger)
-	for row in shared.reporting.jsonl(ledger):
-		if project_id and row.get("project_id") != project_id:
-			continue
-		guard, key = row.get("guard"), row.get("event_id")
-		if guard not in ("reread", "tip", "context") or (key and key in seen):
-			continue
-		if key:
-			seen.add(key)
-		totals[guard] += 1
-		for field in ("potential_tokens", "potential_usd"):
-			totals[field] += row.get(field) or 0
-		totals["estimated"] += bool(row.get("potential_tokens"))
-		totals["priced"] += row.get("potential_usd") is not None
-	if not totals["priced"] or totals["priced"] != totals["estimated"]:
-		totals["potential_usd"] = None
-	return totals
 
 
 def _sqlite_status(db):

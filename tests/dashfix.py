@@ -126,8 +126,8 @@ def stats_rows():
 	]
 
 
-def build():
-	"""Create the isolated project with the known inputs (idempotent per process)."""
+def build(data=True):
+	"""Create the isolated project with the known inputs (idempotent per process); without DATA only the project and its claim."""
 	if os.path.isdir(PROJ):
 		return
 	os.makedirs(DOCS)
@@ -147,6 +147,8 @@ def build():
 		json.dump(CONFIG, f)
 	cli("ledger-import")
 	cli("claim", "datafix", check=True)
+	if not data:
+		return
 	# tasks: T1 open, T2 in progress (board, other project), T3 paused, T4 pre-release, T5 done with tokens, T6 done without, T7 open with tokens
 	cli("t-add", "--title", "Alpha open task", "alpha text", check=True)
 	cli("t-add", "--title", "Beta doing task", "--category", "board", "--project", "otherproj", "beta text", check=True)

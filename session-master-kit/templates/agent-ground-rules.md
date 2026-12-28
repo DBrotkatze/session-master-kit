@@ -11,6 +11,7 @@ These rules apply to every agent for the whole job, together with the brief.
   Never send project files, names, email addresses, keys or other private data anywhere.
   Use paid services only when the brief names them and specifies a budget.
 - Report blocked actions. Never work around them.
+- Where the user is asked to run a command, offer an Apply button with it (a script button of a question, or an entry of the page's fixed list) and keep the command visible. Logins, trust dialogs and commands which need a password or a terminal stay text.
 - Search the index first. Read only the line ranges it names.
 - Long output goes into a log file in the WORK DIR; then `tail` and `grep` it: of a result over
   10,000 characters you see only the first 2 KB.

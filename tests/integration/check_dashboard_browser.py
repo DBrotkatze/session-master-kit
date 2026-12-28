@@ -2035,7 +2035,7 @@ function selectorLayout() {
 async function checkProjects() {
   const fixtures = {
     context: ['t9-running-job', 'other-running-job'],
-    efficiency: ['3.0k · $0.03', '5.0k · $0.05'],
+    efficiency: ['6 transcripts', '1 transcripts'],
     'usage-recent': null, 'usage-history': null,
     'task-groups': ['code', 'board'],
     agents: ['t5-eps-job', 't2-beta-job'],
@@ -2087,7 +2087,6 @@ async function checkProjects() {
   }
   const allCharts = scopedCharts[''];
   check('project selector charts show fixture data', await wait(`Object.entries(${JSON.stringify(allCharts)}).every(([id, chart]) => p.chart(id) === chart)`));
-  check('panel Guard savings shows only potential savings', /Potential savings/i.test(initial.efficiency) && !/Verified saved|Verified savings/i.test(initial.efficiency));
   for (const id of ids) {
     const key = JSON.stringify(id);
     const read = `p.text(${key})`;
@@ -2103,7 +2102,7 @@ async function checkProjects() {
       scoped[project + 'Text'] = await probe(read);
     }
     await probe(`p.change(${key}, '')`);
-    const all = fixtures[id] ? (id === 'efficiency' ? `${read}.includes('8.0k · $0.08')` :
+    const all = fixtures[id] ? (id === 'efficiency' ? `${read}.includes('7 transcripts')` :
       `${read}.includes(${JSON.stringify(home)}) && ${read}.includes(${JSON.stringify(other)})`)
       : `${read} === ${JSON.stringify(initial[id])} && ${chart} === ${JSON.stringify(allCharts[id])}`;
     const reset = await wait(`p.top.value === '' && p.select(${key}).value === '' && ${all}`);
@@ -2115,7 +2114,7 @@ async function checkProjects() {
   for (const project of ['other', 'home', '']) {
     await probe(`p.change(null, '${option(project)}')`);
     const expected = project ? Object.fromEntries(Object.entries(fixtures).filter(([, m]) => m)
-      .map(([id, m]) => [id, project === 'home' ? m : [...m].reverse()])) : { ...fixtures, efficiency: ['8.0k · $0.08'] };
+      .map(([id, m]) => [id, project === 'home' ? m : [...m].reverse()])) : { ...fixtures, efficiency: ['7 transcripts'] };
     const expression = `((markers, charts) => p.ids.filter(id => p.select(id).value !== '${option(project)}' ||
       p.panel(id).classList.contains('panel-waiting') ||
       (markers[id] ? markers[id].some((marker, i) => p.text(id).includes(marker) !== (!'${project}' || i === 0)) :
@@ -2253,9 +2252,6 @@ def _project_files(f):
 			{"type": "user", "isCompactSummary": True, "parentUuid": "b%d" % i,
 			 "origin": None if i % 6 else {"kind": "plugin", "name": "compact-on-request"}}) + "\n") for i in range(60)) + json.dumps(
 			{"type": "system", "subtype": "compact_boundary", "timestamp": "2026-12-14T10:00:00Z"}) + "\n",
-		os.path.join(f.STATE, "guard-savings.jsonl"): f.jsonl_text([
-			dict(project_id=p, guard="tip", event_id=p, potential_tokens=n, potential_usd=n / 100000)
-			for p, n in zip(projects, (3000, 5000))]),
 		os.path.join(f.STATE, "file-locks.json"): json.dumps({
 			p + ".txt": dict(owner=p, pid=os.getpid(), project_id=p) for p in projects}),
 		os.path.join(f.STATE, "command-refusals.json"): json.dumps([

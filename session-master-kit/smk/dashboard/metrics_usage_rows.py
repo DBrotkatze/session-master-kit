@@ -2,6 +2,7 @@
 import json
 import os
 import re
+import sys
 import threading
 import time
 
@@ -16,6 +17,7 @@ _USAGE_ROWS_CACHE = {}	# transcript path -> {"ino", "offset", "rows": {message i
 _USAGE_ROWS_LOCK = threading.Lock()
 _USAGE_DISK = {"path": None, "saved_at": 0.0, "dirty": False}	# the copy of _USAGE_ROWS_CACHE in the state folder: loaded once per process
 _USAGE_DISK_VERSION = 4
+_READ_BLOCK = 1 << 20
 _USAGE_SAVE_S = 300.0	# at most one write per this time after the first; a restart reads the bytes appended since from the transcripts
 
 
@@ -44,7 +46,7 @@ def _load_usage_rows():
 				data = json.load(f)
 			if data["version"] != _USAGE_DISK_VERSION:
 				return
-			loaded = {p: {"ino": int(ino), "offset": int(offset), "rows": {mid: tuple(row) for mid, row in rows.items()}}
+			loaded = {p: {"ino": int(ino), "offset": int(offset), "rows": {mid: _stored_row(row) for mid, row in rows.items()}}
 			          for p, (ino, offset, rows) in data["files"].items()}
 			if any(len(row) != 8 for ent in loaded.values() for row in ent["rows"].values()):
 				return
@@ -52,6 +54,13 @@ def _load_usage_rows():
 			return
 		for p, ent in loaded.items():
 			_USAGE_ROWS_CACHE.setdefault(p, ent)
+
+
+def _stored_row(row):
+	"""The tuple of a saved row, the model name shared between rows."""
+	if len(row) == 8 and type(row[5]) is str:
+		row[5] = sys.intern(row[5])
+	return tuple(row)
 
 
 def _save_usage_rows():
@@ -130,16 +139,27 @@ def _claude_usage_rows_locked(path, fmt=None):
 	if st.st_size > ent["offset"]:
 		with open(path, "rb") as f:
 			f.seek(ent["offset"])
-			data = f.read()
-		end = data.rfind(b"\n")
-		if end >= 0:
-			ent["offset"] += end + 1
-			_USAGE_DISK["dirty"] = True
 			rows = ent["rows"]
-			for mid, ts, inp, cc, out, cr, model, hour, extra in metrics_sqlite._registry().provider_of_format(fmt).usage_rows(fmt, data[:end + 1].splitlines()):
+			for mid, ts, inp, cc, out, cr, model, hour, extra in metrics_sqlite._registry().provider_of_format(fmt).usage_rows(fmt, _new_lines(f, ent)):
 				if mid not in rows:
-					rows[mid] = (_iso_to_utc_epoch(ts), inp, cc, out, cr, model, hour, extra)
+					rows[mid] = (_iso_to_utc_epoch(ts), inp, cc, out, cr, sys.intern(model) if type(model) is str else model, hour, extra)
 	return list(ent["rows"].values())
+
+
+def _new_lines(f, ent):
+	"""Yield the complete lines of F from its position, a block at a time (a new transcript of hundreds of MB is never held whole),
+	and move the offset of ENT behind each block."""
+	rest = []	# the pieces of a line that is longer than a block
+	while chunk := f.read(_READ_BLOCK):
+		end = chunk.rfind(b"\n")
+		if end < 0:
+			rest.append(chunk)
+			continue
+		data = b"".join((*rest, chunk[:end + 1]))
+		rest = [chunk[end + 1:]]
+		ent["offset"] += len(data)
+		_USAGE_DISK["dirty"] = True
+		yield from data.splitlines()
 
 
 _iso_to_utc_epoch = timefmt.parse_utc

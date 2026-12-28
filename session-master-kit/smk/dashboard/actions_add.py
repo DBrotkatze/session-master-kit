@@ -95,9 +95,12 @@ def _add_task(title, description="", importance="medium", est="", category="", p
 		cmd += ["--after", after]
 	cmd += ["--", clean_desc]	# F6: a description starting with "-" is not a flag
 
+	unknown = False
 	try:
 		proc = subprocess.run(cmd, cwd=shared.M.PROJECT, env=env, capture_output=True, **shared.PC.text_kwargs(), timeout=20)
+		unknown = proc.returncode <= 0	# ended by a signal, or success without the new ID
 	except subprocess.TimeoutExpired as ex:
+		unknown = True
 		output = ex.stdout or ""
 		if isinstance(output, bytes):
 			output = output.decode("utf-8", "replace")
@@ -108,7 +111,7 @@ def _add_task(title, description="", importance="medium", est="", category="", p
 	match = re.search(r"(?mi)^added T([1-9][0-9]*)\b", proc.stdout or "")
 	if not match:
 		error = (proc.stderr or proc.stdout or "Task ID unknown. Check the task list before retrying").strip()
-		return False, {"error": error}
+		return False, dict({"error": error}, **({"unknown": True} if unknown else {}))
 	tid = int(match.group(1))
 	warnings = []
 	if proc.returncode:

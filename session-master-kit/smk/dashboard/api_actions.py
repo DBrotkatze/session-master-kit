@@ -13,6 +13,7 @@ from smk.dashboard import actions_tasks
 from smk.dashboard import api_core
 from smk.dashboard import api_panels
 from smk.dashboard import api_reads
+from smk.dashboard import command_apply
 from smk.dashboard import hook_apply
 from smk.dashboard import tool_notice
 from smk.dashboard import kit_update
@@ -35,10 +36,13 @@ def _open_task_or_404(tid):
 
 def post_task(_ctx, body):
 	"""Create a task (201)."""
-	return api_core._result(*actions_add._add_task(body.get("title"), description=body.get("description") or "", importance=body.get("importance") or "medium",
-	                            est=body.get("est") or "", category=body.get("category") or "", project=body.get("project"),
-	                            provider=body.get("provider") or "", model=body.get("model") or "",
-	                            only_provider=body.get("only_provider") or "", after=body.get("after", "")), status=201)
+	ok, data = actions_add._add_task(body.get("title"), description=body.get("description") or "", importance=body.get("importance") or "medium",
+	                                 est=body.get("est") or "", category=body.get("category") or "", project=body.get("project"),
+	                                 provider=body.get("provider") or "", model=body.get("model") or "",
+	                                 only_provider=body.get("only_provider") or "", after=body.get("after", ""))
+	if not ok and data.get("unknown"):	# the id stays without an answer, so the same save is not run again
+		raise api_core.ApiError(503, "outcome_unknown", "Save outcome unknown. Check the latest items before sending again.")
+	return api_core._result(ok, data, status=201)
 
 
 def patch_task(_ctx, body, tid):
@@ -417,14 +421,19 @@ def _tool_fix(ctx, body, handler, keys, run):
 		raise api_core.ApiError(409, "conflict", str(ex)) from ex
 
 
+def _fix_of(name):
+	"""The module whose fixed list holds NAME; a name in neither list is refused by the tool hints."""
+	return command_apply if name in command_apply.COMMANDS else tool_notice
+
+
 def post_tools_preview(ctx, body, handler=None):
 	"""The command the Apply button of a tool hint would run."""
-	return _tool_fix(ctx, body, handler, {"server_id", "tool"}, lambda: tool_notice.preview(body["tool"]))
+	return _tool_fix(ctx, body, handler, {"server_id", "tool"}, lambda: _fix_of(body["tool"]).preview(body["tool"]))
 
 
 def post_tools_apply(ctx, body, handler=None):
 	"""Start the previewed install."""
-	return _tool_fix(ctx, body, handler, {"server_id", "tool", "token"}, lambda: tool_notice.apply(body["tool"], body["token"]))
+	return _tool_fix(ctx, body, handler, {"server_id", "tool", "token"}, lambda: _fix_of(body["tool"]).apply(body["tool"], body["token"]))
 
 
 def post_search_setup(ctx, body, handler=None):

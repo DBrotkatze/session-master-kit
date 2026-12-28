@@ -90,6 +90,11 @@ def _below(parts, place):
 	return len(parts) >= len(place) and all(fnmatch.fnmatchcase(PC.path_key(a), PC.path_key(b)) for a, b in zip(parts, place))
 
 
+def _permitted(parts, place):
+	"""True when PARTS is the permitted PLACE or lies below it: a permit is a path, not a pattern."""
+	return [PC.path_key(a) for a in parts[:len(place)]] == [PC.path_key(b) for b in place]
+
+
 def _split(place):
 	"""The parts of a relative path or pattern."""
 	return [p for p in PC.posix_path(place).split("/") if p not in ("", ".")]
@@ -136,7 +141,7 @@ def refused(path):
 	setting = _setting(key)
 	if os.path.lexists(os.path.join(top, parts[0])) if setting is None else any(_below(parts, _split(p)) for p in setting):
 		return None
-	if any(r.get("project") == key and _below(parts, _split(str(r.get("path")))) for r in permits()):
+	if any(r.get("project") == key and _permitted(parts, _split(str(r.get("path")))) for r in permits()):
 		return None
 	rel = "/".join(parts)
 	where = "a new entry in the root" if setting is None else "outside its docs, tools and code folders"
@@ -447,6 +452,8 @@ def _folders(commands, cwd):
 			if len(words) != 2 or not _literal_path(words[1]):	# zsh has a `cd` with two operands
 				return set()
 			folders |= {os.path.join(f, words[1]) for f in folders}
+			if len(folders) > 64:	# every relative change doubles them
+				return set()
 	return folders
 
 
@@ -980,7 +987,8 @@ def _copied(command, full):
 	pairs += [(w, only) for w, only in _printed(sources) if only is not None]
 	sources = [w for s in sources for w in ([p for p, only in _printed([s]) if only is None] or [s])]
 	place, given = full(last), _found(pairs, full)
-	if not place or ":" in last.split("/")[0] or not (sources or given):	# not known, on another machine, or no copy at all
+	remote = name == "rsync" and ":" in last.split("/")[0] and not re.match(r"[A-Za-z]:[\\/]", last)
+	if not place or remote or not (sources or given):	# not known, on another machine, or no copy at all
 		return [Write(full(s), True) for s in sources] + given if name == "mv" and not place else []
 	inside = folder or last.endswith("/") or len(sources) > 1 or os.path.isdir(shell_commands.plain(place)) and not {"T", "no-target-directory"} & set(options)
 	symbolic, second = {"s", "symbolic"} & set(options), {"ln": "", "cp": "l"}.get(name)

@@ -45,7 +45,6 @@ def check_routes():
 	assert sorted(t["id"] for t in tasks["open"]) == sorted(int(re.match(r"T(\d+)", s).group(1)) for s in cli["open_tasks"]), "tasks panel differs from --json"
 	assert sorted(q["id"] for q in D.api("/panels/questions")["open"]) == sorted(int(re.match(r"Q(\d+)", s).group(1)) for s in cli["open_questions"]), "questions panel differs"
 	assert [p["name"] for p in D.api("/panels/processes")["rows"]] == [p["name"] for p in cli["procs"]], "processes panel differs from --json"
-	assert D.api("/panels/savings")["savings"] == cli["guard_savings"], "savings panel differs from --json"
 	return "PASS", "routes ok, %s" % base
 
 
@@ -133,7 +132,7 @@ def check_sanity():
 		assert b["epoch"] <= now, "future bucket"
 	for row in _rows():
 		assert _age_s(row) > -120, "future stats row %s" % row["start"]
-	for panel in ("context", "efficiency", "providers", "task-groups", "agents", "tasks", "questions", "sqlite", "savings"):
+	for panel in ("context", "efficiency", "providers", "task-groups", "agents", "tasks", "questions", "sqlite"):
 		text = json.dumps(D.api("/panels/" + panel))
 		for token in ("NaN", "Infinity", "undefined", "[object Object]"):
 			assert token not in text, "panel %s shows %r" % (panel, token)

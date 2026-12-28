@@ -1,7 +1,5 @@
 """Lifecycle events for plugins and compaction."""
 import json
-import os
-import time
 
 from smk.hooks import common
 from smk.pluginhost import loader
@@ -31,10 +29,7 @@ def _compaction_event(name, proto, data):
 		return
 	T.log_compaction(home.STATE, {"event": "post", "session_id": sid, "trigger": data.get("trigger") or ""})
 	tier_notice.reset(home.STATE, audit_ids(data)[0])
-	snap = T.read_snapshot(home.STATE)
-	if snap.get("pending") and str(snap.get("session_id") or "") == sid:
-		snap["post_ts"] = time.time()
-		P.write_atomic(os.path.join(home.STATE, T.SNAPSHOT_FILE), json.dumps(snap, indent=1))
+	T.mark_post(home.STATE, sid, P.write_atomic)
 
 
 def event_hook():

@@ -209,6 +209,8 @@ def _no_room(job, m, cfg):
 	if background:	# no place and no processors: memory, disk and the number of such jobs bound it
 		if m["state"] in ("paused", "offline") or m["_kind"] == "quiet":
 			return m["_kind"], m["reason"]
+		if r.get("needs_power") and m["_look"].get("power") is False:	# also when "all places are taken" hides it above
+			return "power", "runs on battery"
 		if m["_disk"]:
 			return "disk", m["_disk"]
 		if len(m["_background"]) >= r.get("background", 2):

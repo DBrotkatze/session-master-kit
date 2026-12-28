@@ -182,7 +182,7 @@ def walk_sources(root, roots, selection, excluded_dirs, excludes, lead="", stats
     import smk_platform_compat as pc  # registered by the code-search loader
     check_junctions = pc.walk_needs_junction_check()
     for pattern in roots:
-        for base in sorted(glob.glob(os.path.join(root, pattern))):
+        for base in sorted(glob.glob(os.path.join(glob.escape(root), pattern))):
             relative_base = os.path.relpath(base, root).replace(os.sep, "/")
             if (".." in relative_base.split("/") or not inside_source(root, relative_base)
                     or excluded_dirs.intersection(relative_base.lower().split("/"))):

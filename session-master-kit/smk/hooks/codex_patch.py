@@ -29,10 +29,6 @@ def main():
 		return 0
 	inp = raw.get("tool_input")
 	inp = inp if isinstance(inp, dict) else {}
-	command = inp.get("command")
-	paths = patch_paths(command if isinstance(command, str) else "")
-	if not paths:
-		paths = [p for p in (inp.get("file_path") or inp.get("path") or "",) if isinstance(p, str)]
 	try:
 		spec = importlib.util.spec_from_file_location("session_master", os.path.join(KIT, "master.py"))
 		master = importlib.util.module_from_spec(spec)
@@ -42,11 +38,12 @@ def main():
 	except Exception:
 		print("BLOCKED: the safety check 'codex-patch' cannot load.", file=sys.stderr)
 		return 2
+	from smk.hooks import edit_paths
+	from smk.session import home
+	paths = list(dict.fromkeys(os.path.normpath(path) for path, _ in edit_paths.targets(raw, home.REPO))) or [""]
 	# A successful check must not emit multiple JSON decisions or pre-approve a later file.
 	with contextlib.redirect_stdout(io.StringIO()):
 		for path in paths:
-			if path:
-				path = os.path.normpath(os.path.join(raw.get("cwd") or os.getcwd(), path.strip()))
 			event = dict(raw, provider="gpt", tool_input=dict(inp, file_path=path))
 			payload = json.dumps(event)
 			sys.stdin = io.StringIO(payload)

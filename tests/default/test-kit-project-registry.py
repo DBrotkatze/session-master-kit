@@ -1329,20 +1329,23 @@ class Projects(unittest.TestCase):
 			answer = api_reads.get_panels({"server_id": "x"}, dict({k: [v] for k, v in query.items()}, ids=[ids]))
 			return json.loads(json.dumps(dict(answer), default=str))["panels"]
 
-		def tips():
-			"""Return the savings tip over all projects and of one project."""
-			every = get("savings", projects="all")["savings"]["data"]
-			return (dict(every, **every["by_project"]["extra"])["savings"]["tip"], get("savings", project="extra")["savings"]["data"]["savings"]["tip"])
+		def counts_of_extra():
+			"""Return the transcript count over all projects and of one project."""
+			every = get("efficiency", projects="all")["efficiency"]["data"]
+			return (dict(every, **every["by_project"]["extra"])["totals"]["transcripts"],
+			        get("efficiency", project="extra")["efficiency"]["data"]["totals"]["transcripts"])
 
-		ledger = self.state / "guard-savings.jsonl"
-		self.addCleanup(lambda: ledger.unlink(missing_ok=True))
+		ledger = Path(self.m.STATE) / "session-stats.jsonl"
+		old = ledger.read_bytes() if ledger.exists() else None
+		self.addCleanup(lambda: ledger.unlink(missing_ok=True) if old is None else ledger.write_bytes(old))
 		for count in (1, 5):
-			ledger.write_text("".join(json.dumps({"guard": "tip", "event_id": str(i), "project_id": "extra"}) + "\n" for i in range(count)))
-			self.assertEqual(tips(), (count, count))
-		ids = "locks,savings,context,usage:24h:*,sqlite"
+			ledger.write_text("".join(json.dumps({"ts": time.time(), "kind": "session", "file": "/t/%d.jsonl" % i, "project_id": "extra",
+			                                      "input": 1, "output": 1}) + "\n" for i in range(count)))
+			self.assertEqual(counts_of_extra(), (count, count))
+		ids = "locks,efficiency,context,usage:24h:*,sqlite"
 		real = snapshot.project_snapshot
 		for name, target, fail in (("view", "project_snapshot", lambda snap, key, *a: key == "extra"),
-		                           ("panel", "panel_data", lambda view, spec: view.get("_project_id") == "extra" and spec == "savings")):
+		                           ("panel", "panel_data", lambda view, spec: view.get("_project_id") == "extra" and spec == "efficiency")):
 			with self.subTest(failing=name):
 				owner = snapshot if name == "view" else api_views
 				original = getattr(owner, target)
@@ -1357,7 +1360,7 @@ class Projects(unittest.TestCase):
 				with mock.patch.object(owner, target, broken):
 					panels = get(ids, projects="all")
 				self.assertEqual([k for k, v in panels.items() if "error" in v], [])
-				self.assertEqual(sorted(panels["savings"]["data"]["by_project"]), ["home"])
+				self.assertEqual(sorted(panels["efficiency"]["data"]["by_project"]), ["home"])
 				after = get(ids, projects="all")	# the failure was not remembered
 				for spec in ids.split(",")[1:]:
 					self.assertEqual(sorted(after[spec]["data"]["by_project"]), ["extra", "home"], spec)
@@ -1368,10 +1371,10 @@ class Projects(unittest.TestCase):
 			counts = []
 			for later in (0, 0, 61):
 				now[0] += later
-				get("savings", projects="all")
+				get("efficiency", projects="all")
 				counts.append(seen.call_count)
 		self.assertEqual((counts[1] - counts[0], counts[2] > counts[1]), (0, True))	# kept within a minute, then computed again
-		self.assertNotIn("by_project", get("savings", projects="all", project="extra")["savings"]["data"])
+		self.assertNotIn("by_project", get("efficiency", projects="all", project="extra")["efficiency"]["data"])
 		self.assertIn("projects_version", api_reads.get_panels({"server_id": "x"}, {"ids": ["locks"]}))
 		series = get("usage:24h:*", projects="all")["usage:24h:*"]["data"]["by_provider"]["all"]["series"]
 		self.assertEqual(type(series["fresh"]), list)	# every provider at once: by column
@@ -1390,8 +1393,14 @@ class Projects(unittest.TestCase):
 		api_core._retire_snapshots()
 		from smk.dashboard import shared
 		read = {row[0] for part in api_core._snapshot()["_sources"] for row in part}
-		state = {os.path.join(self.m.STATE, n) for n in ("agent-runs.jsonl", "codex-runs.jsonl", "copies.json", "guard-savings.jsonl")}
+		state = {os.path.join(self.m.STATE, n) for n in ("agent-runs.jsonl", "codex-runs.jsonl", "copies.json")}
 		self.assertLessEqual(state | {self.m.LEDGER, shared.ledger.ledger_path(), self.m.PROCS, self.m.LOCK}, read)
+		self.assertNotIn(os.path.join(self.m.STATE, "guard-savings.jsonl"), read)	# a guard event must not renew the project views
+		with mock.patch.object(api_reads, "_panel_snapshot", side_effect=AssertionError("collected")) as collected:
+			self.assertEqual(get("savings"), {})
+			collected.assert_not_called()	# get() answers a failed collection with nothing too
+			with self.assertRaisesRegex(api_core.ApiError, "unknown panel savings"):
+				api_reads.get_panel({"server_id": "x"}, {}, "savings")
 
 	def test_removed_last_project(self):
 		"""A settings file without it: the last project leaves the list and the status-file places are forgotten."""

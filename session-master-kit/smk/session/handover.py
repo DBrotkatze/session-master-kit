@@ -6,6 +6,7 @@ import re
 import sys
 import time
 
+from smk.base import reuse
 from smk.base import timefmt
 from smk.project import folders
 from smk.session import guarded
@@ -244,7 +245,7 @@ def _load_hints(paths, rows, per):
 		for p in texts:
 			rel = home.rel_repo_path(p).replace(os.sep, "/")
 			n = sum(1 for r in ags if any(k.replace(os.sep, "/").startswith(rel) for k in (r.get("reread") or {})) or
-			        any(t.get("tool") == "Read" and str(t.get("what", "")).replace(os.sep, "/").startswith(rel) for t in r.get("targets") or []))
+			        any(t.get("tool") == "Read" and str(t.get("what", "")).replace(os.sep, "/").startswith(rel) for t in reuse.field(r, "targets") or []))
 			if n * 2 > len(ags):
 				hints.append("loaded and read again: %s is read by %d of %d agents although it is in the start context" % (rel, n, len(ags)))
 	return hints

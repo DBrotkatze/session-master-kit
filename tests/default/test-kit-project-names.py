@@ -141,7 +141,7 @@ _SEED = {}	# file name -> content after the writes of old_items()
 
 
 class Base(unittest.TestCase):
-	"""A temporary project with its own kit copy and state folder; this process is the master session."""
+	"""A temporary project with its own kit copy and state folder; the master session is the parent of this process, which runs the commands itself."""
 
 	def setUp(self):
 		"""Copy the kit into `home`, next to a second folder `beta`, without a name list."""
@@ -156,8 +156,8 @@ class Base(unittest.TestCase):
 		state = os.path.join(self.tmp, "state")
 		os.makedirs(state)
 		self.ledger = os.path.join(self.proj, "docs", "ledger.jsonl")
-		self.env = tkit.fixture_env(self.tmp, SESSION_MASTER_DIR=state, CLAUDE_MASTER_DIR=state, SESSION_MASTER_PID=str(os.getpid()),
-		                            CLAUDE_SESSION_PID=str(os.getpid()), MASTER_NO_CAFFEINE="1", MASTER_NO_STATS="1", MASTER_NO_PLUGINS="1",
+		self.env = tkit.fixture_env(self.tmp, SESSION_MASTER_DIR=state, CLAUDE_MASTER_DIR=state, SESSION_MASTER_PID=str(os.getppid()),
+		                            CLAUDE_SESSION_PID=str(os.getppid()), MASTER_NO_CAFFEINE="1", MASTER_NO_STATS="1", MASTER_NO_PLUGINS="1",
 		                            MASTER_NO_BUILD_CHECK="1", AGY_BIN="none", PYTHONIOENCODING="utf-8")
 		self.ok("claim", "names-master")
 
@@ -168,8 +168,7 @@ class Base(unittest.TestCase):
 
 	def run_k(self, *args, env=None):
 		"""Run master.py and return (exit code, output)."""
-		run = fixture_cli.run if args[:1] in (("q-list",), ("t-list",)) else subprocess.run
-		r = run([sys.executable, "-I", os.path.join(self.proj, "session-master-kit", "master.py"), *args], cwd=self.proj,
+		r = fixture_cli.run([sys.executable, "-I", os.path.join(self.proj, "session-master-kit", "master.py"), *args], cwd=self.proj,
 		                   env=dict(self.env, **(env or {})), capture_output=True, text=True, timeout=120)
 		return r.returncode, r.stdout + r.stderr
 
@@ -797,4 +796,4 @@ const print = x => process.stdout.write(JSON.stringify(x));
 
 
 if __name__ == "__main__":
-	unittest.main()
+	unittest.main(failfast=True)

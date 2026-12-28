@@ -60,6 +60,36 @@ class BriefLaunch(unittest.TestCase):
 			self.assertNotIn(unwanted, brief)
 		self.assertIn("ready.md: OK", self.master("brief-check", "t1").stdout)
 
+	def test_the_writing_template_has_the_standing_text_first(self):
+		target = self.root / "draft.md"
+		self.master("brief", "text-job1", "--no-register", "--kind", "text", "--write", target)
+		text = target.read_text(encoding="utf-8")
+		places = [text.find(mark) for mark in ("0. RULES:", "3. CHECKS", "7. REPORT:", "THIS JOB: text-job1", "Status file: docs/", "8. MODEL:", "2. TASK")]
+		if places[4] < 0:
+			places[4] = text.find("Status file: " + str(self.root))
+		self.assertTrue(-1 not in places and places == sorted(places), places)
+		sys.path.insert(0, str(self.kit))
+		self.addCleanup(sys.path.remove, str(self.kit))
+		from smk.agents import prompt_order
+		self.assertEqual(prompt_order.check(text, "text-job1"), ("", ""))
+
+	def test_brief_length_advice(self):
+		"""brief advises by the job's length, keeps an explicit length for the launch, and brief-launch reports it."""
+		self.state.joinpath("general-settings.json").write_text(json.dumps(
+			{"agent_launch_modes": {"claude": {"short": "native_fresh", "long": "process"}}}), encoding="utf-8")
+		for job, options, length, advice in (("one", ["--kind", "text"], "short", "prefer Agent"), ("two", ["--kind", "code"], "long", "agent-run"),
+		                                     ("three", ["--kind", "code", "--length", "short"], "short", "prefer Agent")):
+			made = self.master("brief", job, "--provider", "claude", "--write", self.root / (job + ".md"), *options)
+			self.assertIn(f"{length} job", made.stderr, job)
+			self.assertIn(advice, made.stderr, job)
+		self.master("t-add", "--title", "Sort the notes", "--category", "story", "Sort them.")
+		self.master("brief", "T4", "--provider", "claude", "--write", self.root / "four.md", "--length", "short")
+		out = json.loads(self.master("brief-launch", "t4", "--file", self.root / "four.md").stdout)
+		self.assertEqual((out["length"], out["launch_preference"]["mode"]), ("short", "native"))
+		out = json.loads(self.master("brief-launch", "t4", "--file", self.root / "four.md", "--length", "long").stdout)
+		self.assertEqual((out["length"], out["launch_preference"]["mode"]), ("long", "process"))
+		self.master("brief", "five", "--provider", "claude", "--length", "medium", expected=2)
+
 	def test_custom_preview_launch_registers_exact_settings(self):
 		"""A ready custom preview registers once and prints the same model and effort the launch hook accepts."""
 		self.state.joinpath("general-settings.json").write_text(
@@ -100,7 +130,11 @@ class BriefLaunch(unittest.TestCase):
 		target = self.root / "draft.md"
 		brief = self.master("brief", "opening", "--no-register", "--kind", "text", "--provider", "gpt", "--write", target)
 		self.assertIn('spawn_agent(fork_turns="none")', brief.stderr)
-		result = json.loads(self.master("brief-launch", "opening", "--provider", "gpt", "--file", target).stdout)
+		# nothing registered: the brief carries a writing kind only, which counts as a long task, built in as a separate process for Codex
+		args = ("brief-launch", "opening", "--provider", "gpt", "--file", target)
+		long = json.loads(self.master(*args).stdout)
+		self.assertEqual((long["length"], long["launch_preference"]["mode"]), ("long", "process"))
+		result = json.loads(self.master(*args, "--length", "short").stdout)
 		self.assertEqual(result["launch_preference"], {"mode": "native", "context": "fresh", "tool": "spawn_agent",
 		                                              "options": {"fork_turns": "none"}})
 		self.assertEqual(result["tool_input"]["prompt"], target.read_text(encoding="utf-8"))
@@ -139,6 +173,46 @@ class BriefLaunch(unittest.TestCase):
 			                    "--write", self.root / (provider + ".md"))
 			self.assertIn("agent-run JOB FILE --provider " + provider, brief.stderr)
 			self.assertNotIn("spawn_agent", brief.stderr)
+
+	def ready_brief(self, job, rules_line):
+		"""Launch a brief written by hand, which no `brief` command registered; return (printed result, registry entry)."""
+		target = self.root / (job + ".md")
+		target.write_text(rules_line + "\nStatus file: docs/agent-status/" + job + ".md\nSTOP AFTER: report\nMODEL: mid\n", encoding="utf-8")
+		result = json.loads(self.master("brief-launch", job, "--file", target).stdout)
+		rows = json.loads(self.state.joinpath("procs.json").read_text(encoding="utf-8"))
+		return result, next(row for row in rows if job in (row.get("name"), row.get("agent")))
+
+	def test_resolved_length_is_saved_for_the_launcher(self):
+		"""A mix of kinds is long at launch and stays long for agent-run and continuations."""
+		result, entry = self.ready_brief("mixed", "Run `python3 -I session-master-kit/master.py rules --kind sweep,code` first.")
+		self.assertEqual((result["length"], entry.get("length")), ("long", "long"))
+
+	def test_tasks_of_a_short_and_a_long_kind_make_a_long_job(self):
+		"""The order of the tasks does not matter, nor does a task without a kind."""
+		(self.kit / "session-master-config.json").write_text(json.dumps({"task_categories": ["text", "code"]}), encoding="utf-8")
+		for n, category in enumerate((["--category", "text"], ["--category", "code"], [], ["--category", "text"]), 1):
+			self.master("t-add", "--title", "Work %d" % n, *category, "Do part %d." % n)
+		for tasks, length in (("1,2", "long"), ("2,1", "long"), ("1,3", "long"), ("3,1", "long"), ("1,4", "short")):
+			with self.subTest(tasks):
+				job = "tasks-" + tasks.replace(",", "-")
+				made = self.master("brief", job, "--task", tasks, "--provider", "claude", "--write", self.root / (job + ".md"))
+				self.assertIn("%s job" % length, made.stderr)
+				rows = json.loads(self.state.joinpath("procs.json").read_text(encoding="utf-8"))
+				self.assertEqual([r["length"] for r in rows if str(r.get("agent") or r.get("name")).endswith(job)], [length])
+
+	def test_every_built_in_rules_line_names_the_kind(self):
+		"""The kinds of the job line and of a command for another project make a short job short."""
+		for job, line in (("split", "Read docs/hard-rules.md first (whole): the hard rules for this job (kinds: sweep)."),
+		                  ("outside", "Run `python3 -I session-master-kit/master.py rules --project demo --kind sweep` first.")):
+			with self.subTest(job):
+				result, entry = self.ready_brief(job, line)
+				self.assertEqual((result["length"], entry.get("length"), entry.get("job_kind")), ("short", "short", "sweep"))
+
+	def test_the_order_of_a_brief_is_checked_first(self):
+		target = self.root / "wrong.md"
+		target.write_text("GOAL: fix\nRead docs/hard-rules.md first.\nStatus file: docs/agent-status/draft.md\nMODEL: mid\n", encoding="utf-8")
+		result = self.master("brief-launch", "draft", "--file", target, expected=1)
+		self.assertIn("fixed parts of a prompt first", result.stderr)
 
 	def test_launch_rejects_unready_briefs_before_registration(self):
 		"""Template fields and a launch-hook denial leave the registry untouched."""

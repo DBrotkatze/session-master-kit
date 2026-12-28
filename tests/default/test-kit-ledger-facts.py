@@ -22,7 +22,11 @@ if os.path.isdir(SRC) and not os.path.isfile(os.path.join(SRC, "INSTRUCTIONS.md"
 	sys.exit("not a kit checkout (no INSTRUCTIONS.md): " + SRC)
 T = os.path.realpath(tempfile.mkdtemp(prefix="kitfacts-"))
 atexit.register(shutil.rmtree, T, ignore_errors=True)
-ok = tkit.ok
+def ok(cond, *args):
+	"""tkit.ok; the first failed check ends the file."""
+	tkit.ok(cond, *args)
+	if not cond:
+		sys.exit(1)
 # invented values, put together here so that no scanner takes the test for a leak
 KEY = "sk-" + "Zq7x" * 7
 MAIL = "someone" + "@" + "example.org"
@@ -38,13 +42,14 @@ OLD = 1767355200	# 2026-01-02 12:00 UTC: an ended day
 
 
 class Project:
-	"""A temporary project with the kit, its own state folder and a claimed master (this test process)."""
+	"""A temporary project with the kit, its own state folder and a claimed master (the parent of this test process)."""
 
 	def __init__(self, name):
 		"""Copy the source tree into a new test project with its own state folder, ledger and environment."""
 		self.root = os.path.join(T, name)
 		self.P = os.path.join(self.root, "proj")
-		shutil.copytree(SRC, self.P, ignore=shutil.ignore_patterns(".git", ".tmp", ".smk", "__pycache__", ".DS_Store"))
+		tkit.copy_kit(os.path.join(self.P, "session-master-kit"), os.path.join(SRC, "session-master-kit"), skip=(".git", ".tmp", ".smk", "__pycache__", ".DS_Store"))
+		shutil.copy(os.path.join(SRC, "VERSION"), self.P)
 		self.state = os.path.join(self.root, "state")
 		self.docs = os.path.join(self.P, "docs")
 		os.makedirs(self.docs, exist_ok=True)
@@ -52,7 +57,7 @@ class Project:
 		self.ledger = os.path.join(self.docs, "ledger.jsonl")
 		self.kit = os.path.join(self.P, "session-master-kit")
 		self.env = dict(CLEAN, INVENTED_API_KEY=ENV, CLAUDE_PROJECT_DIR=self.P, CLAUDE_MASTER_DIR=self.state,
-		                SESSION_MASTER_DIR=self.state, CLAUDE_SESSION_PID=str(os.getpid()), MASTER_NO_CAFFEINE="1", MASTER_NO_STATS="1",
+		                SESSION_MASTER_DIR=self.state, CLAUDE_SESSION_PID=str(os.getppid()), MASTER_NO_CAFFEINE="1", MASTER_NO_STATS="1",
 		                MASTER_TEST_LOAD="1", MASTER_NO_BUILD_CHECK="1", AFTER_DEMO_BUSY="[]", SESSION_MASTER_NO_SERVICES="1", SESSION_MASTER_SERVER="off",
 		                MASTER_QUESTIONS_FILE=os.path.join(self.docs, "q.md"), MASTER_TASKS_FILE=os.path.join(self.docs, "t.md"),
 		                MASTER_LEDGER_FILE=self.ledger, SESSION_MASTER_KIT_LEDGER_OK="1", PYTHONIOENCODING="utf-8")
@@ -64,11 +69,13 @@ class Project:
 
 	def run(self, *args, py=None, env=None):
 		"""Run master.py with ARGS, or the python snippet PY with the kit importable and the facts module ready."""
-		cmd = [sys.executable, "-I", os.path.join(self.kit, "master.py")] + list(args)
-		if py:
-			cmd = [sys.executable, "-I", "-c", self.code(py)]
-		execute = fixture_cli.run if not py and args[:1] in (("t-list",), ("q-list",)) else subprocess.run
-		r = execute(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=dict(self.env, **(env or {})), cwd=self.P, timeout=180)
+		options = dict(stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=dict(self.env, **(env or {})), cwd=self.P, timeout=180)
+		if not py:
+			r = fixture_cli.run([sys.executable, "-I", os.path.join(self.kit, "master.py")] + list(args), **options)
+		elif "os._exit" in py:	# a killed run needs a process of its own
+			r = subprocess.run([sys.executable, "-I", "-c", self.code(py)], **options)
+		else:
+			r = fixture_cli.code(self.code(py), [], **options)
 		return r.returncode, r.stdout.decode("utf-8", "replace")
 
 	def path(self, *names):

@@ -60,13 +60,17 @@ def _subcommand(name, words, known):
 	return None
 
 
+# options of build tools that take no value: the word behind one of them is a target
+_NO_VALUE = tuple("-s -k -q -B -n -i -r -e -w -U -X --silent --quiet --offline --no-daemon --stacktrace".split())
+
+
 def _only_cleans(name, words):
 	"""True when WORDS name a clean target (or a gradle task that lists) and no other target. A word behind an option can be its value."""
 	cleans = False
 	for before, word in zip(["", *words], words):
 		if word in _IDLE_OF.get(name, _IDLE) or word.endswith(":clean"):
 			cleans = True
-		elif not (word.startswith("-") or before.startswith("-") or "=" in word or word == "run" and name in _JS):
+		elif not (word.startswith("-") or before.startswith("-") and before not in _NO_VALUE or "=" in word or word == "run" and name in _JS):
 			return False
 	return cleans
 

@@ -2,7 +2,7 @@
 
 Generate each brief with `master.py brief JOB [--model M]`, fill all sections including 1–4 and use the registered job name.
 For isolated edits, add `--copy [SOURCE]`. Keep the copy path, source and merge instructions. Inspect the changes, resolve conflicts and rerun tests.
-- **Native Agent.** `brief-launch JOB` includes `brief-check JOB`, checks the launch hook and reconciles registration. Follow the project's `launch_preference` when available. Without one, Codex defaults to a fresh native agent and other providers, including Claude, default to Auto. An explicit Auto gives no hint for any provider, so the host decides. In Codex, pass the self-contained `tool_input.prompt` as the `spawn_agent` message and use the recommended `fork_turns` value. In Claude Code, pass `tool_input` to `Agent`. Use a foreground process if the requested native tool or context is unavailable. The host's `agent-hook` can update the same entry.
+- **Native Agent.** `brief-launch JOB` includes `brief-check JOB`, checks the launch hook and reconciles registration. Follow the project's `launch_preference` when available. Built in, Codex prefers a fresh native agent for a short task and a separate process (`agent-run`) for a long one, Claude Code a separate process for both, and every other provider Auto. An explicit Auto gives no hint for any provider, so the host decides. In Codex, pass the self-contained `tool_input.prompt` as the `spawn_agent` message and use the recommended `fork_turns` value. In Claude Code, pass `tool_input` to `Agent`. Use a foreground process if the requested native tool or context is unavailable. The host's `agent-hook` can update the same entry.
 - **Foreground provider.** After required brief checks, use `agent-run JOB FILE --task N --kind K`. It handles registration and eligible completions. See INSTRUCTIONS.md for run records and exceptions.
 
 **Token rules (save tokens, keep decision quality):**
@@ -36,15 +36,43 @@ For isolated edits, add `--copy [SOURCE]`. Keep the copy path, source and merge 
    title does not say. Check: `python3 -I session-master-kit/doc-search.py keywords --check FILE`.
    Run the affected `index` command after edits and rerun a focused query.
    Tests with a temp repo set `CLAUDE_RAG_DIR` to a temp folder.
-   Then read: <the matching HOW TO(s); earlier status files of this job/area>.
-   Status file: docs/agent-status/<job>-<yyyymmdd>.md. Log as you go: one dated line per milestone (`- YYYY-MM-DD HH:MM what`;
+   Your status file (path under THIS JOB below): Log as you go: one dated line per milestone (`- YYYY-MM-DD HH:MM what`;
    numbers, decisions). When you finish, the LAST line of the status file is `STATUS: DONE` (or `STATUS: FAILED <why>`): the
    master's registry marks you done from it (master.py procs/proc-wait/status-all). While you wait for a shared machine or another
    job, write `STATUS: WAITING <what>` (no stall alarm); `STATUS: RUNNING` ends the wait.
 
    Messages between you and the master: a message of the master counts (the brief stays valid unless it changes it); how it
-   reaches you is said at the top of your run. To ask: `python3 -I session-master-kit/master.py post --from <job> "QUESTION: ..."`
-   (or "BLOCKED: ..."), then go on with the work that does not depend on the answer.
+   reaches you is said at the top of your run. To ask: `python3 -I session-master-kit/master.py post --from JOB "QUESTION: ..."`
+   (or "BLOCKED: ..."), then go on with the work that does not depend on the answer (JOB = your job name, below).
+
+   COMMON REVIEW FAULTS (jobs that write code; check each before you report):
+   - Plant a fault in each new line and guard; a test must fail.
+   - Try odd input: letter case, links, spaces, empty, huge, other encodings.
+   - Try an unreadable, damaged, full or locked file; the rest must go on.
+   - Check each sentence of docs, messages and change log against a run.
+   - Check and write under one lock; try two processes at once.
+   - Stop it between any two steps; the next start must finish or undo.
+   - Run it on the data, settings and installed files of the version before.
+   - Before a remove or overwrite, check that the target is yours.
+   - See each new test fail on the old code; do not mock what it checks.
+
+7. REPORT: exactly this 6-line format, one line each, no extra prose (details go into the status file):
+   DONE: <what changed / installed, files>
+   CHECKS: <acceptance results with numbers>
+   JUDGEMENT CALLS: <every decision the user did not make (feedback ignored, things moved, rules interpreted, defaults kept) + reason>
+   RULES: <hard rules read; any rule broken: which, why>
+   QUESTIONS: <for the user, numbered; with no question write exactly `QUESTIONS: none`, nothing else on the line>
+   Give labelled options (a)/(b), the default for a bare "OK" and any picture paths. With master_notes enabled use
+   `master.py q-request --title TITLE --text TEXT --from JOB --provider P` with `--option TEXT` per choice and `--default a` for option (a).
+   Otherwise include the structured request here and post it to the master. Never write the question ledger.
+   Only the master promotes or dismisses requests, adds questions (`q-add --default` and `--picture PATH` per picture), replies and assigns **Master decides**.
+   Keep explicit picture approvals and required chat approvals.
+   COST: <paid API calls / $; or none>
+   Rules/pitfalls learned -> the HOW TO now.
+
+THIS JOB: <job>
+   Then read: <the matching HOW TO(s); earlier status files of this job/area>.
+   Status file: docs/agent-status/<job>-<yyyymmdd>.md.
 
 1. USER'S WORDS (verbatim, with date; screenshots / marked pictures / feedback files by path):
    "<exact quote>"  (<paths>)
@@ -83,30 +111,6 @@ For isolated edits, add `--copy [SOURCE]`. Keep the copy path, source and merge 
    Review items only for the user into <review folder>/<job>/.
    PITFALL: source edits go through the Edit tool. Use scripted rewrites only for byte-safe data files.
 
-   COMMON REVIEW FAULTS (jobs that write code; check each before you report):
-   - Plant a fault in each new line and guard; a test must fail.
-   - Try odd input: letter case, links, spaces, empty, huge, other encodings.
-   - Try an unreadable, damaged, full or locked file; the rest must go on.
-   - Check each sentence of docs, messages and change log against a run.
-   - Check and write under one lock; try two processes at once.
-   - Stop it between any two steps; the next start must finish or undo.
-   - Run it on the data, settings and installed files of the version before.
-   - Before a remove or overwrite, check that the target is yours.
-   - See each new test fail on the old code; do not mock what it checks.
-
-7. REPORT: exactly this 6-line format, one line each, no extra prose (details go into the status file):
-   DONE: <what changed / installed, files>
-   CHECKS: <acceptance results with numbers>
-   JUDGEMENT CALLS: <every decision the user did not make (feedback ignored, things moved, rules interpreted, defaults kept) + reason>
-   RULES: <hard rules read; any rule broken: which, why>
-   QUESTIONS: <for the user, numbered; with no question write exactly `QUESTIONS: none`, nothing else on the line>
-   Give labelled options (a)/(b), the default for a bare "OK" and any picture paths. With master_notes enabled use
-   `master.py q-request --title TITLE --text TEXT --from JOB --provider P` with `--option TEXT` per choice and `--default a` for option (a).
-   Otherwise include the structured request here and post it to the master. Never write the question ledger.
-   Only the master promotes or dismisses requests, adds questions (`q-add --default` and `--picture PATH` per picture), replies and assigns **Master decides**.
-   Keep explicit picture approvals and required chat approvals.
-   COST: <paid API calls / $; or none>
-   Rules/pitfalls learned -> the HOW TO now.
 8. MODEL: <mid | light | top | deep> (default mid for implementation and reviews).
 ```
 

@@ -76,6 +76,7 @@ check("disk pressure with busy processors is no finding", lambda: kinds(series(5
 QUIET = {"running": [["r", "job 3 build"]], "jobs": {"r": {"cpus": 0.0, "bytes_s": 100.0}}}
 check("a running job that uses next to nothing", lambda: kinds(series(5, **QUIET)) == ["hang"]
       and "job 3 build" in list(metrics.findings(series(5, **QUIET), NOW, CFG).values())[0])
+check("a held place is not quiet: its work runs outside", lambda: kinds(series(5, held=["r"], **QUIET)) == [])
 check("a job that computes is not quiet", lambda: kinds(series(5, running=[["r", "j"]], jobs={"r": {"cpus": 1.0, "bytes_s": 0.0}})) == [])
 check("a job that writes is not quiet", lambda: kinds(series(5, running=[["r", "j"]], jobs={"r": {"cpus": 0.0, "bytes_s": 1e6}})) == [])
 check("a job that just started is not quiet", lambda: kinds(series(5)[:-4] + series(1, **QUIET)) == [])

@@ -1,5 +1,6 @@
 """Apply unified text patches in order, validating the complete result before writing it."""
 import argparse
+import contextlib
 import difflib
 import os
 from pathlib import Path
@@ -256,10 +257,11 @@ def _check_terms(original, result, terms):
 
 
 def _install(target, original, result, sources):
-	"""Compile staged Python files, then install validated changes with rollback on write errors."""
+	"""Compile staged Python files, then install the validated changes one after the other."""
 	changed = [rel for rel in result if original[rel] != result[rel]]
 	folder = folders.temp_folder(target, "merge-patches", dir=folders.temp_place([target])(target / "new") or str(target))
 	note = side_files.note(target, stage=folder)
+	keep = False
 	try:
 		stage, backup = Path(folder) / "new", Path(folder) / "old"
 		for rel, state in result.items():
@@ -282,34 +284,28 @@ def _install(target, original, result, sources):
 				old = backup / rel
 				old.parent.mkdir(parents=True, exist_ok=True)
 				shutil.copy2(path, old)
-		written, created_dirs = [], []
+		written = []
 		try:
 			for rel in changed:
-				path = target / rel
+				path = _target_file(target, rel)
+				if _read(path) != original[rel]:
+					raise PatchError("%s changed while installing patches" % rel)
 				if result[rel] is None:
 					path.unlink()
 				else:
-					missing = []
-					parent = path.parent
-					while not parent.exists():
-						missing.append(parent)
-						parent = parent.parent
-					for parent in reversed(missing):
-						parent.mkdir()
-						created_dirs.append(parent)
+					for parent in reversed([p for p in path.parents if not os.path.lexists(p)]):
+						parent.mkdir()	# refuses a folder or link that another writer put there meanwhile
 					PC.replace_atomic(stage / rel, path)
 				written.append(rel)
-		except OSError:
-			for rel in reversed(written):
-				if original[rel] is None:
-					(target / rel).unlink()
-				else:
-					PC.replace_atomic(backup / rel, target / rel)
-			for parent in reversed(created_dirs):
-				parent.rmdir()
-			raise
+		except (OSError, PatchError) as ex:
+			if not written:
+				raise
+			keep = any(original[rel] is not None for rel in changed)	# another writer can have changed a written file since: nothing is put back
+			raise PatchError("%s; stopped after %d of %d files, already changed: %s; %s" % (ex, len(written), len(changed), ", ".join(written),
+				"the originals are kept in %s" % backup if keep else "these are new, there are no originals")) from ex
 	finally:
-		shutil.rmtree(folder)
+		if not keep:
+			shutil.rmtree(folder)
 		os.remove(note)
 	return len(changed)
 
@@ -336,13 +332,18 @@ def cli(_name, args):
 	try:
 		if not target.is_dir():
 			raise PatchError("target is not a directory: %s" % target)
-		original, result, sources = _plan(target, options.patches)
-		_check_terms(original, result, options.forbid)
-		if options.dry_run:
-			_compile_check(result, sources, original)
-			count = sum(original[rel] != result[rel] for rel in result)
-		else:
-			count = _install(target, original, result, sources)
+		from smk.copies import copies
+		try:
+			with contextlib.nullcontext() if options.dry_run else copies.target_lock(target):
+				original, result, sources = _plan(target, options.patches)
+				_check_terms(original, result, options.forbid)
+				if options.dry_run:
+					_compile_check(result, sources, original)
+					count = sum(original[rel] != result[rel] for rel in result)
+				else:
+					count = _install(target, original, result, sources)
+		except copies.MergeStop as ex:
+			raise PatchError(str(ex)) from ex
 	except (OSError, ValueError) as ex:
 		parser.exit(1, "merge-patches: %s\n" % ex)
 	print("%s %d patch(es), %d changed file(s); Python compile and forbidden-term checks passed" % (

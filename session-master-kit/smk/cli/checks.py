@@ -27,8 +27,14 @@ def _has_num(v):
 
 def item_number(v):
 	"""Number of a question/task reference written `12`, `Q12` or `T12` (None when it is no such reference)."""
-	t = str(v).lstrip("QqTt")
+	t = str(v)
+	t = t[1:] if t[:1].upper() in ("Q", "T") else t
 	return int(t) if t.isdigit() else None
+
+
+def _number(v, letter):
+	"""item_number(v), but None for a reference with the other kind's letter."""
+	return item_number(v) if str(v)[:1].upper() == letter or not str(v)[:1].isalpha() else None
 
 
 def _opt_value_missing(a, name, check):
@@ -212,7 +218,7 @@ def _numbered(letter, text):
 	"""Check for `NAME N [TEXT]`: N is a question/task number written 12 or LETTER12; TEXT true = a second argument is needed."""
 	def check(a):
 		"""Missing part of a command with a leading item number."""
-		if not a or item_number(a[0]) is None:
+		if not a or _number(a[0], letter) is None:
 			return "N (a number, e.g. 12 or %s12)" % letter
 		return "the text" if text and len(a) < 2 else None
 	return check
@@ -220,13 +226,13 @@ def _numbered(letter, text):
 
 def _check_t_amend(a):
 	"""t-amend: a task number and the text."""
-	return "a task number and the text" if len(a) < 2 or item_number(a[0]) is None else None
+	return "a task number and the text" if len(a) < 2 or _number(a[0], "T") is None else None
 
 
 def _check_t_done(a):
 	"""Accept the single-task form or comma-separated task numbers."""
 	if a and "," in a[0]:
-		if not all(item_number(n) is not None for n in a[0].split(",")):
+		if not all(_number(n, "T") is not None for n in a[0].split(",")):
 			return "N[,N] (comma-separated task numbers)"
 		return "the text" if len(a) < 2 else None
 	return _check_t_number_text(a)
@@ -236,7 +242,7 @@ def _single_number(letter):
 	"""Check for `NAME N`: exactly one question/task number."""
 	def check(a):
 		"""Missing part of a command with exactly one item number."""
-		return "N (a number, e.g. 12 or %s12)" % letter if len(a) != 1 or item_number(a[0]) is None else None
+		return "N (a number, e.g. 12 or %s12)" % letter if len(a) != 1 or _number(a[0], letter) is None else None
 	return check
 
 

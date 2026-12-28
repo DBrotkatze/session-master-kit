@@ -398,12 +398,12 @@ class Fixture(unittest.TestCase):
 			rebuild(now=projects("home", {"home": {"folder": str(old)}}))
 		with self.assertRaisesRegex(Exception, "rebuild failed"):
 			rebuild(listed=rows, how=lambda new: (_ for _ in ()).throw(OSError("full")))
-		for suffix in (".new", ".new-wal"):
-			(self.tmp / ("i.sqlite" + suffix)).write_text("left by a killed rebuild")
+		for suffix in ("", "-wal"):
+			(self.tmp / ("i.sqlite.smk-build-killed" + suffix)).write_text("left by a killed rebuild")
 		seen = []
 		self.assertTrue(rebuild(how=lambda new: (seen.append(os.path.exists(new) or os.path.exists(new + "-wal")), build(new))))
 		self.assertEqual((seen, moved.stored(db)["root"], moved.stored(db)["moved_from"]), ([False], str(self.home), str(old)))
-		self.assertEqual(list(self.tmp.glob("i.sqlite.new*")), [])
+		self.assertEqual(list(self.tmp.glob("i.sqlite.smk-build-*")), [])
 		self.database(db, old)
 		self.assertTrue(rebuild("one", {"one": {"folder": str(self.home)}}), "only the index of the home can belong to a copy")
 		self.database(db, old)

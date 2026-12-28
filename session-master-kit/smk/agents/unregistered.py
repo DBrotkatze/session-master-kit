@@ -4,6 +4,7 @@ import sys
 import time
 
 from smk.base import timefmt
+from smk.base.errors import KitError
 from smk.agents import registry
 from smk.agents import results
 from smk.agents import status_files
@@ -22,7 +23,10 @@ open = PC.text_open  # text files are UTF-8 on every OS
 def sync_status_done(decorated=True):
 	"""Mark agents whose latest STATUS is DONE, FAILED or PARTIAL and return the newly marked entries."""
 	procs = running.read_procs()
-	owners = {l.get("owner") for l in file_locks.read_file_locks(prune=False).values() if isinstance(l, dict)} - {None, ""}
+	try:
+		owners = {l.get("owner") for l in file_locks.read_file_locks(prune=False).values() if isinstance(l, dict)} - {None, ""}
+	except (OSError, KitError):	# not known now: nothing is released, the next call looks again
+		owners = set()
 	for e in procs:	# claims left behind when the lease was missed after the agent was marked done
 		if e.get("kind") == "agent" and e.get("done"):
 			for n in {e.get("agent"), e.get("agent_id")} & owners:
@@ -105,7 +109,11 @@ def forward_done_reports(hours=6, decorated=False):
 		if e.get("owner") == master:
 			sent.append(e)
 			continue
-		text = "AGENT %s %s (owner %s): %s\n%s" % (e.get("agent"), (status_files.status_final(e) or "DONE").replace("STATUS: ", ""),
+		final = status_files.status_final(e, decorated)
+		if not final:	# the line is gone again: the next call looks
+			failed.append(e)
+			continue
+		text = "AGENT %s %s (owner %s): %s\n%s" % (e.get("agent"), final.replace("STATUS: ", ""),
 		                                           e.get("owner"), e.get("status"), status_files.done_report_text(e))
 		saved, sys.stdout = sys.stdout, io.StringIO()
 		err = None

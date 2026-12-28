@@ -1,9 +1,10 @@
 """Keep the master session to orchestration: no code, no picture analysis, no long investigation of its own.
 
 Applies only to the session that holds the master lock; agents (also native sub-agents), reviewers and other sessions pass.
-Settings "plugins": {"master_orchestrate": {"code": "refuse", "pictures": "refuse", "investigate": "hint"}} with off | hint | refuse,
+Settings "plugins": {"master_orchestrate": {"code": "refuse", "pictures": "refuse", "investigate": "hint", "inline": "hint"}} with off | hint | refuse,
 "delegate" (the text that says how to start an agent), "large_file_lines" (400), "inline_lines" (15), "search_hint_after" (6).
-Exception: master.py master-allow "REASON" [--minutes 10], logged, counted in status. If the check fails, the call passes (no safety rule).
+"inline" covers here-document and -c programs longer than "inline_lines"; "investigate" covers builds, big files and searches.
+Exception: master.py master-allow "REASON" [--minutes 10] (at most 60), logged, counted in status. If the check fails, the call passes (no safety rule).
 """
 import json
 import os
@@ -12,10 +13,10 @@ import shlex
 import sys
 import time
 
-version = "1.0.0"
+version = "1.1.0"
 requires = ">=10.2"
 
-DEFAULTS = {"code": "refuse", "pictures": "refuse", "investigate": "hint", "large_file_lines": 400, "inline_lines": 15, "search_hint_after": 6,
+DEFAULTS = {"code": "refuse", "pictures": "refuse", "investigate": "hint", "inline": "hint", "large_file_lines": 400, "inline_lines": 15, "search_hint_after": 6,
             "delegate": "write a brief (master.py brief JOB --task N) and start an agent for it"}
 CODE = r"(?:java|kt|scala|sbt|py|pyw|sh|bash|zsh|command|js|mjs|cjs|ts|jsx|tsx|html?|css|scss|xml|brd|properties|sql|c|h|cpp|hpp|go|rs|rb|pl|ps1|bat|cmd|swift|clp|gradle)"
 CODE_FILE = re.compile(r"(?:\.%s|(?:^|/)(?:Makefile|Dockerfile))$" % CODE, re.I)
@@ -26,6 +27,7 @@ FREE = re.compile(r"(?:^|/)docs/|(?:^|/)tools/agents/briefs/|/\.claude/projects/
 CHAT_MEDIA = re.compile(r"/\.claude/(?:image-cache|uploads)/|/TemporaryItems/|/codex-clipboard")
 EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit", "apply_patch")
 MAX_MINUTES = 60
+NEWLINE = " \x01 ; "	# ends a command; restored in quoted text
 INTERPRETER = re.compile(r"^(?:python[\d.]*|bash|sh|zsh|node|ruby|perl|swift)$")
 WRAPPERS = ("nice", "env", "time", "nohup", "caffeinate", "timeout", "sudo", "command", "exec", "then", "do", "else", "!")
 BUILDS = ("mvn", "mvnw", "gradle", "gradlew", "ant", "javac", "pytest", "sbt", "xcodebuild", "cargo", "make")
@@ -64,11 +66,14 @@ def _split_documents(command):
 
 def _segments(text):
 	"""Simple commands of TEXT as (words, redirect targets); quoted text stays one word."""
-	lexer = shlex.shlex(text.replace("\\\n", " ").replace("\n", " ; "), posix=True, punctuation_chars="();<>|&")
+	lexer = shlex.shlex(text.replace("\\\n", " ").replace("\n", NEWLINE), posix=True, punctuation_chars="();<>|&")
 	lexer.whitespace_split = True
 	lexer.commenters = ""
 	words, targets, redirect, comment = [], [], False, False
 	for token in lexer:
+		if token == NEWLINE.split()[0]:
+			continue
+		token = token.replace(NEWLINE, "\n")	# inside quotes: a -c program keeps its lines
 		if token and set(token) <= set("();<>|&"):
 			if ">" in token:
 				if words and words[-1].isdigit():
@@ -226,7 +231,7 @@ def shell_findings(command, cwd, settings):
 			found.append(("pictures", "an inline program analyses a picture"))
 		records = re.search(r"""\.md["']""", body) and not _python_writes(body)	# rewriting a handover or a status file
 		if len([ln for ln in body.split("\n") if ln.strip()]) > long_at and not records:
-			found.append(("investigate", "inline %s program of more than %d lines" % (name, long_at)))
+			found.append(("inline", "inline %s program of more than %d lines" % (name, long_at)))
 	for words, _targets in segments:
 		name, args, raw = _program(words)
 		if not name:
@@ -283,8 +288,10 @@ def classify(tool, inp, cwd, settings):
 
 ADVICE = {"code": "The master does not write code: %(delegate)s.",
           "pictures": "The master does not analyse pictures: have an agent look and report in words (%(delegate)s). A small copy for the author and sending it stay free.",
-          "investigate": "Long investigation, builds and test runs belong to an agent: %(delegate)s; or search with code-search.py and read line ranges."}
+          "investigate": "Long investigation, builds and test runs belong to an agent: %(delegate)s; or search with code-search.py and read line ranges.",
+          "inline": "Give it to an agent: %(delegate)s."}
 LAST = ' Last way: master.py master-allow "why" --minutes 10.'
+URGENT = ' Only for an urgent case: master.py master-allow "why it is urgent" --minutes 10 (logged, shown in status, at most 60 minutes).'
 
 
 def message(findings, settings):
@@ -299,7 +306,7 @@ def message(findings, settings):
 	def text(rows):
 		rule, what = rows[0]
 		return "%s. %s" % (what, ADVICE[rule] % settings)
-	return (text(refuse) + LAST if refuse else None), (text(hint) if hint else None)
+	return (text(refuse) + (URGENT if refuse[0][0] == "inline" else LAST) if refuse else None), (text(hint) if hint else None)
 
 
 def is_master(data):

@@ -112,6 +112,10 @@ def _lock(session_id):
 	"""Take the per-session lock of a running request; return its path, or None when another one holds it."""
 	path = _mark(session_id)[:-len("failed")] + "lock"
 	os.makedirs(home.STATE, exist_ok=True)
+	guard = open(path + ".guard", "a")	# held until _unlock or the end of the process: one caller judges a stale lock
+	if not PC.lock_try(guard):
+		guard.close()
+		return None
 	try:
 		if time.time() - os.path.getmtime(path) > LOCK_SECONDS:
 			os.remove(path)
@@ -120,8 +124,24 @@ def _lock(session_id):
 	try:
 		os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
 	except FileExistsError:
+		guard.close()
 		return None
+	_GUARDS[path] = guard
 	return path
+
+
+def _unlock(path):
+	"""Remove the lock file PATH and release its guard."""
+	try:
+		os.remove(path)
+	except OSError:
+		pass
+	guard = _GUARDS.pop(path, None)
+	if guard:
+		guard.close()
+
+
+_GUARDS = {}
 
 
 def run(name, session_id):
@@ -151,10 +171,7 @@ def run(name, session_id):
 		return False
 	finally:
 		if lock:
-			try:
-				os.remove(lock)
-			except OSError:
-				pass
+			_unlock(lock)
 
 
 def extension(name, session_id, tokens=None, done=False, failed=None):

@@ -206,6 +206,23 @@ class TestRouting(unittest.TestCase):
         self.assertTrue(self.d._save_general_settings(provider_rules={"gpt": None})[0])
         self.assertNotIn("gpt", json.loads(self.settings.read_text())["provider_rules"])
 
+    def test_enabling_a_provider_keeps_its_saved_limits(self):
+        """Enabling a provider fills the missing defaults and keeps a saved value."""
+        self.settings.write_text(json.dumps({"provider_rules": {"claude": {"agent_context": 87000}}}))
+        ok, result = self.d._save_general_settings(apply_default_rules=["claude"])
+        self.assertTrue(ok, result)
+        rule = json.loads(self.settings.read_text())["provider_rules"]["claude"]
+        self.assertEqual((rule["agent_context"], rule["master_context"]), (87000, 500000))
+        self.assertTrue(rule["instructions"])
+
+    def test_small_model_window_caps_the_saved_limit(self):
+        """A model with a small window never gets a limit above its window."""
+        settings = {"provider_rules": {"claude": {"agent_context": 230000}}}
+        for window, tokens in ((64000, 32000), (68000, 34000), (128000, 94000)):
+            with self.subTest(window=window):
+                config = {"context_tuning": {"model_windows": {"tiny": window}}}
+                self.assertEqual(self.p.role_limit("claude", "agent", config, settings, "tiny")["tokens"], tokens)
+
     def test_dashboard_tier_changes(self):
         """Check: dashboard tier changes."""
         self.m.CONFIG["model_tiers"] = {"gpt": {"mid": "project-mid"}}

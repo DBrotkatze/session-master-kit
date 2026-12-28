@@ -35,6 +35,92 @@ def stored(db):
 	return {}
 
 
+# `pragma application_id` of the two indexes: the kit's mark
+MARKS = {"code": 0x534D4B43, "doc": 0x534D4B44}
+META = "create table if not exists meta(k text primary key, v text)"
+SCHEMA = {"code": """
+create table if not exists files(path text primary key, mtime real, kind text);
+create table if not exists sym(id integer primary key, path text, module text, line int, kind text, name text, owner text, sig text, doc text);
+create index if not exists sym_name on sym(name);
+create index if not exists sym_lname on sym(lower(name));
+create index if not exists sym_owner on sym(owner);
+create index if not exists sym_path on sym(path);
+create table if not exists cls(sym int, name text, path text, super text, ifaces text);
+create index if not exists cls_name on cls(name);
+create index if not exists cls_super on cls(super);
+create table if not exists ref(kind text, name text, caller int, path text, line int);
+create index if not exists ref_name on ref(name, kind);
+create index if not exists ref_path on ref(path);
+create index if not exists ref_caller on ref(caller);
+""" + META + """;
+create virtual table if not exists fts using fts5(name, owner, sig, doc, tokenize='unicode61');
+create table if not exists dent(id integer primary key, path text, module text, line int, dkind text, ctype text, name text, owner text, sig text);
+create index if not exists dent_lname on dent(lower(name));
+create index if not exists dent_path on dent(path);
+create virtual table if not exists dfts using fts5(name, owner, sig, text, tokenize='unicode61')""", "doc": """
+create table if not exists files(path text primary key, mtime real, size int);
+create table if not exists chunks(id integer primary key, path text, l1 int, l2 int, heading text, text text);
+create index if not exists chunks_path on chunks(path);
+create virtual table if not exists fts using fts5(heading, text, content='chunks', content_rowid='id', tokenize='porter unicode61')"""}
+# without these an unmarked database is no index of an earlier kit
+_BASE = {"code": {"files", "sym", "cls", "ref", "meta", "fts"}, "doc": {"files", "chunks", "fts"}}
+
+
+def mark(c, kind):
+	"""Mark the database of C as this kit's KIND index."""
+	c.execute("pragma application_id=%d" % MARKS[kind])
+
+
+def _statements(c):
+	"""{name: statement} of everything in the database of C; the column a later kit adds to `files` is left out."""
+	return {name: (sql or "").replace(", stamp text)", ")") if name == "files" else sql
+	        for name, sql in c.execute("select name, sql from sqlite_master") if not name.startswith("sqlite_stat")}
+
+
+def owner_problem(c, kind):
+	"""Why the database of the connection C is not this kit's KIND index; None when it has the kit's mark, is empty, or holds what a
+	kit without the mark made: the same statements and nothing else. Reads only."""
+	mark_now = c.execute("pragma application_id").fetchone()[0]
+	if mark_now == MARKS[kind]:
+		return None
+	if mark_now:
+		return "it is marked as another program's"
+	have = _statements(c)
+	if not have:
+		return None
+	from smk.search import catalog, data_index
+	with closing(sqlite3.connect(":memory:")) as own:
+		own.executescript(";".join((SCHEMA[kind], META, data_index.SOURCE_SCHEMA if kind == "code" else "", catalog.SCHEMA)))
+		known = _statements(own)
+	other = sorted(name for name, sql in have.items() if name not in known or known[name] != sql) or sorted(_BASE[kind] - set(have))
+	return "not made by this kit: " + ", ".join(other[:5]) if other else None
+
+
+def foreign(db, judge):
+	"""JUDGE(connection) of the database DB, read without writing; None when there is none or it cannot be read."""
+	if not os.path.isfile(db):
+		return None
+	try:
+		with closing(sqlite3.connect(Path(os.path.abspath(db)).as_uri() + "?mode=ro", uri=True, timeout=5)) as c:
+			return judge(c)
+	except sqlite3.Error:
+		return None
+
+
+def pin(projects, c):
+	"""Start one read snapshot on the connection C, held until it closes, and refuse it when the index in that snapshot was built
+	from another folder than the current project's."""
+	c.execute("begin")
+	try:
+		meta = dict(c.execute("select k, v from meta"))
+	except sqlite3.OperationalError:  # never indexed
+		return
+	had = other_folder(meta, projects.folder(projects.current()))
+	if had:
+		c.close()
+		raise KitError("the index was built from %s, not from the project's folder; nothing is answered from it, try again" % had, code=2)
+
+
 def other_folder(meta, root):
 	"""The folder the index was built from when that is not ROOT, else None."""
 	had = meta.get("root")
@@ -87,17 +173,19 @@ def rebuild(projects, current, db, build, refusal=None):
 	return True
 
 
-def _remove(db):
-	"""Delete the database DB with its side files."""
-	for suffix in ("", "-wal", "-shm", "-journal"):
-		if os.path.exists(db + suffix):
-			os.remove(db + suffix)
+def _remove(folder, prefix):
+	"""Delete the files of FOLDER whose names start with PREFIX: a database with its side files."""
+	for name in os.listdir(folder):
+		if name.startswith(prefix):
+			os.remove(os.path.join(folder, name))
 
 
 def _replace(db, had, build):
 	"""Build beside DB, then copy over it in one SQLite transaction (safe with open connections, unlike a file rename)."""
-	new = db + ".new"
-	_remove(new)  # a killed rebuild
+	folder, prefix = os.path.split(os.path.abspath(db))
+	prefix += ".smk-build-"  # only the kit writes this name
+	_remove(folder, prefix)  # a killed rebuild; the caller holds the lock of DB
+	new = os.path.join(folder, prefix + os.urandom(8).hex())
 	try:
 		build(new)
 		with closing(sqlite3.connect(new)) as src:
@@ -106,4 +194,4 @@ def _replace(db, had, build):
 			with closing(sqlite3.connect(db, timeout=30)) as dst:
 				src.backup(dst)
 	finally:
-		_remove(new)
+		_remove(folder, os.path.basename(new))

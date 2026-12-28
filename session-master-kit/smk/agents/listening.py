@@ -15,14 +15,17 @@ import sys
 import time
 
 from smk.agents import mailbox
+from smk.agents import registry
 from smk.agents import status_files
 from smk.base import platform_compat as PC
 from smk.session import agent_asks
 from smk.session import home
 from smk.session import identity
 from smk.session import listener
+from smk.base import timefmt
 from smk.session import processes
 
+BAD = re.compile(r"(?i)status\W+(failed|blocked)")
 STATUS = re.compile(r"^ {0,3}(?:(?:[-+*]|\d+[.)])[ \t]+)?(?:\d{4}-\d\d-\d\d \d\d:\d\d(?::\d\d)?[ \t:,-]+)?[*_]{0,2}status[*_]{0,2}[ \t]*:"
                     r"[ \t]*[*_]{0,2}[ \t]*([A-Za-z]+)(?![\w|`/])", re.I)
 WAKES = {"DONE", "COMPLETE", "COMPLETED", "FINISHED", "HANDOFF", "BLOCKED", "FAILED", "PARTIAL"}
@@ -49,10 +52,7 @@ def _shown(line):
 
 
 def added(entry):
-	try:
-		return time.mktime(time.strptime(str(entry.get("added"))[:19], "%Y-%m-%d %H:%M:%S"))
-	except (ValueError, OverflowError):
-		return 0
+	return timefmt.parse_local(entry.get("added")) or 0
 
 
 def run_lines(entry):
@@ -244,14 +244,18 @@ class Watch:
 		tell, quiet = [], []
 		for e in agent_asks.rows():
 			run, job = e.get("run_id"), e.get("agent")
-			closed = "%s|closed" % run
+			ended = bool(e.get("worker_exit"))	# the launcher's record, written once: only it closes the run
+			closed, gone = "%s|closed" % run, "%s|gone" % run
+			stage = closed if ended else gone
 			if not run or not e.get("worker_pid") or e.get("external") or closed in seen or now - added(e) > RECENT:
 				continue
 			is_running = agent_asks.alive(e) or not e.get("worker_exit") \
 				and identity.identity_state(e["worker_pid"], e.get("worker_lstart")) == "unknown"	# before the file: a process that is gone wrote all it ever will
 			# the very first start: what ended earlier is not news; the host announced nothing of a detached run
 			if data is None and not is_running and (not e.get("detached") or e.get("done")):
-				quiet.append(closed)
+				quiet.append(stage)
+				continue
+			if not is_running and stage in seen:	# all is told, but how the run ended
 				continue
 			lines = self._lines(e)
 			line, before = status_of(e, lines)
@@ -274,9 +278,12 @@ class Watch:
 			mail = box and (e.get("mail_run") or mailbox.run_of(box))	# the folder keeps the messages of earlier runs
 			left = len(mailbox.undelivered(box, mail)) if box else 0
 			lost = len(mailbox.unconfirmed(box, mail)) if box else 0
+			failed = ended and bool(line) and not BAD.search(line) and registry.agent_state(e) == "FAILED"	# a failed run behind a good status line
 			if not is_running:
-				if not left and not lost and (own or line and key in seen):	# the host's notice says nothing about lost messages
-					quiet.append(closed)
+				waits = (left or lost) and gone not in seen	# the host's notice says nothing about lost messages
+				known = own or (key if line else gone) in seen
+				if known and not waits and not (failed and key in seen):
+					quiet.append(stage)
 					continue
 			elif not line or key in seen:
 				silent = None if line else self._silent(e, seen, rows)
@@ -287,7 +294,9 @@ class Watch:
 				continue
 			if line:
 				text = head + _shown(line) + ("\n  before: " + _shown(before) if before else "")
-				kind = "alarm" if re.search(r"(?i)status\W+(failed|blocked)", line) else "end"
+				kind = "alarm" if failed or BAD.search(line) else "end"
+				if failed:
+					text += "\n  the run FAILED (exit %s)" % e.get("worker_rc")
 			else:
 				rc = e.get("worker_rc")
 				text = head + "process gone without a STATUS line%s" % ("" if rc is None else " (exit %s)" % rc) \
@@ -299,7 +308,7 @@ class Watch:
 			if lost:
 				text += ("\n  %d message(s) of the master taken, delivery not confirmed: check before sending again "
 				         "(master.py agent-tell %s --list)" % (lost, job))
-			tell.append(Item(text, ([key] if line else []) + ([] if is_running else [closed]), kind, job))
+			tell.append(Item(text, ([key] if line else []) + ([] if is_running else [stage]), kind, job))
 		return tell, quiet
 
 	def record(self, data, keys):

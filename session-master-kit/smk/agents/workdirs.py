@@ -1,4 +1,5 @@
 """Work folders of agent jobs: create, remove, keep list."""
+import glob
 import os
 import re
 import shutil
@@ -84,8 +85,8 @@ def in_own_work(path, job):
 
 def check_job_name(job):
 	"""Exit 2 when JOB is not a plain agent name (whitespace, leading "-", "/" or ".." are refused)."""
-	if not job or re.search(r"\s", job) or job.startswith("-") or "/" in job or ".." in job:
-		raise KitError(f"invalid job name {job!r}: no whitespace, no leading '-', no '/' and no '..'", code=2)
+	if not job or re.search(r"\s", job) or job.startswith(("-", REMOVING)) or "/" in job or ".." in job:
+		raise KitError(f"invalid job name {job!r}: no whitespace, no leading '-' or '{REMOVING}', no '/' and no '..'", code=2)
 
 
 def make_work_dir(job, override=None, skip=False):
@@ -152,9 +153,8 @@ def purge_removals(roots):
 	n = 0
 	for root in {os.path.realpath(r) for r in roots if r and os.path.isdir(r)}:
 		for entry in os.scandir(root):
-			pid = entry.name[len(REMOVING):].split("-", 1)[0]
-			if (entry.name.startswith(REMOVING) and pid.isdigit() and entry.is_dir(follow_symlinks=False)
-			        and PC.pid_alive(int(pid)) is False):
+			tomb = re.match(re.escape(REMOVING) + r"(\d+)-[0-9a-f]+-", entry.name)	# only the names remove_work_dir() makes
+			if tomb and entry.is_dir(follow_symlinks=False) and PC.pid_alive(int(tomb[1])) is False:
 				shutil.rmtree(entry.path, ignore_errors=True)
 				n += not os.path.lexists(entry.path)
 	return n
@@ -210,19 +210,29 @@ def remove_work_dir(path, root=None, job=None, guard=None):
 	return f"work dir removed: {path} ({text})\n{saved}"
 
 
-def keep_jobs(known_jobs=(), strict=False):
+def keep_jobs(known_jobs=(), strict=False, all_folders=True):
 	"""9.6.0. Jobs whose work files must
 	survive any cleanup -> {job: [reasons]}:
 	  - every job named in an OPEN question of the questions file (dated names like foo-20261208, also inside paths; undated names of
 	    known jobs = status files and agent cache folders, as whole words);
 	  - every job whose status file, live or archived (changed in the last TOOLING["keep_days"] days, default 14) says in its last 15 lines
-	    TOOLING["keep_patterns"] (default: NOT installed / ready to install / waiting)."""
+	    TOOLING["keep_patterns"] (default: NOT installed / ready to install / waiting).
+	STRICT: a failed read raises. ALL_FOLDERS False: a status folder that cannot be listed does not (for a caller that skips it)."""
 	files = status_files.status_globs(archive=True)
 	known = {os.path.splitext(os.path.basename(p))[0] for p in files}
 	known.update(known_jobs)
 	cd = _agent_cache_dir()
 	if cd and os.path.isdir(cd):
 		known |= {n for n in os.listdir(cd) if os.path.isdir(os.path.join(cd, n))}
+	if strict and all_folders:	# the file searches above skip a folder that cannot be listed
+		for _, folder in status_files.status_dirs():
+			archive = os.path.join(folder, "archive")
+			for where in [folder, archive, *glob.glob(os.path.join(glob.escape(archive), "*"))]:
+				try:
+					with os.scandir(where):
+						pass
+				except (FileNotFoundError, NotADirectoryError):
+					pass
 	keep = {}
 	try:
 		opn = _submod("ledger").q_load()[1]
@@ -236,7 +246,7 @@ def keep_jobs(known_jobs=(), strict=False):
 		qn = "Q%d" % _submod("ledger").q_num(e)
 		names = set(_JOB_DATED.findall(e))
 		# The sweep repeats this check under the master guard. Only test boundaries for literal hits.
-		names |= {k for k in known if k in e and len(_job_key(k)) >= 8 and "-" in k and re.search(r"(?<![\w-])" + re.escape(k) + r"(?![\w-])", e)}
+		names |= {k for k in known if k in e and re.search(r"(?<![\w-])" + re.escape(k) + r"(?![\w-])", e)}
 		for n in names:
 			r = keep.setdefault(n, [])
 			if "open " + qn not in r:
@@ -248,9 +258,13 @@ def keep_jobs(known_jobs=(), strict=False):
 		try:
 			if now - os.path.getmtime(p) > days * 86400:
 				continue
-		except OSError:
+		except FileNotFoundError:
 			continue
-		lines = [l.strip() for l in status_files._status_lines(p) if l.strip()][-15:]
+		except OSError:
+			if strict:
+				raise
+			continue
+		lines = [l.strip() for l in status_files._status_lines(p, strict=strict) if l.strip()][-15:]
 		hit = next((m.group(0) for m in (pat.search(l) for l in lines) if m), None)
 		if hit:
 			keep.setdefault(os.path.splitext(os.path.basename(p))[0], []).append('status says "%s"' % hit)

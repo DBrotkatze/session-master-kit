@@ -274,7 +274,7 @@ def _replay(kind, events, waits=None, active_waits=None, dependencies=None, anno
 					waits[n] = (list(ev["on"]), "", d)
 			state[n] = "open"
 			if ev.get("raw"):	# imported entry kept verbatim (ledger_import)
-				blocks[n] = ev["raw"]
+				blocks[n] = entries._raw_with_edits(kind, ev)
 				if kind == "q" and ev.get("topic") and not entries.q_field(blocks[n], "Topic"):
 					blocks[n] = _with_topic(blocks[n], ev["topic"])
 				if ev.get("raw_closed"):
@@ -417,7 +417,7 @@ def _replay(kind, events, waits=None, active_waits=None, dependencies=None, anno
 				blocks[n] = _with_topic(blocks[n], facts[n]["topic"])
 	else:
 		for ev in events:	# pictures named by a reply, reopen, edit or follow-up belong to the question like q-picture ones
-			if ev.get("kind") == "q" and ev.get("event") in ("reply", "reopen", "edit", "followup") and ev.get("pictures"):
+			if ev.get("kind") == "q" and ev.get("event") in ("reply", "reopen", "edit", "followup", "picture") and ev.get("pictures"):
 				n = int(ev["id"]) if str(ev.get("id")).isdigit() else None
 				if n in blocks:
 					blocks[n] = _with_pictures(blocks[n], ev["pictures"], ev.get("replace_pictures"))

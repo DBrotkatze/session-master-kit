@@ -104,7 +104,7 @@ def record_file_write(data):
 def _hook_agent_owns(data, fl):
 	"""False when the hook input names a sub-agent (P.hook_agent_id) that is not the owner of the file claim FL (its id, or the registered
 	agent name of that id); True for the session itself (no agent id), so only the owner passes a claim of an agent."""
-	aid = P.hook_agent_id(data)
+	aid = P.hook_agent_id(data) or P.transcript_agent_id(str(data.get("transcript_path") or ""))
 	if not aid:
 		return True
 	names = {aid}
@@ -231,15 +231,21 @@ def _running_agents():
 	"""Return [{agent, status, what}] of the registered sub-agents that are RUNNING now."""
 	out = []
 	for e in running.read_procs():
-		if e.get("kind") == "agent" and not e.get("archived") and registry.agent_state(e) in registry.execution.RESERVED:
+		if e.get("kind") == "agent" and registry.execution.may_run(e) and registry.agent_state(e) in registry.execution.RESERVED:
 			out.append({"agent": e.get("agent"), "status": e.get("status"), "what": str(e.get("what") or "")[:80]})
 	return out
+
+
+def _holds_master(lock, data):
+	"""True when the live master lock LOCK belongs to the session of hook payload DATA."""
+	return (bool(lock.get("name")) and not master_lock.lock_unreadable(lock) and processes.owner_state(lock) == "alive"
+	        and not master_lock.owner_mismatch(lock, processes.session_pid(), data.get("session_id")))
 
 
 def compaction_snapshot(data):
 	"""Return (is_master, snapshot) for the session of hook payload DATA: master lock facts, running agents, handover, context."""
 	lock = master_lock.read_lock() or {}
-	is_master = bool(lock.get("name")) and not master_lock.lock_unreadable(lock) and not master_lock.master_blocks(processes.session_pid())
+	is_master = _holds_master(lock, data)
 	tp = os.path.expanduser(str(data.get("transcript_path") or ""))
 	ctx = P.last_context_tokens(tp, main_only=True) if tp and os.path.isfile(tp) else 0
 	snap = {"session_id": str(data.get("session_id") or ""), "trigger": data.get("trigger") or "", "master": lock.get("name"),
@@ -262,7 +268,7 @@ def compaction_reinject_text(data):
 	own_snap = bool(snap) and snap.get("pending") and str(snap.get("session_id") or "") == sid
 	lock = master_lock.read_lock() or {}
 	blocks = master_lock.master_blocks(processes.session_pid())
-	if lock.get("name") and not master_lock.lock_unreadable(lock) and not blocks:
+	if _holds_master(lock, data) and not blocks:
 		line = ("Master role: KEPT. This session is still MASTER `%s` (lock verified: pid %s, fence #%s)."
 		        % (lock["name"], lock.get("pid"), lock.get("fence_token")))
 	elif own_snap:
@@ -272,7 +278,7 @@ def compaction_reinject_text(data):
 		return None
 	text = T.reinject_text(snap if own_snap else {"handover": handover.HANDOVER}, line, _running_agents(), home.KIT_REL)
 	if own_snap:
-		T.mark_reinjected(home.STATE, P.write_atomic)
+		T.mark_reinjected(home.STATE, P.write_atomic, snapshot=snap)
 	T.log_compaction(home.STATE, {"event": "reinject", "session_id": sid, "via": "session_start"})
 	return text
 

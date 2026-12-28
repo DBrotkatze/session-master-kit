@@ -1,6 +1,7 @@
 """Client of the SMK server: master.py write commands go to `POST /api/v3/run` of the project's one server, which runs them one
 at a time. Server down: start it, wait up to 5 s, retry once with the same request id; still down, or the start failed: the
 request waits in the waiting folder for the next start. Also the shared files of client and server: key, record, results, start logs."""
+import contextlib
 import hashlib
 import hmac
 import json
@@ -59,14 +60,26 @@ def ensure_key(state):
 	"""Create the key file once (random, owner-only); return the key."""
 	os.makedirs(state, exist_ok=True)	# the dashboard can be the first command of a project
 	path = key_path(state)
-	try:
-		fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-	except FileExistsError:
-		return read_key(state)
-	with os.fdopen(fd, "w", encoding="ascii") as f:
-		key = os.urandom(32).hex()
-		f.write(key + "\n")
+	with _file_lock(path):	# one creator; a file left empty by a crash is written again
+		key = read_key(state)
+		if key:
+			return key
+		tmp = "%s.%d.tmp" % (path, os.getpid())
+		with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="ascii") as f:
+			key = os.urandom(32).hex()
+			f.write(key + "\n")
+		from smk.base import platform_compat as PC
+		PC.replace_atomic(tmp, path)
 	return key
+
+
+@contextlib.contextmanager
+def _file_lock(path):
+	"""Cross-process lock of PATH (PATH.lock)."""
+	from smk.session import locking
+	with open(path + ".lock", "a") as f:
+		locking.lock_ex(f)
+		yield	# closing the file releases the lock
 
 
 def read_key(state):
@@ -92,7 +105,9 @@ def _write(path, text):
 
 def write_record(state, rec):
 	"""Publish the record of the running server."""
-	_write(record_path(state), json.dumps(rec) + "\n")
+	os.makedirs(state, exist_ok=True)
+	with _file_lock(record_path(state)):
+		_write(record_path(state), json.dumps(rec) + "\n")
 
 
 def read_record(state):
@@ -107,12 +122,14 @@ def read_record(state):
 
 def clear_record(state, server_id):
 	"""Remove the record when it names SERVER_ID."""
-	rec = read_record(state)
-	if rec and rec.get("server_id") == server_id:
-		try:
-			os.remove(record_path(state))
-		except OSError:
-			pass
+	from smk.base import platform_compat as PC
+	try:
+		with _file_lock(record_path(state)):	# no successor is published between the read and the removal
+			rec = read_record(state)
+			if rec and rec.get("server_id") == server_id:
+				os.remove(record_path(state))
+	except (OSError, PC.state_files().LockTimeout):
+		pass
 
 
 def read_result(state, rid):
@@ -257,7 +274,7 @@ def start_server(home, reason, wait=True):
 
 def queue(state, req):
 	"""Write REQ into the waiting folder; return its path."""
-	path = os.path.join(waiting_dir(state), "%s-%s.json" % (time.strftime("%Y%m%d-%H%M%S"), req["id"]))
+	path = os.path.join(waiting_dir(state), "%s.%09d-%s.json" % (time.strftime("%Y%m%d-%H%M%S"), time.time_ns() % 10**9, req["id"]))
 	_write(path, json.dumps(req) + "\n")
 	return path
 

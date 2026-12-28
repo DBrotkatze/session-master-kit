@@ -184,11 +184,16 @@ def _held(data, ledger, project):
 	have, moved, tails, end = defaultdict(set), {}, [], len(ledger.lines)
 	for path, content in data:
 		whole = content.rfind(b"\n") + 1
+		lines = content[:whole].split(b"\n")[:-1]
+		ended = len(lines)
 		if whole < len(content):
-			if not ledger.is_start(content[whole:]):
+			tail = content[whole:]
+			if revisions._complete(tail):	# a whole revision without its line end: checked like every line, then written again
+				lines.append(tail)
+			elif not ledger.is_start(tail):
 				raise Frozen("the last line of %s is not from the ledger" % path)
 			tails.append((path, whole))
-		for i, line in enumerate(content[:whole].split(b"\n")[:-1], 1):
+		for i, line in enumerate(lines, 1):
 			n = ledger.number.get(line)
 			row = None if n else _row(line)
 			if n:
@@ -206,6 +211,8 @@ def _held(data, ledger, project):
 			strange = ledger.foreign(project, n, keys)
 			if strange:
 				raise Frozen("line %d of %s has %s, which never belonged to this project in the ledger" % (i, path, strange))
+			if i > ended:
+				continue	# the line without an end is cut off the copy, so the copy does not hold it
 			if row and "moved" in row:
 				_note_moved(moved, row)
 			else:
@@ -468,7 +475,14 @@ def restore(out, only=None):
 		                  put={"next/" + kind: n for kind, n in _next_ids(every).items()}))
 	state = revisions.replay(lines)
 	raw = [revisions.encode(row) for row in lines]
-	PC.state_files().write_file(out, b"".join(raw))
+	staged = "%s.new-%d" % (out, os.getpid())
+	PC.state_files().write_file(staged, b"".join(raw))
+	try:
+		if not PC.move_exclusive(staged, out):
+			raise KitError("%s exists; name a new file" % out)
+	finally:
+		if os.path.lexists(staged):
+			os.remove(staged)
 	ledger = _Ledger(out, [line[:-1] for line in raw])
 	for key, copy in copies.items():
 		try:

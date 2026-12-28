@@ -194,9 +194,12 @@ def target(find_project, kit_dir, projects=None, argv=None):
 	if projects:
 		new["project"] = projects.selected = key
 	if saved and (saved.get("prefix", "") != prefix or saved.get("main") != new["main"]):	# other layout or project: old rows do not fit
-		for name in os.listdir(state):
-			if name.endswith((".sqlite", ".sqlite-wal", ".sqlite-shm")):
-				os.remove(os.path.join(state, name))
+		for index in ("code.sqlite", "docs.sqlite"):	# the two index files only: other databases may live here too
+			path = os.path.join(state, index)
+			with platform_compat.state_files().locked(path + ".seed", 300):
+				for suffix in ("", "-wal", "-shm", ".new"):
+					if os.path.exists(path + suffix):
+						os.remove(path + suffix)
 	if saved != new:
 		os.makedirs(state, exist_ok=True)
 		with open(os.path.join(state, "copy.json"), "w", encoding="utf-8") as f:
@@ -257,6 +260,8 @@ def seed(copy, kind, main_db, copy_db, fits):
 		return _clone(copy, main_db, copy_db)
 	c = sqlite3.connect(_uri(copy_db), uri=True, timeout=30)
 	try:
+		if c.execute("select 1 from files limit 1").fetchone():	# taken over before an interrupted first scan: scan on
+			return 0
 		c.execute("attach database ? as m", (_uri(main_db, "?mode=ro"),))
 		pairs = copy.pairs(c)
 		c.execute("begin immediate")

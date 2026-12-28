@@ -75,11 +75,11 @@ class Contract(unittest.TestCase):
 		self.assertEqual(defaults, dict(claude=None, gpt=None, gemini=180, kimi=60))
 
 	def test_gemini_five_hour_window(self):
-		"""The short window refuses below 5% and only there."""
+		"""The short window refuses below 2% and only there."""
 		gemini = providers.get_provider("gemini")
-		low = {"windows": [{"slot": "gemini-5h", "remaining_pct": 4}]}
-		self.assertIn("4% remaining", gemini.agent_quota_refusal(low))
-		self.assertEqual(gemini.agent_quota_refusal({"windows": [{"slot": "gemini-5h", "remaining_pct": 5}]}), "")
+		low = {"windows": [{"slot": "gemini-5h", "remaining_pct": 1}]}
+		self.assertIn("1% remaining", gemini.agent_quota_refusal(low))
+		self.assertEqual(gemini.agent_quota_refusal({"windows": [{"slot": "gemini-5h", "remaining_pct": 2}]}), "")
 		self.assertEqual(providers.get_provider("claude").agent_quota_refusal(low), "")
 
 	def test_no_provider_name_in_a_condition(self):
@@ -162,6 +162,17 @@ class Launch(unittest.TestCase):
 				second = self.run_job("--follow-up", job, self.brief)	# FAKE_STATUS is still the job's
 				self.assertEqual(second.returncode, 0, second.stderr + second.stdout)
 				self.assertIn(SESSION, self.argv(job))
+
+	def test_the_kind_a_brief_names_sets_the_length(self):
+		"""As brief-launch does: an unregistered brief that names a short kind starts a short job, --kind counts first."""
+		named = b"Run `python3 -I session-master-kit/master.py rules --kind sweep` first.\nCount the files.\n"
+		for job, text, extra, length in (("named", named, (), "short"), ("silent", b"Count the files.\n", (), "long"),
+		                                 ("told", named, ("--kind", "code"), "long")):
+			with self.subTest(job):
+				self.brief.write_bytes(text)
+				result = self.start(job, "claude", *extra)
+				self.assertEqual(result.returncode, 0, result.stderr)
+				self.assertEqual(self.entry(job).get("length"), length)
 
 	def test_configured_ground_rules_stand_alone(self):
 		"""A configured rules file or `false` gets no provider lines."""

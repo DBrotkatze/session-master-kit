@@ -27,7 +27,7 @@ REFUSED = frozenset("""
 	optimize push-record scaffold q-add q-answer q-asked q-done q-edit q-handled q-note q-picture q-read q-reopen
 	q-reply q-topic q-write start-load state-rebuild sweep-work t-add t-amend t-block t-dep-done t-done t-link
 	t-pause t-postrelease t-prerelease t-project t-release t-reopen t-resume t-set t-spend t-status t-tokens t-topic
-	workflow write-allow
+	workflow write-allow gate person-add person-list person-off gate-log
 """.split())
 
 
@@ -63,6 +63,9 @@ def _is_the_master():
 	row = next((e for e in reversed(running.read_procs()) if e.get("kind") == "agent" and e.get("agent") == job), {}) if job else {}
 	own, agent = processes.session_ids(me).get("session_id"), row.get("agent_id")
 	return bool(own and agent and own != agent and me != row.get("worker_pid"))
+
+
+is_the_master = _is_the_master	# for the gate's commands
 
 
 def refusal(cmd, args):

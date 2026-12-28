@@ -174,8 +174,8 @@ def cmd_close_status(name, args):
 	if args == ["--list"]:	# 9.6.0: every status file without a STATUS line whose work looks over
 		if not closing.close_lines(show=10 ** 6):
 			print("no status file to close")
-	elif args[:1] == ["--auto"]:	# T80
-		closing.close_auto("--dry" in args)
+	elif args[:1] == ["--auto"] and set(args[1:]) <= {"--dry", "--dry-run"}:	# T80
+		closing.close_auto(len(args) > 1)
 	elif args[:1] == ["--all"]:	# 9.7.0: close every --list row quiet for >= --min-hours (default 24)
 		rest = [x for x in args[1:]]
 		mh = 24.0
@@ -183,12 +183,12 @@ def cmd_close_status(name, args):
 			i = rest.index("--min-hours")
 			mh = float(rest[i + 1])
 			del rest[i:i + 2]
-		dry = "--dry" in rest
-		rest = [x for x in rest if x != "--dry"]
-		if not rest or rest[0].startswith("-"):
+		dry = "--dry" in rest or "--dry-run" in rest
+		rest = [x for x in rest if x not in ("--dry", "--dry-run")]
+		if not rest or any(x.startswith("-") for x in rest):
 			sys.exit('usage: master.py close-status --all "REASON" [--min-hours H] [--dry]')
 		closing.close_all(" ".join(rest), mh, dry)
-	elif len(args) >= 2 and not args[0].startswith("-"):	# 9.6.0: append a dated line + STATUS: DONE
+	elif len(args) >= 2 and not any(x.startswith("-") for x in args):	# 9.6.0: append a dated line + STATUS: DONE
 		closing.close_status(args[0], " ".join(args[1:]))
 	else:
 		return table.NO_MATCH
@@ -321,6 +321,7 @@ def cmd_brief(name, args):
 	model = options._opt(args, "--model")
 	effort = options._opt(args, "--effort")
 	context_limit = options._opt(args, "--context-limit")
+	length = options._opt(args, "--length")
 	reason = options._opt(args, "--model-reason") or options._opt(args, "--fable-reason")
 	register_only = "--register-only" in args	# 10.10.0
 	no_wd = "--no-work-dir" in args
@@ -353,15 +354,15 @@ def cmd_brief(name, args):
 	if args:
 		sys.exit("usage: master.py brief JOB [options] (see master.py help brief); unknown argument(s): " + " ".join(args) + "; nothing registered")
 	if successor:
-		if board or continues or repo or register_only or wd_opt or no_wd or copy is not None:
-			sys.exit("--continue keeps the job's status file, work folder, copy and tasks: only --model, --effort, --model-reason, --provider, --kind, "
+		if board or continues or repo or register_only or wd_opt or no_wd or copy is not None or length:
+			sys.exit("--continue keeps the job's status file, work folder, copy, length and tasks: only --model, --effort, --model-reason, --provider, --kind, "
 			         "--from, --task, --write, --no-register and --context-limit go with it; nothing registered")
 		briefs.brief_continue(job, model, owner, reg, _submod("ledger").parse_tasks(task) if task else None, provider=provider, reason=reason, write=write, kind=kind,
 		               effort=effort, context_limit=context_limit)
 		return
 	briefs.brief(job, model, board, owner, reg, continues, _submod("ledger").parse_tasks(task) if task else None, provider=provider, reason=reason, repo=repo,
 	      register_only=register_only, write=write, work_dir=wd_opt, no_work_dir=no_wd, kind=kind, effort=effort, context_limit=context_limit,
-	      copy=copy, retry=retry)
+	      copy=copy, retry=retry, length=length)
 
 
 def cmd_brief_check_launch(name, args):
@@ -371,10 +372,11 @@ def cmd_brief_check_launch(name, args):
 	job = args.pop(0)
 	path = options._opt(args, "--file")
 	provider = options._opt(args, "--provider") if name == "brief-launch" else None
+	length = options._opt(args, "--length") if name == "brief-launch" else None
 	if args:
 		sys.exit(f"unknown argument(s) for {name}: " + " ".join(args))
 	if name == "brief-launch":
-		briefs.brief_launch(job, path, provider)
+		briefs.brief_launch(job, path, provider, length)
 	else:
 		bpath, _, _ = briefs.brief_check(job, path)
 		print(f"{status_files.shown(bpath)}: OK (no placeholders)")

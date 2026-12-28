@@ -126,7 +126,9 @@ class Dependencies(unittest.TestCase):
 			def tick(version="11.9.19", post=None):
 				"""Take a fresh snapshot each round and use a persistent receipt file."""
 				activity = dict(agents=[], rows={}, busy=set(), unusable={})
-				with patch.object(master, "kit_version", return_value=version), patch.object(master, "ledger_events", return_value=self.events):
+				store = master.t_load.__globals__["store"]	# the task list's replay reads the facts there
+				with patch.object(master, "kit_version", return_value=version), patch.object(master, "ledger_events", return_value=self.events), \
+				     patch.object(store, "ledger_events", return_value=self.events):
 					activity["titles"] = progress._load_ledger_titles(folder, master, activity)
 				progress._nudge_dependencies(path, activity, ledger, 100, post or (lambda line, project: not messages.append(line)))
 			tick()

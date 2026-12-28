@@ -51,7 +51,7 @@ def code_agents(paths=(), key=None):
 			names.add(os.path.splitext(b)[0])
 	out = []
 	for e in running.read_procs():
-		if e.get("kind") != "agent" or e.get("archived") or registry.agent_state(e) not in registry.execution.RESERVED:
+		if e.get("kind") != "agent" or not registry.execution.may_run(e) or registry.agent_state(e) not in registry.execution.RESERVED:
 			continue
 		project = e.get("project_id") or "home"
 		if home.PROJECTS and key not in (None, project):

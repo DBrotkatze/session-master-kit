@@ -15,8 +15,9 @@ from smk.base import signals, timefmt
 from smk.project import agent_env
 from smk.session import batching
 from smk.session import identity, locking, observations, processes, running
-from smk.agents import chain, launch, registry, results, status_files, test_changes, workdirs
+from smk.agents import briefs, chain, launch, registry, results, status_files, test_changes, workdirs
 from smk.project import folders
+from smk.providers import models as launch_modes
 from smk.session import detach, home
 
 
@@ -88,7 +89,7 @@ def _record(job, fields, reopen=False, new_run=None, expected_run=None):
 					del entry[key]
 		if new_run:
 			pid = M.session_pid()
-			for key in ("worker_seconds", "worker_tokens", "model_id", "pending_history", "external"):
+			for key in ("worker_seconds", "worker_tokens", "first_request", "model_id", "pending_history", "external"):
 				entry.pop(key, None)
 			entry.update(added=timefmt.format_local(), run_id=new_run,
 			             pid=pid, lstart=M.proc_start_time(pid))
@@ -341,6 +342,13 @@ def _run(opts, queued=(), dry=False):
 		raise ValueError(f"no working directory: {root}")
 	brief = ("\n\n".join(row["text"] for row in queued).encode("utf-8") if queued else
 	         opts.brief.expanduser().read_bytes())
+	if not queued and not getattr(opts, "follow_up", False):	# before anything is spent; the file as written, without the added lines
+		from smk.agents import prompt_order
+		refusal, hint = prompt_order.check(brief.decode("utf-8-sig", errors="replace"), opts.job)
+		if refusal:
+			raise ValueError(refusal)
+		if hint:
+			print("agent-run: " + hint, file=sys.stderr)
 	index = Path(folders.index_folder(str(M.REPO), str(M.STATE))).expanduser().absolute()
 	if M.PROJECTS:
 		index = Path(M.PROJECTS.index(key))
@@ -407,7 +415,6 @@ def _run(opts, queued=(), dry=False):
 		brief_text = brief.decode("utf-8-sig", errors="replace")
 		chosen = _context_option(opts, provider, model)
 		if chosen:
-			from smk.agents import briefs
 			launch_text, limit = briefs._brief_context_text(brief_text, provider.NAME, model, chosen), chosen
 		else:
 			launch_text, limit = M._brief_run_context(brief_text, provider.NAME, model, entry.get("context_limit"))
@@ -425,6 +432,14 @@ def _run(opts, queued=(), dry=False):
 		_, _, kind = M._submod("agent_metadata").Sources().resolve(
 			dict(agent=opts.job, provider=provider.NAME, model=model), entry, prompt=brief_text, use_transcript=False)
 	kind = kind or "code"
+	if follow_up:
+		length, why = entry.get("length") or (previous or {}).get("length") or "long", "kept from the earlier run"
+	else:
+		# the kind the caller or the brief named; a guessed one counts as unknown
+		named = opts.kind or briefs._launch_kinds(brief_text) or entry.get("job_kind")
+		length, why = launch_modes.job_length(opts.length or entry.get("length"), named)
+		if not opts.length and entry.get("length"):
+			why = "registered for this job"
 	launch.check_model(provider.NAME, kind, model)
 	config = {"agent_sandbox": {provider.NAME: previous["sandbox"]}} if previous else M.CONFIG
 	sandbox = provider.agent_sandbox(config, opts.workspace)
@@ -474,17 +489,35 @@ def _run(opts, queued=(), dry=False):
 	if provider.AGENT_MAIL:
 		box = mailbox.prepare(work)
 		args = provider.agent_mail_args(args, box, mailbox.hook_command(box, provider.NAME))
+	fixed, excludes = "", []
+	if provider.AGENT_FIXED_PROMPT:
+		from smk.session import handover as handovers
+		handover = handovers.HANDOVER
+		if M.PROJECTS:
+			handover = M.PROJECTS.rows[key].get("handover", handover if key == "home" else "docs/handover.md")
+		base = str(root) if copy or not M.PROJECTS else str(target)
+		fixed, excludes = M._submod("hard_rules").fixed_part(key, kind, base, handover)
 	if M.PROJECTS and key != "home":
 		base = str(root) if copy else str(target)
 		args = provider.agent_project_settings(
 			args, str(root), str(work), str(M.PROJECTS.folder("home")),
-			[os.path.join(base, name) for name in M.PROJECTS.rows[key].get("rules", ["AGENTS.md"])], (start or {}).get("mcp") or ())
+			[] if fixed else [os.path.join(base, name) for name in M.PROJECTS.rows[key].get("rules", ["AGENTS.md"])],
+			(start or {}).get("mcp") or ())
+		excludes = []	# the project's settings, and with them its instruction files, are not loaded
+	if fixed:
+		args = provider.agent_fixed_prompt(args, str(work), fixed, excludes)
+		from smk.agents import prompt_order
+		note = prompt_order.changed(M.STATE, "|".join((key, kind, provider.NAME, str(model))), fixed, M.P.write_atomic)
+		if note:
+			print("agent-run: " + note, file=sys.stderr)
 	if status:
 		Path(M.PC.checked_write_path(located(status))).parent.mkdir(parents=True, exist_ok=True)
 	# Never overwrite an earlier report if its results could not be saved.
 	M._submod("job_results").keep_run(opts.job, work)
 	env = provider.agent_environment(_environment(root, work, index), M.CONFIG)
 	env, left = agent_env.clean(env, provider.SIGN_IN_ENVS + agent_env.allowed(M.CONFIG, M.PROJECTS, key))
+	env, cache_choice = provider.agent_cache_environment(env, length, root, args)
+	print(f"agent-run: {opts.job}: {length} job ({why})" + (f", {cache_choice}" if cache_choice else ""), file=sys.stderr)
 	if M.PROJECTS:
 		env["SESSION_MASTER_PROJECT_ID"] = key
 	try:
@@ -500,7 +533,7 @@ def _run(opts, queued=(), dry=False):
 		entry = M.agent_add(owner, opts.job, f"foreground agent {opts.job}", status, tasks=tasks,
 		                    quiet=True, work_dir=str(work), provider=provider.NAME, model=model, job_kind=kind, prompt=brief_text, status_root=status_root or M.REPO)
 	details = dict(provider=provider.NAME, root=str(root), work=str(work), index=str(index), sandbox=sandbox,
-	               startup=provider.AGENT_STARTUP, follow_up=follow_up, start=start)
+	               startup=provider.AGENT_STARTUP, follow_up=follow_up, start=start, length=length)
 	context = {"context_limit": limit} if not follow_up and (limit or entry.get("context_limit")) else {}
 	if follow_up and (chosen or assigned and not entry.get("context_limit")):
 		context["context_limit"] = assigned
@@ -519,7 +552,7 @@ def _run(opts, queued=(), dry=False):
 	                            agent_id=session, requested_model=model, observed_model=model if follow_up or provider.AGENT_REQUIRES_STATUS else None,
 	                            launcher_pid=os.getpid(), followups=True, launcher_lstart=M.proc_start_time(os.getpid()),
 	                            worker_pid=None, worker_lstart=None, worker_exit=None, followup_from=source_run,
-	                            observed_effort=effort, launch_effort=effort, job_kind=kind, **context),
+	                            observed_effort=effort, launch_effort=effort, job_kind=kind, length=length, **context),
 	              reopen=follow_up or bool(entry.get("agent_run") or entry.get("done") or (entry and status_files.status_final(located(status)))),
 	              new_run=(opts.run_id if not queued else None) or os.urandom(12).hex(),
 	              expected_run=entry.get("run_id"))["run_id"]
@@ -597,6 +630,15 @@ def _run(opts, queued=(), dry=False):
 				rc = 124
 		stats = _run_stats(provider, log)
 		stats["status"] = "TIMEOUT" if rc == 124 else "FAILED" if rc else "SUCCESS"
+	first = provider.agent_first_request(log)
+	if first:
+		from smk.agents import prompt_order
+		record(first_request=first)
+		if not follow_up and model:	# a follow-up reads its own session from the cache, and each model has a cache of its own
+			note = prompt_order.first_request(M.STATE, "|".join((key, kind, provider.NAME, str(model))), first["written"], first["read"],
+			                                  M.P.write_atomic)
+			if note:
+				print("agent-run: " + note, file=sys.stderr)
 	opts.stop()
 	_settle_report(report, final)
 	seconds = round(time.monotonic() - started, 3)
@@ -710,7 +752,7 @@ def _next_options(opts, step, tasks, provider):
 	new.job, new.brief, new.kind, new.task = job, Path(brief), kind, ",".join(map(str, tasks)) or None
 	new.provider = opts.provider or provider
 	new.model = new.effort = new.status = new.run_id = new.context_limit = new.model_reason = None
-	new.follow_up, new.claim = False, None
+	new.length, new.follow_up, new.claim = None, False, None
 	if opts.work_dir:
 		first = str(opts.work_dir.expanduser().absolute())
 		new.work_dir = Path(first).parent / job
@@ -798,7 +840,7 @@ def main(argv):
 def _main(argv):
 	"""Parse agent-run arguments and report configuration and launch errors without a traceback."""
 	parser = argparse.ArgumentParser(prog="master.py agent-run", allow_abbrev=False,
-	                                 usage="%(prog)s JOB BRIEF_FILE [--provider P] [--model M] [--effort LEVEL] [--root DIR] [--task N] [--kind K] [--limit MINUTES | --no-runtime-limit]\n"
+	                                 usage="%(prog)s JOB BRIEF_FILE [--provider P] [--model M] [--effort LEVEL] [--root DIR] [--task N] [--kind K] [--length short|long] [--limit MINUTES | --no-runtime-limit]\n"
 	                                       "       [--context-limit N|research|max] [--model-reason TEXT] [--startup-timeout SECONDS] [--run-id ID]\n"
 	                                       "       [--with-tools TOOL[,TOOL]] [--with-mcp NAME[,NAME]] [--full]\n"
 	                                       "       [--then JOB BRIEF_FILE KIND]... [--group NAME]\n"
@@ -808,6 +850,7 @@ def _main(argv):
 	parser.add_argument("--follow-up", action="store_true")
 	parser.add_argument("--task")
 	parser.add_argument("--kind")
+	parser.add_argument("--length", choices=launch_modes.AGENT_LENGTHS, help="short or long job; default: by the kind, in doubt long")
 	runtime = parser.add_mutually_exclusive_group()
 	runtime.add_argument("--limit", type=float, help="minutes; default: the provider's (none for Claude and Codex, 180 for Gemini, else 60)")
 	runtime.add_argument("--no-runtime-limit", action="store_true", help="no runtime limit, for providers without a default one")
@@ -843,14 +886,17 @@ def _main(argv):
 		parser.error("invalid run ID")
 	if opts.job == "." or "/" in M.PC.posix_path(opts.job) or ":" in opts.job:
 		parser.error("invalid job name")
-	if opts.follow_up and any(v is not None for v in (opts.model, opts.effort, opts.root, opts.task, opts.kind)):
-		parser.error("--follow-up uses the earlier run's provider, model, effort and working directory")
+	if opts.follow_up and any(v is not None for v in (opts.model, opts.effort, opts.root, opts.task, opts.kind, opts.length)):
+		parser.error("--follow-up uses the earlier run's provider, model, effort, length and working directory")
 	if opts.follow_up and (opts.with_tools or opts.with_mcp or opts.full):
 		parser.error("--follow-up keeps the start options of the earlier run")
 	if opts.full and (opts.with_tools or opts.with_mcp):
 		parser.error("--full already includes every tool and MCP server")
 	if opts.detach:
 		return detach.start(os.path.join(home.KIT_DIR, "master.py"), ["agent-run"] + [a for a in argv if a != "--detach"], opts.job)
+	offered = os.environ.pop("SMK_QUEUE_RUN_ID", None)	# a queue job's run id; popped: the agent and what it starts get none
+	if not opts.run_id and offered and re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", offered):
+		opts.run_id = offered
 	joined = finished = False
 	try:
 		plan = chain.chain_plan(opts.job, opts.then, opts.group)

@@ -82,12 +82,12 @@ def _file_mentions_project(path, project_dir, head_bytes=131072):
 	try:
 		st = os.stat(path)
 		sz = st.st_size
-		mt = int(st.st_mtime)
+		mt = st.st_mtime_ns
 	except OSError:
 		return False
-	ckey = f"v4|{path}|{norm_p}|{head_bytes}"	# v4: older rows were also written for sessions that fit other projects (v3: boundary-aware match)
+	ckey = f"v5|{path}|{norm_p}|{head_bytes}"	# v5: an entry names the file it was read from (v4: none for sessions of other projects)
 	ent = _PROJ_MENTION_CACHE.get(ckey)
-	if isinstance(ent, dict):
+	if isinstance(ent, dict) and ent.get("ino") == st.st_ino and sz >= int(ent.get("sz") or 0):	# else another file took the path
 		# Once file exceeds head_bytes, first head_bytes are immutable; otherwise validate size+mtime
 		if ent.get("match") is True:
 			return True
@@ -103,7 +103,7 @@ def _file_mentions_project(path, project_dir, head_bytes=131072):
 	# 10.8.1: the path must end at a quote, separator, whitespace or end of text: /x/proj never matches /x/proj-b
 	matched = any(re.search(re.escape(c) + r"(?=[\"'/\\\s,}\]]|$)", chunk)
 	              for c in dict.fromkeys((norm_p, PC.posix_path(norm_p), json.dumps(norm_p)[1:-1])) if c)
-	_PROJ_MENTION_CACHE[ckey] = {"match": matched, "sz": sz, "mt": mt}
+	_PROJ_MENTION_CACHE[ckey] = {"match": matched, "sz": sz, "mt": mt, "ino": st.st_ino}
 	_PROJ_MENTION_CACHE_DIRTY = True
 	return matched
 
@@ -114,14 +114,15 @@ _CWD_CACHE = {}
 def transcript_cwd(path):
 	"""Return the working folder a JSONL transcript starts in (the first `cwd` of its first records, also inside `payload`), or None.
 
-	Only the first lines are read. A found folder never changes; a miss is tried again once the file has grown.
+	Only the first lines are read. A found folder stays while the same file only grows; a miss is tried again once it has grown.
 	"""
 	try:
-		size = os.path.getsize(path)
+		st = os.stat(path)
 	except OSError:
 		return None
+	size = st.st_size
 	ent = _CWD_CACHE.get(path)
-	if ent and (ent[1] or ent[0] == size):
+	if ent and ent[2] == st.st_ino and (ent[0] == size or ent[1] and ent[0] < size):
 		return ent[1]
 	cwd = None
 	try:
@@ -142,7 +143,7 @@ def transcript_cwd(path):
 					break
 	except OSError:
 		return None
-	_CWD_CACHE[path] = (size, cwd)
+	_CWD_CACHE[path] = (size, cwd, st.st_ino)
 	return cwd
 
 

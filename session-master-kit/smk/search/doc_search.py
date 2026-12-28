@@ -141,16 +141,24 @@ def db_path(project=False):
     return path
 
 
-def connect(timeout=30):
-    """Open the index database (WAL mode) and create its tables on first use."""
+def connect(timeout=30, force=False):
+    """Open the index database (WAL mode) and create its tables on first use; another program's database is refused unless FORCE."""
     c = sqlite3.connect(db_path(), timeout=timeout)
     try:
+        have = {r[0] for r in c.execute("select name from sqlite_master")}
+        foreign = moved.owner_problem(c, "doc")
+        if foreign and not force:  # before WAL mode and the tables: both would change the other program's file
+            raise KitError(f"refused: {db_path()} is not this kit's index ({foreign}). Set SESSION_MASTER_RAG_DIR for a separate "
+                           f"index, or pass --force-root to replace it.", code=2)
         # 9.4.0: one index shared by the master and all agents: WAL lets searches read while another agent re-indexes
+        if not have:
+            moved.mark(c, "doc")
         c.execute("pragma journal_mode=wal")
-        c.execute("create table if not exists files(path text primary key, mtime real, size int)")
-        c.execute("create table if not exists chunks(id integer primary key, path text, l1 int, l2 int, heading text, text text)")
-        c.execute("create index if not exists chunks_path on chunks(path)")
-        c.execute("create virtual table if not exists fts using fts5(heading, text, content='chunks', content_rowid='id', tokenize='porter unicode61')")
+        if not {"files", "chunks", "chunks_path", "fts"} <= have:  # a complete index needs no write lock
+            c.execute("begin immediate")  # all or nothing: an interrupted creation leaves an empty database
+            for statement in moved.SCHEMA["doc"].split(";"):
+                c.execute(statement)
+            c.commit()
     except BaseException:
         c.close()	# an open handle stops Windows from moving a damaged file aside
         raise
@@ -162,7 +170,7 @@ def find_files(root, globs):
     seen = set()
     lead = COPY.lead if COPY else ""
     for g in (COPY.rebase(globs) if COPY else globs):
-        for p in glob.glob(os.path.join(root, g), recursive=True):
+        for p in glob.glob(os.path.join(glob.escape(root), g), recursive=True):
             rel = os.path.relpath(p, root).replace(os.sep, "/")
             if os.path.isfile(p) and not (lead + rel).startswith(EXCLUDE) and not (LISTS and re.search(LISTS, lead + rel)) and folders.TEMP not in rel.split("/"):
                 seen.add(rel)
@@ -181,7 +189,7 @@ def cmd_index(a, quiet=False, paths=None, timeout=30):
     if paths is None and not force_root and _rebuild_moved(lambda: cmd_index(a, quiet, None, timeout)):  # T1431
         return
     from contextlib import closing
-    with closing(connect(timeout=timeout)) as c:
+    with closing(connect(timeout=timeout, force=force_root)) as c:
         return _index_files(c, a, root, force_root, quiet, paths)
 
 
@@ -200,7 +208,7 @@ def _index_files(c, a, root, force_root, quiet, paths):
     """Apply a full or partial index update using the caller's open database."""
     # 9.4.0: the shared index belongs to one root; indexing another folder into it would drop every doc of the project
     c.execute("begin immediate")
-    c.execute("create table if not exists meta(k text primary key, v text)")
+    c.execute(moved.META)
     meta = dict(c.execute("select k, v from meta"))
     root = os.path.realpath(root)
     had = meta.get("root")
@@ -208,6 +216,7 @@ def _index_files(c, a, root, force_root, quiet, paths):
     if had and not same_root and not force_root:
         raise KitError(f"refused: the shared index {db_path()} belongs to {had}, not {root}. Index that project, set SESSION_MASTER_RAG_DIR "
               f"for a separate index, or pass --force-root to replace it.", code=2)
+    moved.mark(c, "doc")
     stored = json.loads(meta["globs"]) if same_root and meta.get("globs") else None
     custom = a.glob or (None if getattr(a, "default_globs", False) else stored)
     globs = custom or DEFAULT_GLOBS
@@ -366,6 +375,8 @@ def _rebuild_moved(build, refusal=None):
     """T1431: replace the index of a project whose folder changed, by BUILD() into a new database (see moved.rebuild)."""
     if not PROJECTS or COPY or _BUILD:
         return False
+    if moved.foreign(db_path(), lambda c: moved.owner_problem(c, "doc")):
+        refusal = refusal or "not this kit's index"
 
     def into(new):
         global _BUILD
@@ -385,7 +396,10 @@ def ready(a):
         args = argparse.Namespace(root=PROJECTS.folder(PROJECTS.current()), glob=None)
         _rebuild_moved(lambda: cmd_index(args, quiet=True), "--no-index" if getattr(a, "no_index", False) else None)
     usage = _KL.load("smk_index_use", os.path.join(os.path.dirname(__file__), "index_use.py"), shared=True)
-    return usage.query_connection(db_path(), connect, refresh_index, a)
+    c = usage.query_connection(db_path(), connect, refresh_index, a)
+    if c is not None and PROJECTS and not COPY and getattr(a, "cmd", None) != "stats":
+        moved.pin(PROJECTS, c)  # checked and read in one snapshot: a rebuild after this is not seen
+    return c
 
 
 def refresh_index(a, c):
@@ -395,7 +409,7 @@ def refresh_index(a, c):
     `--no-index` and while the db was never built; a refresh that fails (locked db, missing root) is reported on stderr and
     the query runs on the existing index.
     """
-    c.execute("create table if not exists meta(k text primary key, v text)")
+    c.execute(moved.META)
     meta = dict(c.execute("select k, v from meta").fetchall())
     built = "last_index" in meta or "catalog" in meta or c.execute("select 1 from files limit 1").fetchone()
     if built and time.time() - float(meta.get("last_index") or 0) > FRESH_SECONDS:

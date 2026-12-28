@@ -11,17 +11,6 @@ from smk.dashboard import shared
 REPOSITORY_URL = "https://github.com/lsliwko/session-master-kit"
 
 
-def _savings_note(savings):
-	"""Explain missing guard advisories, or return "" when events exist."""
-	if savings.get("reread", 0) + savings.get("tip", 0) + savings.get("context", 0):
-		return ""
-	if not savings.get("ledger_present"):
-		return ("<p class='muted'>No guard advisories recorded yet: guard-savings.jsonl does not exist in the state directory. "
-		        "It is written by the reread-guard-hook.py and context-cap-hook.py PostToolUse hooks; "
-		        "register them in the provider hook configuration to fill this panel.</p>")
-	return "<p class='muted'>No guard advisories recorded yet: guard-savings.jsonl has no reread, tip or context events.</p>"
-
-
 def _rollup_token_buckets(buckets, days, exact=False):
 	"""Aggregate the trailing hourly buckets into daily bars for longer chart ranges."""
 	window = list(buckets or [])[-int(days) * 24:]

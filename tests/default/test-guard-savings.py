@@ -41,12 +41,12 @@ class GuardSavings(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         return result.stdout
 
-    def totals(self):
-        """Return the guard savings totals from `dashboard.py --json`."""
-        return json.loads(self.cli("dashboard.py", "--json"))["guard_savings"]
+    def rows(self):
+        """Return the recorded guard events."""
+        return [json.loads(line) for line in self.log.read_text().splitlines()]
 
     def test_reread(self):
-        """Check: reread."""
+        """A repeated read is recorded once per call, with its price when the model has one."""
         path = self.root / "private-name.md"
         path.write_text("sensitive" * 4)
         event = {"session_id": "private-session", "tool_name": "Read", "tool_input": {"file_path": str(path)},
@@ -56,20 +56,19 @@ class GuardSavings(unittest.TestCase):
         event["tool_use_id"] = "private-call"
         for _ in range(2):
             self.assertIn("REREAD GUARD", self.cli("reread-guard-hook.py", data=event))
-        first = self.totals()
-        self.assertEqual((first["reread"], first["potential_tokens"]), (1, 9))
-        self.assertAlmostEqual(first["potential_usd"], 0.000018)
-        self.assertEqual(first, self.totals())
+        first = self.rows()
+        self.assertEqual({(r["guard"], r["event_id"], r["potential_tokens"]) for r in first}, {("reread", first[0]["event_id"], 9)})
+        self.assertAlmostEqual(first[0]["potential_usd"], 0.000018)
         self.assertNotRegex(self.log.read_text(), "sensitive|private|testmodel")
         event.update(model="unknown", tool_use_id="new")
         self.cli("reread-guard-hook.py", data=event)
-        self.assertIsNone(self.totals()["potential_usd"])
-        saved = self.totals()
-        self.assertEqual((saved["reread"], saved["potential_tokens"]), (2, 18))
-        self.assertIsNone(saved["potential_usd"])
+        last = self.rows()[-1]
+        self.assertIsNone(last.get("potential_usd"))
+        self.assertEqual(last["potential_tokens"], 9)
+        self.assertNotEqual(last["event_id"], first[0]["event_id"])
 
     def test_context(self):
-        """Check: context."""
+        """A context overrun is recorded once, without private names."""
         folder = self.root / "subagents"
         folder.mkdir()
         path = folder / "agent-private.jsonl"
@@ -78,9 +77,7 @@ class GuardSavings(unittest.TestCase):
         self.assertIn("CONTEXT CAP", self.cli("context-cap-hook.py", data=event))
         self.cli("context-cap-hook.py", data=event)
         self.assertNotIn("private", self.log.read_text())
-        self.assertEqual(json.loads(self.log.read_text())["over_cap"], 20)
-        totals = self.totals()
-        self.assertEqual((totals["context"], totals["potential_tokens"]), (1, 0))
+        self.assertEqual([(r["guard"], r["over_cap"]) for r in self.rows()], [("context", 20)])
 
 
 if __name__ == "__main__":

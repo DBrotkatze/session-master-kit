@@ -87,7 +87,7 @@ def lease_acquire(path, ttl=None, holder="", timeout=None):
 	os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
 	me = os.getpid()
 	my_start = processes.proc_start_time(me)	# once, not one lookup per retry
-	deadline = None if timeout is None else time.time() + timeout
+	deadline = None if timeout is None else time.monotonic() + timeout	# a step of the wall clock does not stretch the wait
 	with contextlib.ExitStack() as stack:
 		return _wait_lease(path, ttl, holder, deadline, me, my_start, stack)
 
@@ -99,20 +99,26 @@ def _wait_lease(path, ttl, holder, deadline, me, my_start, stack):
 	while True:
 		tok = {"pid": me, "lstart": my_start, "token": "%d-%d-%d" % (me, int(time.time() * 1000), n),
 		       "heartbeat": time.time(), "ttl": ttl, "holder": holder}
-		try:
-			fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | PC.O_BINARY)
-		except FileExistsError:
-			fd, denied = None, 0
-		except PermissionError:	# Windows: PermissionError while the file is being deleted = busy; a permanent one (read-only folder) ends in OSError
-			fd = None
-			denied = denied + 1 if not os.path.exists(path) else 0
-			if denied >= 20:
-				raise OSError("cannot create lease %s: permission denied" % path)
-		if fd is not None:
-			with os.fdopen(fd, "wb") as f:
-				tok["acquired"] = tok["heartbeat"]	# Keep acquisition time across heartbeat updates.
-				f.write(json.dumps(tok).encode("utf-8"))
-			return tok
+		fd = None
+		if not os.path.exists(path):	# create and write under the guard: nobody reclaims the empty file in between
+			with _LeaseGuard(path):
+				try:
+					fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | PC.O_BINARY)
+				except FileExistsError:
+					denied = 0
+				except PermissionError:	# Windows: PermissionError while the file is being deleted = busy; a permanent one (read-only folder) ends in OSError
+					denied = denied + 1 if not os.path.exists(path) else 0
+					if denied >= 20:
+						raise OSError("cannot create lease %s: permission denied" % path)
+				if fd is not None:
+					try:
+						with os.fdopen(fd, "wb") as f:
+							tok["acquired"] = tok["heartbeat"]	# Keep acquisition time across heartbeat updates.
+							f.write(json.dumps(tok).encode("utf-8"))
+					except OSError:	# full disk: an empty lease would block others until it is stale
+						locking._unlink_retry(path)
+						raise
+					return tok
 		if lease_state(path, ttl) == "stale":
 			with _LeaseGuard(path):
 				if lease_state(path, ttl) == "stale":	# recheck under the guard: the holder may have heartbeated or been replaced
@@ -122,7 +128,7 @@ def _wait_lease(path, ttl, holder, deadline, me, my_start, stack):
 						pass	# still open elsewhere: treat as busy and retry
 					else:
 						continue
-		if deadline is not None and time.time() >= deadline:
+		if deadline is not None and time.monotonic() >= deadline:
 			raise PC.state_files().lock_timeout(path, began, lease=_lease_read(path) or {})
 		if not n:
 			# Publish the initial owner sample only. Backoff and reclaim still use the live lease.

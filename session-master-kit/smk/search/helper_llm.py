@@ -254,37 +254,41 @@ def try_lock(state, max_age):
 	except OSError:
 		return None
 	token = "%d-%s" % (os.getpid(), os.urandom(8).hex())	# no time: the clock of Windows can stand still between two calls
-	for _ in range(2):
-		try:
-			fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-			try:
-				os.write(fd, json.dumps({"pid": os.getpid(), "ts": _now(), "max_age": float(max_age), "token": token}).encode())
-			finally:
-				os.close(fd)
-			return (path, token)
-		except FileExistsError:
-			if not _lock_expired(path):
-				return None
-			# Take over atomically: move the stale file to a unique name first, so two contenders cannot both delete a lock
-			# the other has just created. A moved file that turns out to be live is put back.
-			stale = "%s.stale-%d-%d" % (path, os.getpid(), int(time.time() * 1000))
-			try:
-				PC.replace_atomic(path, stale)
-			except OSError:
-				return None
-			if not _lock_expired(stale):
+	try:
+		with PC.state_files().locked(path, wait=0, suffix=".guard", record=False):  # one caller at a time judges and takes over
+			for _ in range(2):
 				try:
-					if not PC.move_exclusive(stale, path):
+					fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+					try:
+						os.write(fd, json.dumps({"pid": os.getpid(), "ts": _now(), "max_age": float(max_age), "token": token}).encode())
+					finally:
+						os.close(fd)
+					return (path, token)
+				except FileExistsError:
+					if not _lock_expired(path):
+						return None
+					# Take over atomically: move the stale file to a unique name first, so two contenders cannot both delete a lock
+					# the other has just created. A moved file that turns out to be live is put back.
+					stale = "%s.stale-%d-%d" % (path, os.getpid(), int(time.time() * 1000))
+					try:
+						PC.replace_atomic(path, stale)
+					except OSError:
+						return None
+					if not _lock_expired(stale):
+						try:
+							if not PC.move_exclusive(stale, path):
+								os.remove(stale)
+						except OSError:
+							pass
+						return None
+					try:
 						os.remove(stale)
+					except OSError:
+						pass
 				except OSError:
-					pass
-				return None
-			try:
-				os.remove(stale)
-			except OSError:
-				pass
-		except OSError:
-			return None
+					return None
+	except OSError:  # LockTimeout too: another caller is at it
+		pass
 	return None
 
 
@@ -294,13 +298,13 @@ def unlock(lock):
 		return
 	path, token = lock
 	try:
-		with open(path, encoding="utf-8") as f:
-			if json.load(f).get("token") != token:
-				return
-		os.remove(path)
+		with PC.state_files().locked(path, wait=5, suffix=".guard", record=False):
+			with open(path, encoding="utf-8") as f:
+				if json.load(f).get("token") != token:
+					return
+			os.remove(path)
 	except (OSError, ValueError, AttributeError):
 		pass
-
 
 def log_event(state, op, ms, ok, **fields):
 	"""Append one timing line to <state>/helper-llm.jsonl (op, ms, ok and counts; never text). Errors are ignored."""
@@ -391,12 +395,8 @@ def _http(method, path, cfg, payload=None, timeout=10.0):
 		with urllib.request.urlopen(req, timeout=max(0.2, float(timeout))) as resp:
 			body = resp.read()
 	except urllib.error.HTTPError as ex:
-		detail = ""
-		try:
-			detail = json.loads(ex.read().decode("utf-8", "replace")).get("error", "")
-		except Exception:
-			pass
-		raise HelperError("%d %s" % (ex.code, str(detail)[:120]))
+		# no server text: the reason is saved in logs and down markers, and a server may echo the prompt
+		raise HelperError("%d http error" % ex.code)
 	except Exception as ex:
 		raise HelperError("timeout" if "timed out" in str(ex).lower() else "request failed (%s)" % type(ex).__name__)
 	try:
@@ -905,6 +905,7 @@ def _print_status(d):
 
 def _index_texts(project, config, state, docs, code, limit):
 	"""Return the texts `helper index` embeds: doc sections and/or code symbols from the search indexes (missing indexes skipped)."""
+	from smk.search import moved
 	P = _providers()
 	rag = folders.index_folder(project, state)
 	projects = P.project_registry(KIT_DIR) if P and config.get("projects") else None
@@ -915,6 +916,8 @@ def _index_texts(project, config, state, docs, code, limit):
 		if os.path.isfile(p):
 			c = sqlite3.connect(p, timeout=10)
 			try:
+				if projects:
+					moved.pin(projects, c)  # no text of another folder's index leaves this computer's disk
 				texts += [doc_chunk_text(h, t) for h, t in c.execute("select heading, text from chunks order by path, l1")]
 			finally:
 				c.close()
@@ -925,6 +928,8 @@ def _index_texts(project, config, state, docs, code, limit):
 		if os.path.isfile(p):
 			c = sqlite3.connect(p, timeout=10)
 			try:
+				if projects:
+					moved.pin(projects, c)
 				texts += [code_symbol_text(*r) for r in c.execute("select kind, owner, name, sig, doc from sym where kind != 'ref' order by path, line")]
 			finally:
 				c.close()

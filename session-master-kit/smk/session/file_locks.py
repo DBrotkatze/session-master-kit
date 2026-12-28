@@ -8,7 +8,7 @@ import time
 
 from smk.base.errors import KitError
 from smk.base import timefmt
-from smk.ledger import database
+from smk.ledger import busy, database
 from smk.project import registry
 from smk.session import home
 from smk.session import locking
@@ -37,28 +37,41 @@ def norm_lock_path(p):
 
 
 def _stored(con=None):
-	"""The claims on the open transaction CON or in the database, with those of an older kit's file (the database wins)."""
-	old = locking._read_state_json(FILE_LOCKS, dict) if os.path.exists(FILE_LOCKS) else {}
-	return {**old, **(database.read_claims(con) if con else _submod("ledger").file_claims())}
+	"""The claims on the open transaction CON or in the database, with those of an older kit's file (the database wins). OSError or
+	KitError when one of both cannot be read: that never counts as "no claims"."""
+	status, old, why = PC.state_files().load_json(FILE_LOCKS, dict)	# before the database: a claim that is moved meanwhile is seen there
+	if status == "unreadable":
+		raise KitError("the file claims of an older kit in %s cannot be read now (%s); try again" % (FILE_LOCKS, why))
+	if status == "damaged":
+		PC.state_files().backup_damaged(FILE_LOCKS, why)
+	with _refusal():
+		return {**(old or {}), **(database.read_claims(con) if con else _submod("ledger").file_claims())}
+
+
+def _of_home(locks):
+	"""LOCKS, those without a project being of the home."""
+	if home.PROJECTS:
+		for v in locks.values():
+			v.setdefault("project_id", "home")
+	return locks
 
 
 def read_file_locks(prune=True):
 	"""Advisory file claims {rel_path: {owner, pid, since}} without those of ended processes (PRUNE: also removed from the database)."""
-	locks = _stored(_FILE_LOCKS_HELD.get())
-	if home.PROJECTS:
-		for v in locks.values():
-			v.setdefault("project_id", "home")
+	locks = _of_home(_stored(_FILE_LOCKS_HELD.get()))
 	if prune and locks:
-		gone = {p for p in {v.get("pid") for v in locks.values()} if p and processes.owner_state({"pid": p}) == "dead"}	# one lookup per process
-		live = {k: v for k, v in locks.items() if v.get("pid") not in gone}
+		gone = {(p, s) for p, s in {(v.get("pid"), v.get("lstart")) for v in locks.values()}	# one lookup per process
+		        if p and processes.owner_state({"pid": p, "lstart": s}) == "dead"}
+		live = {k: v for k, v in locks.items() if (v.get("pid"), v.get("lstart")) not in gone}
 		if len(live) != len(locks):
 			def _prune():
-				"""Drop the dead entries (runs in the claim transaction)."""
-				cur = read_file_locks(prune=False)
-				write_file_locks({k: v for k, v in cur.items() if k in live or v != locks.get(k)})
+				"""Drop the dead entries of the database; a read leaves the file of an older kit alone (runs in the claim transaction)."""
+				con = _FILE_LOCKS_HELD.get()
+				cur = _of_home(database.read_claims(con))
+				database.write_claims(con, {k: v for k, v in cur.items() if k in live or v != locks.get(k)})
 			try:
-				_with_file_locks_lease(_prune)
-			except OSError:	# busy or not writable: the next read drops the entries
+				_locked(_prune)
+			except (OSError, KitError):	# busy or not writable: the next read drops the entries
 				pass
 		return live
 	return locks
@@ -99,9 +112,12 @@ def _lock_files_locked(owner, paths, me, sid):
 	if conflicts:
 		raise KitError("file lock conflict: " + "; ".join(conflicts))
 	now_s = timefmt.format_local()
+	start = processes.proc_start_time(me)	# tells a reused pid from the claiming process
 	for raw_p in paths:
 		rp = norm_lock_path(raw_p)
 		rec = {"owner": owner, "pid": me, "since": now_s, "project_id": (home.PROJECTS.of(rp) if home.PROJECTS and os.path.isabs(rp) else None) or "home"}
+		if start:
+			rec["lstart"] = start
 		claim_sid = sid or locks.get(rp, {}).get("session_id")
 		if claim_sid:
 			rec["session_id"] = claim_sid
@@ -133,24 +149,45 @@ def _unlock_files_locked(owner, paths=None, quiet=False):
 
 def _with_file_locks_lease(fn, *a, **k):
 	"""Run FN in one write transaction of the claims, so no other process changes them between its read and its write (re-entrant).
-	A file of an older kit is moved into the database first. TimeoutError when the database stays busy."""
+	A file of an older kit is moved into the database first. OSError or KitError when the claims cannot be changed now."""
 	if _FILE_LOCKS_HELD.get():
 		return fn(*a, **k)
-	began, old = time.monotonic(), os.path.exists(FILE_LOCKS)
-	try:
-		with _submod("ledger").claims_transaction(60 if locking.LOCK_WAIT is None else locking.LOCK_WAIT) as con:
-			token = _FILE_LOCKS_HELD.set(con)
-			try:
-				if old:
-					database.write_claims(con, _stored(con))
-				result = fn(*a, **k)
-			finally:
-				_FILE_LOCKS_HELD.reset(token)
-	except sqlite3.OperationalError as ex:
-		raise PC.state_files().lock_timeout("the file claims (%s)" % ex, began) from ex
-	if old and FILE_LOCKS not in locking._STATE_UNREADABLE:
+	old = os.path.exists(FILE_LOCKS)
+
+	def change():
+		"""Runs in the claim transaction."""
+		if old:
+			con = _FILE_LOCKS_HELD.get()
+			database.write_claims(con, _stored(con))
+		return fn(*a, **k)
+	result = _locked(change)
+	if old:
 		locking._unlink_retry(FILE_LOCKS)
 	return result
+
+
+def _locked(fn):
+	"""FN() in the open transaction of the claims, else in one of its own."""
+	if _FILE_LOCKS_HELD.get():
+		return fn()
+	with _refusal(), _submod("ledger").claims_transaction(60 if locking.LOCK_WAIT is None else locking.LOCK_WAIT) as con:
+		token = _FILE_LOCKS_HELD.set(con)
+		try:
+			return fn()
+		finally:
+			_FILE_LOCKS_HELD.reset(token)
+
+
+@contextmanager
+def _refusal():
+	"""An error of the claims database as a LockTimeout (it stayed locked) or a KitError."""
+	began = time.monotonic()
+	try:
+		yield
+	except sqlite3.Error as ex:
+		if busy.is_busy(ex):
+			raise PC.state_files().lock_timeout("the file claims (%s)" % ex, began) from ex
+		raise KitError("the file claims cannot be read or changed now (%s); try again" % ex) from ex
 
 
 def unlock_files(owner, paths=None, quiet=False):

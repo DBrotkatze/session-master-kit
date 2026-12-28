@@ -253,7 +253,7 @@ def check_prepared_project_views_are_used():
 		calls.append((key, panels))
 		if key == "bad":
 			raise ValueError("planted")
-		return {"guard_savings": {}, "totals": {"of": key}, "usage_windows": {}}
+		return {"totals": {"of": key}, "usage_windows": {}}
 
 	try:
 		snapshot.project_snapshot, views.shared.M.PROJECTS = fake, Two()
@@ -359,7 +359,7 @@ def check_project_views_are_built_for_the_parts_of_the_tab():
 
 	try:
 		snapshot.project_views, core.shared.M.PROJECTS = fake, One()
-		for part in ("models", "savings"):
+		for part in ("models", "agents"):
 			snap = {"generated_at": "same", "_sources": "same", "_parts": frozenset({part})}
 			assert core._project_views(snap, core._STATS["epoch"]) == {"home": [part]}
 	finally:

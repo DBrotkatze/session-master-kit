@@ -224,12 +224,16 @@ class JobsAndHelpers(Case):
 			seen.append(Path(kw["cwd"]).resolve())
 			raise OSError("no start")
 
-		for base, outside in ((str(temp), False), (str(self.state), True)):
+		from smk.base import platform_compat as PC
+		usual = tempfile.TemporaryDirectory(dir=PC.system_temp())	# this test's own folders lie under .smk when the run's TMPDIR does
+		self.addCleanup(usual.cleanup)
+		system = Path(usual.name).resolve()
+		for base, outside in ((str(temp), False), (str(system), True)):
 			with mock.patch.object(tempfile, "tempdir", base), mock.patch.object(helper_llm, "cli_path", lambda name: "x"), \
 			     mock.patch.object(helper_llm.subprocess, "Popen", popen), self.assertRaises(helper_llm.HelperError):
 				helper_llm.cli_chat("claude", "hi", model="m")
 			if outside:
-				self.assertEqual(seen[-1].parent, self.state)	# the system's own temp folder is kept
+				self.assertEqual(seen[-1].parent, system)	# the system's own temp folder is kept
 			else:
 				self.assertNotIn(".smk", seen[-1].parts)
 
@@ -311,6 +315,7 @@ spec.loader.exec_module(m)
 FAKE = """#!/usr/bin/env python3
 import json, os, pathlib, subprocess, sys
 kit = os.environ["FAKE_KIT"]
+print("session id: 12ab3456-1234-4567-89ab-0123456789ab", flush=True)	# first: the launcher waits 60 s for it, searches take longer under load
 seen = {k: os.environ.get(k) for k in ("TMPDIR", "TMP", "TEMP", "SESSION_MASTER_RAG_DIR")}
 for key in os.environ["FAKE_PROJECTS"].split():
 	args = ["--project", key] if key != "-" else []
@@ -318,7 +323,6 @@ for key in os.environ["FAKE_PROJECTS"].split():
 		subprocess.run([sys.executable, "-I", os.path.join(kit, tool), "index", *args], check=True, capture_output=True)
 		seen[tool + " " + key] = subprocess.run([sys.executable, "-I", os.path.join(kit, tool), *words, *args], check=True, capture_output=True, text=True).stdout
 pathlib.Path(os.environ["FAKE_OUT"]).write_text(json.dumps(seen))
-print("session id: 12ab3456-1234-4567-89ab-0123456789ab")
 """
 
 

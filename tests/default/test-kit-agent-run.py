@@ -486,6 +486,15 @@ print("diagnostic output", file=sys.stderr)
 		self.assertIsNone(rows[0]["tokens"])
 		self.assertIsNone(rows[0]["session"])
 
+	def test_handed_run_id(self):
+		"""The queue hands a launcher of the settings its run id in SMK_QUEUE_RUN_ID: the run takes it, the worker does not inherit it."""
+		self.fake("codex", 'import os\nprint("session id: sample")\nprint(os.environ.get("SMK_QUEUE_RUN_ID", "-"), os.environ["SESSION_MASTER_RUN_ID"])\n')
+		self.env["SMK_QUEUE_RUN_ID"] = "handed-1"
+		result = self.run_job("job", self.brief)
+		self.assertEqual(result.returncode, 0, result.stderr)
+		self.assertEqual(self.registry()[0]["run_id"], "handed-1")
+		self.assertEqual((self.work / "codex.log").read_text().splitlines()[-1], "- handed-1")
+
 	def test_adapter_run_id(self):
 		"""Refuse stale invocations before truncating outputs and keep one ID through resume."""
 		self.fake("codex", 'import os\nprint("session id: sample")\nprint(os.environ["SESSION_MASTER_RUN_ID"])\n')

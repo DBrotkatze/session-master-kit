@@ -1,4 +1,5 @@
 """Question and task option parsing helpers of the commands."""
+import os
 import re
 import sys
 
@@ -120,11 +121,20 @@ def _quiet(reason):
 
 
 def _picture_args(args, usage):
-	"""Remove repeatable picture flags, rejecting a missing path."""
+	"""Remove repeatable picture flags with their paths, rejecting a missing one. Further words after the first path are pictures
+	too while each is a file or one word with a picture's suffix (checked, or refused, with the rest)."""
 	pictures = []
 	while "--picture" in args:
 		i = args.index("--picture") + 1
 		if i == len(args) or not args[i] or args[i].startswith("--"):
 			sys.exit(usage + "\nmissing path after --picture")
 		pictures.append(_opt(args, "--picture"))
+		while i - 1 < len(args) and _is_picture(args[i - 1]):
+			pictures.append(args.pop(i - 1))
 	return pictures
+
+
+def _is_picture(word):
+	if word.startswith("--"):
+		return False
+	return os.path.isfile(os.path.expanduser(word)) or (word.split() == [word] and word.lower().endswith((".png", ".jpg", ".jpeg", ".gif", ".webp")))

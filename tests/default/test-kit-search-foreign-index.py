@@ -12,7 +12,7 @@ import kit as tkit  # noqa: E402,F401  (shared test helper; a direct run gets fo
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "session-master-kit"))
-from smk.search import code_search as code
+from smk.search import code_search as code, doc_search as doc
 from smk.base.errors import KitError
 
 FOREIGN = (
@@ -85,6 +85,102 @@ class ForeignIndex(unittest.TestCase):
         self.assertIsNone(code.foreign_index({}))
         self.assertIsNone(code.foreign_index({"config": '{}|%d' % (code.SCHEMA - 1), "parser_sig": "c" * 64}))
         self.index()
+        self.assertEqual(self.names(), ["amber"])
+
+    def tables(self, path):
+        """What the database PATH holds: its statements, journal mode and rows."""
+        with closing(sqlite3.connect(path)) as c:
+            return (c.execute("select sql from sqlite_master").fetchall(), c.execute("pragma journal_mode").fetchone()[0],
+                    c.execute("select count(*) from files").fetchone()[0])
+
+    def test_single_names_of_the_kit_are_no_ownership(self):
+        """A database of another program with some of the kit's table names is refused before any write."""
+        for script in ("create table files(path, mtime, kind)", "create table files(path text primary key, mtime real, kind text)",
+                       "create table files(path, mtime, kind); create virtual table source_fts using fts5(x)",
+                       "create table files(path, mtime, kind); create table sym(x); create table cls(x); create table ref(x); create table meta(k, v);"
+                       "create virtual table fts using fts5(x)"):
+            with self.subTest(script=script):
+                Path(self.db).unlink(missing_ok=True)
+                with closing(sqlite3.connect(self.db)) as c:
+                    c.executescript(script + "; insert into files(path) values('theirs')")
+                before = self.tables(self.db)
+                empty = self.base / "empty"
+                empty.mkdir(exist_ok=True)
+                with self.assertRaises(KitError):
+                    code.cmd_index(code.parse_args(["index", "--root", str(empty)]), quiet=True)
+                self.assertEqual(self.tables(self.db), before)
+
+    def test_an_unmarked_database_which_differs_in_one_thing_is_refused(self):
+        """The complete tables of an earlier kit without the mark and one more column, table or index: another program's; nothing is written."""
+        more = {"column": "alter table files add column invoice blob", "typed column": "alter table files add column stamp blob",
+                "fts name": "create table fts_other(x)", "index": "create index files_mtime on files(mtime)", "meta": "create table invoice(x);"
+                "insert into meta values('root', 'x')", "shadow name": "create table catalog_content(account)"}
+        empty = self.base / "empty"
+        empty.mkdir()
+        for kind, module in (("code", code), ("doc", doc)):
+            for what, script in more.items():
+                with self.subTest(kind=kind, what=what):
+                    path = str(self.base / (kind + what + ".sqlite"))
+                    with patch.object(module, "db_path", return_value=path):
+                        module.connect().close()
+                    with closing(sqlite3.connect(path)) as c:
+                        c.executescript("pragma application_id=0; create table if not exists meta(k text primary key, v text);" + script
+                                        + "; insert into files(path) values('theirs')")
+                    before = self.tables(path)
+                    with patch.object(module, "db_path", return_value=path), self.assertRaises(KitError):
+                        if kind == "doc":
+                            doc.connect().close()
+                        else:
+                            code.cmd_index(code.parse_args(["index", "--root", str(empty)]), quiet=True)
+                    self.assertEqual(self.tables(path), before)
+
+    def test_the_tables_of_every_earlier_kit_are_accepted(self):
+        """The first tables, written out here, alone; then with everything a later kit adds to them."""
+        first = {"code": """create table if not exists files(path text primary key, mtime real, kind text);
+    create table if not exists sym(id integer primary key, path text, module text, line int, kind text, name text, owner text, sig text, doc text);
+    create index if not exists sym_name on sym(name);
+    create index if not exists sym_owner on sym(owner);
+    create index if not exists sym_path on sym(path);
+    create table if not exists cls(sym int, name text, path text, super text, ifaces text);
+    create index if not exists cls_name on cls(name);
+    create index if not exists cls_super on cls(super);
+    create table if not exists ref(kind text, name text, caller int, path text, line int);
+    create index if not exists ref_name on ref(name, kind);
+    create index if not exists ref_path on ref(path);
+    create index if not exists ref_caller on ref(caller);
+    create table if not exists meta(k text primary key, v text);
+    create virtual table if not exists fts using fts5(name, owner, sig, doc, tokenize='unicode61');""",
+                 "doc": """create table if not exists files(path text primary key, mtime real, size int);
+    create table if not exists chunks(id integer primary key, path text, l1 int, l2 int, heading text, text text);
+    create index if not exists chunks_path on chunks(path);
+    create virtual table if not exists fts using fts5(heading, text, content='chunks', content_rowid='id', tokenize='porter unicode61');"""}
+        for kind, module in (("code", code), ("doc", doc)):
+            path = str(self.base / (kind + "-first.sqlite"))
+            with closing(sqlite3.connect(path)) as c:
+                c.executescript(first[kind])
+                self.assertIsNone(code.moved.owner_problem(c, kind))
+            with patch.object(module, "db_path", return_value=path):
+                module.connect().close()  # adds the later tables
+            with closing(sqlite3.connect(path)) as c:
+                if kind == "code":
+                    c.execute("alter table files add column stamp text")
+                self.assertIsNone(code.moved.owner_problem(c, kind))
+
+    def test_a_new_index_has_the_tables_of_its_kind(self):
+        """A code index holds symbols and a document index holds text parts, neither those of the other one."""
+        for kind, module in (("code", code), ("doc", doc)):
+            path = str(self.base / (kind + "-new.sqlite"))
+            with patch.object(module, "db_path", return_value=path), closing(module.connect()) as c:
+                have = {r[0] for r in c.execute("select name from sqlite_master")}
+            self.assertEqual(have & {"sym", "chunks"}, {"sym"} if kind == "code" else {"chunks"})
+
+    def test_an_index_without_the_mark_is_taken_and_marked(self):
+        self.index()
+        with closing(sqlite3.connect(self.db)) as c:
+            c.execute("pragma application_id=0")
+        self.index()
+        with closing(sqlite3.connect(self.db)) as c:
+            self.assertEqual(c.execute("pragma application_id").fetchone()[0], code.moved.MARKS["code"])
         self.assertEqual(self.names(), ["amber"])
 
 

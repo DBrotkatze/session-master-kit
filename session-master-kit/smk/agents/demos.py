@@ -139,6 +139,17 @@ def _start_watcher(owner):
 	return spawned
 
 
+def _queue():
+	"""The queued commands; [] only without a queue file, or for a damaged one, which is copied aside first. OSError when it cannot be read."""
+	sf = PC.state_files()
+	status, q, why = sf.load_json(AFTER_Q, list)
+	if status == "unreadable":
+		raise OSError("%s could not be read (%s)" % (AFTER_Q, why))
+	if status == "damaged":
+		sf.backup_damaged(AFTER_Q, why)
+	return q if status == "ok" else []
+
+
 def after_demo_add(cmd, pid=None, owner="master"):
 	"""Queue CMD to run when the open demo (or the given PID) is gone, and start the detached watcher."""
 	_command_timeout()
@@ -148,7 +159,7 @@ def after_demo_add(cmd, pid=None, owner="master"):
 		raise KitError(f"pid {pid} is not running")
 	with open(master_lock.GUARD, "a+") as g:
 		locking.lock_ex(g)
-		q = locking.read_json(AFTER_Q, [])
+		q = _queue()
 		try:
 			with open(AFTER_SEQ) as counter:
 				last = int(counter.read().strip() or 0)
@@ -231,6 +242,16 @@ def _queued_project(entry):
 	return key, key in (None, "home") or bool(home.PROJECTS and key in home.PROJECTS.rows)
 
 
+def _exited(e):
+	"""True only for a confirmed end of the process the entry E waits for: the PID is gone or has another start time."""
+	if processes.proc_alive(e):
+		return False
+	if PC.pid_alive(e["pid"]) is False:
+		return True
+	now, start = processes.proc_start_time(e["pid"]), e.get("lstart")
+	return bool(now and start and not processes.same_start(start, now))
+
+
 def _watch_queue(wfd, stop, poll, timeout):
 	"""Recheck the queue head under the guard at every poll, including the claim. Return None at the end of the queue, else (the settings in
 	the configuration files changed) the owner of the head: a new watcher, which reads them, goes on."""
@@ -242,32 +263,40 @@ def _watch_queue(wfd, stop, poll, timeout):
 		stamp = now
 		with open(master_lock.GUARD, "a+") as g:
 			_watch_guard(g, stop)
-			q = locking.read_json(AFTER_Q, [])
-			if not q:
+			try:
+				q = _queue()
+			except OSError:
+				q = None
+			if q is not None and not q:
 				locking.lock_un(wfd)	# released under the guard: an add that comes later starts a new watcher
 				_log("queue empty, watcher ends")
 				return
-			e = q[0]
-			if changed:
-				_log("configuration changed, a new watcher goes on")
-				return e.get("from") or "master"
-			if e.get("started"):
-				_finish(e, q, None, "watcher interrupted")
-				continue
-			key, known = _queued_project(e)
-			if e["id"] != head:
-				head, quiet = e["id"], 0
-			if quiet >= 2:
-				stop()
-				e["started"] = timefmt.format_local()
-				locking.write_json(AFTER_Q, q)
+			if q is not None:
+				e = q[0]
+				if changed:
+					_log("configuration changed, a new watcher goes on")
+					return e.get("from") or "master"
+				if e.get("started"):
+					_finish(e, q, None, "watcher interrupted")
+					continue
+				key, known = _queued_project(e)
+				if e["id"] != head:
+					head, quiet = e["id"], 0
+				if quiet >= 2:
+					stop()
+					e["started"] = timefmt.format_local()
+					locking.write_json(AFTER_Q, q)
+		if q is None:	# the queue cannot be read now: ask again
+			stop()
+			time.sleep(poll)
+			continue
 		if quiet < 2:
 			if not known:	# nobody knows its demos: it waits until the project is registered or the queue is cleared
 				if held != head:
 					_log(f"#{e['id']} waits: project {key} is not registered")
 				held = head
 			elif e.get("pid"):
-				if not processes.proc_alive(e):
+				if _exited(e):
 					quiet = 2
 					continue
 			else:
@@ -276,10 +305,12 @@ def _watch_queue(wfd, stop, poll, timeout):
 			time.sleep(poll)
 			continue
 		_log(f"#{e['id']} start: {e['cmd']}")
-		cwd = e["cwd"] if os.path.isdir(e.get("cwd", "")) else home.REPO
+		cwd = e.get("cwd") or home.REPO
 		rc, reason = None, None
 		try:
 			stop()
+			if not os.path.isdir(cwd):
+				raise OSError("command not run, its working directory is gone: " + cwd)
 			with open(AFTER_LOG, "a") as lf:
 				rc = processes.run_shell(e["cmd"], cwd, lf, timeout=timeout, stop=stop,
 				                         env=agent_env.clean(_environment(key) or os.environ, agent_env.allowed(home.CONFIG, home.PROJECTS, key))[0])
@@ -289,9 +320,18 @@ def _watch_queue(wfd, stop, poll, timeout):
 			rc, reason = exc.code, "stop requested"
 		except OSError as exc:
 			reason = str(exc)
-		with open(master_lock.GUARD, "a+") as g:
-			_watch_guard(g, stop)
-			_finish(e, locking.read_json(AFTER_Q, []), rc, reason)
+		while True:
+			with open(master_lock.GUARD, "a+") as g:
+				_watch_guard(g, stop)
+				try:
+					q = _queue()
+				except OSError:	# not readable now: the result is kept until it is
+					q = None
+				if q is not None:
+					_finish(e, q, rc, reason)
+					break
+			stop()
+			time.sleep(poll)
 		signals.emit("after_demo_done", id=e["id"], command=e["cmd"], rc=rc, owner=e.get("from"), log_path=AFTER_LOG,
 		             done_path=AFTER_DONE)	# 10.1.0 (in the detached watcher process)
 
@@ -315,7 +355,7 @@ def after_demo_clear():
 	"""Empty the after-demo queue."""
 	with open(master_lock.GUARD, "a+") as g:
 		locking.lock_ex(g)
-		q = locking.read_json(AFTER_Q, [])
+		q = _queue()
 		started = [e for e in q if e.get("started")]
 		n = len(q) - len(started)
 		locking.write_json(AFTER_Q, started)

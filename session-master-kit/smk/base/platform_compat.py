@@ -9,6 +9,7 @@ the module is registered as sys.modules["smk_platform_compat"] so every caller s
 """
 import builtins
 import contextlib
+import errno
 import json
 import os
 import random
@@ -19,8 +20,8 @@ import signal
 import stat
 import subprocess
 import sys
-import tempfile
 import time
+import unicodedata
 
 PLATFORM = sys.platform  # tests monkeypatch this ("win32", "linux", "darwin")
 
@@ -1054,6 +1055,21 @@ def worker_command(argv, priority):
 	return prefix + argv, kw
 
 
+def leave_background():
+	"""macOS: end the background state this process set itself or another one gave it. False when the system refused, so the state may
+	still hold. Elsewhere nothing, True."""
+	if PLATFORM != "darwin":
+		return True
+	try:
+		import ctypes
+		own = ctypes.CDLL(None).setpriority(4, 0, 0) == 0	# PRIO_DARWIN_PROCESS
+		given = subprocess.run(["/usr/sbin/taskpolicy", "-B", "-p", str(os.getpid())], stdin=subprocess.DEVNULL, capture_output=True,
+		                       timeout=10).returncode == 0
+	except (OSError, AttributeError, subprocess.SubprocessError):
+		return False
+	return own and given
+
+
 def suspend_worker(proc, freeze):
 	"""Only the target supervisor calls this, with its own unreaped group leader."""
 	if is_windows():
@@ -1103,14 +1119,14 @@ def descendant_rows(rows, roots):
 		if row["pid"] != row["ppid"]:
 			children.setdefault(row["ppid"], []).append(row)
 	depths = {}
-	todo = [(0, row) for row in rows if row["pid"] in roots]
+	todo = [(0, row, frozenset()) for row in rows if row["pid"] in roots]
 	while todo:
-		depth, row = todo.pop()
+		depth, row, above = todo.pop()
 		pid = row["pid"]
-		if pid in depths and depth <= depths[pid]:
+		if pid in above or pid in depths and depth <= depths[pid]:	# a reused parent id can close a loop
 			continue
 		depths[pid] = depth
-		todo.extend((depth + 1, child) for child in children.get(pid, []))
+		todo.extend((depth + 1, child, above | {pid}) for child in children.get(pid, []))
 	return [(depths[row["pid"]], row) for row in rows if row["pid"] in depths]
 
 
@@ -1543,6 +1559,11 @@ def _ca_context(ssl, path):
 
 # ---- files ----
 
+def spelling(name):
+	"""NAME without what a file system may ignore: the letter case and the Unicode form of accents."""
+	return unicodedata.normalize("NFC", name).casefold()
+
+
 def case_alias(root, rel):
 	"""Return the actual relative name if REL opens a differently spelled entry, else None.
 
@@ -1556,19 +1577,19 @@ def case_alias(root, rel):
 		names = os.listdir(folder)
 		if part not in names:
 			path = os.path.join(folder, part)
-			part = next((n for n in names if n.casefold() == part.casefold()
+			part = next((n for n in names if spelling(n) == spelling(part)
 			             and os.path.samefile(path, os.path.join(folder, n))), part)
 		parts.append(part)
 	actual = os.path.join(*parts)
 	return actual if actual != rel else None
 
 
-CASE_PREFIX = ".smk-case-"	# the entry in such a folder can be the only copy of a file: nothing removes it
+CASE_PREFIX = ".smk-case-"	# folders of kits before 15.9.0: the entry in one can be the only copy of a file, so nothing removes it
 
 
-def rename_case(root, old, new, place=None):
-	"""Change the spelling of an entry through a temporary name, restoring it on failure. The temporary folder lies in PLACE(path of the
-	entry), without PLACE or its answer beside the entry."""
+def rename_case(root, old, new):
+	"""Change the spelling of an entry, folder by folder, each by one rename of the system: at every moment the entry has one of both names,
+	and no file of another writer is moved or replaced. OSError, with the old spelling kept, where the file system cannot do that."""
 	for before, after in zip(old.split(os.sep), new.split(os.sep)):
 		src, dst = os.path.join(root, before), os.path.join(root, after)
 		if before != after:
@@ -1578,20 +1599,38 @@ def rename_case(root, old, new, place=None):
 				continue
 			if after in names:
 				raise FileExistsError(dst)
-			folder = tempfile.mkdtemp(prefix=CASE_PREFIX, dir=place and place(src) or root)
-			tmp = os.path.join(folder, "entry")
 			try:
-				replace_atomic(src, tmp)
-				try:
-					replace_atomic(tmp, dst)
-				except BaseException:
-					replace_atomic(tmp, src)
+				_rename_new(src, dst)
+			except FileExistsError as ex:
+				raise FileExistsError(errno.EEXIST, "the name is taken, or this file system cannot change only the letter case of a name; "
+				                      "%s keeps its name, rename it by hand" % src, dst) from ex
+			except OSError as ex:	# exFAT and FAT on macOS: both spellings are one entry, so a plain rename has nothing to replace
+				unknown = ex.errno == errno.EINVAL and not os.path.lexists(dst)	# NFS, sshfs: no never-replacing rename there
+				if not unknown and (PLATFORM != "darwin" or ex.errno != errno.ENOTSUP or not os.path.samestat(os.lstat(src), os.lstat(dst))):
 					raise
-			finally:
-				# Keep the original recoverable if even the restore failed.
-				if not os.path.lexists(tmp):
-					os.rmdir(folder)
+				os.rename(src, dst)
 		root = dst
+
+
+def _rename_new(src, dst, retries=5):
+	"""Rename SRC, an entry of any kind, to the free name DST in one step of the system. FileExistsError when the name is taken, another
+	OSError where the system or the file system has no rename that never replaces. On Windows a reader holding the file open raises
+	PermissionError, so retry with a short backoff."""
+	for attempt in range(retries + 1) if is_windows() else ():
+		try:
+			return os.rename(src, dst)	# refuses an existing DST
+		except PermissionError:
+			if attempt == retries:
+				raise
+			time.sleep(backoff(attempt, 0.02, 0.25))
+	import ctypes
+	libc, a, b = ctypes.CDLL(None, use_errno=True), os.fsencode(src), os.fsencode(dst)
+	try:
+		failed = libc.renamex_np(a, b, 4) if PLATFORM == "darwin" else libc.renameat2(-100, a, -100, b, 1)	# RENAME_EXCL, RENAME_NOREPLACE
+	except AttributeError:
+		raise OSError(errno.ENOTSUP, "this system has no rename that never replaces", dst)
+	if failed:
+		raise OSError(ctypes.get_errno(), os.strerror(ctypes.get_errno()), src, None, dst)
 
 
 def clone_metadata(path):
@@ -1845,13 +1884,14 @@ def move_exclusive(src, dst, *, atomic=False):
 		with builtins.open(src, "rb") as f:
 			data = f.read()
 		try:
-			fd = os.open(dst, os.O_CREAT | os.O_EXCL | os.O_WRONLY | O_BINARY)
+			fd = os.open(dst, os.O_CREAT | os.O_EXCL | os.O_WRONLY | O_BINARY, os.stat(src).st_mode & 0o777)
 		except FileExistsError:
 			return False
 		try:
-			os.write(fd, data)
-		finally:
-			os.close(fd)
+			with os.fdopen(fd, "wb") as f:
+				f.write(data)
+		except OSError as failed:	# nothing is removed: the name can hold another writer's file by now
+			raise OSError(failed.errno, "%s; the source stays, an incomplete copy can be left at this name" % failed.strerror, dst) from failed
 	os.remove(src)
 	return True
 

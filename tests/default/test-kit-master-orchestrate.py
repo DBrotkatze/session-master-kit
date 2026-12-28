@@ -136,6 +136,34 @@ class Hook(unittest.TestCase):
 		self.passed(result)
 		self.assertIn("HINT", json.loads(result.stdout)["hookSpecificOutput"]["additionalContext"])
 
+	@staticmethod
+	def program(lines, form="heredoc"):
+		body = "\n".join("a%d=%d" % (i, i) for i in range(lines))
+		return {"command": "python3 - <<'E'\n%s\nE" % body if form == "heredoc" else "python3 -c '%s'" % body}
+
+	def test_inline_default_is_a_hint(self):
+		for section in ({}, {"investigate": "refuse"}):
+			self.configure(section)
+			result = self.hook("Bash", self.program(16))
+			self.passed(result)
+			self.assertIn("HINT: inline python3 program", result.stdout)
+		self.configure({"inline": "off"})
+		self.assertEqual("", self.hook("Bash", self.program(16)).stdout)
+
+	def test_inline_refused(self):
+		self.configure({"inline": "refuse", "investigate": "off"})
+		for form in ("heredoc", "-c"):
+			result = self.hook("Bash", self.program(16, form))
+			self.refused(result)
+			self.assertIn('master-allow "why it is urgent" --minutes 10', result.stderr)
+			self.assertIn("at most 60", result.stderr)
+			self.assertNotIn("Last way", result.stderr)
+			at_limit = self.hook("Bash", self.program(15, form))
+			self.passed(at_limit)
+			self.assertEqual("", at_limit.stdout)
+		self.passed(self.hook("Bash", self.program(16), agent_id="a1"))
+		self.passed(self.hook("Bash", self.program(16), session="sid-agent", env={"SMK_AGENT_JOB": "job"}))
+
 	def test_search_row_hint(self):
 		self.configure({"search_hint_after": 3})
 		results = [self.hook("Bash", {"command": "grep -rn foo src/"}) for _ in range(3)]
@@ -163,9 +191,14 @@ class Hook(unittest.TestCase):
 		self.lock("sid-master", pid, start)
 		env = {"SESSION_MASTER_PID": str(os.getpid())}
 		self.assertEqual(2, self.run_kit(["master.py", "master-allow", "x", "--minutes", "600"], **env).returncode)
+		self.configure({"inline": "refuse"})
+		held = [("Edit", None), ("Read", {"file_path": "/p/a.png"}), ("Bash", self.program(16))]
+		for tool, inp in held:
+			self.refused(self.hook(tool, inp))
 		done = self.run_kit(["master.py", "master-allow", "agents are down", "--minutes", "5"], **env)
 		self.assertEqual(0, done.returncode, done.stdout + done.stderr)
-		self.passed(self.hook())
+		for tool, inp in held:
+			self.passed(self.hook(tool, inp))
 		status = self.run_kit(["master.py", "status"], **env)
 		self.assertIn("master-allow today: 1", status.stdout)
 		self.assertIn("agents are down", status.stdout)

@@ -116,12 +116,12 @@ def preview(name):
 	return dict(tool=name, command=text, token=_token(argv))
 
 
-def _run(argv, path):
+def _run(argv, path, env=None, cwd=None):
 	"""(exit code or None, the end of the output) of ARGV, stopped with its children after LIMIT seconds."""
 	out, note = bytearray(), ""
 	try:
 		proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-		                        env=dict(os.environ, PATH=path), **shared.PC.group_kwargs())
+		                        cwd=cwd, env=env or dict(os.environ, PATH=path), **shared.PC.group_kwargs())
 
 		def read():
 			for chunk in iter(lambda: proc.stdout.read1(65536), b""):

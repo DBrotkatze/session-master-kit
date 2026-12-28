@@ -153,7 +153,7 @@ def archive_posts(groups, kept, old_cursor, new_cursor):
 		except FileNotFoundError:
 			start = 0
 		appends.append([os.path.basename(dest), start, encode(rows)])
-	plan = {"old_cursor": old_cursor, "new_cursor": new_cursor, "offset": _offset() + sum(map(len, groups.values())),
+	plan = {"old_cursor": old_cursor, "new_cursor": new_cursor, "offset": _offset() + len(sf.parse_jsonl(raw, sf.is_object)) - len(kept),	# every line that leaves the file, once
 	        "size": len(raw), "sha256": hashlib.sha256(raw).hexdigest(), "kept": encode(kept), "appends": appends}
 	sf.write_json(path + ".pending", plan)
 	_finish_archive(plan)

@@ -425,7 +425,7 @@ class Reading(RunCase):
 
 		self.make(run="wf_lock", name="build-T1")
 		self.end("wf_lock")
-		proxy = SimpleNamespace(locked=locked, write_file=write_file, read_json=sf.read_json, HOOK_WAIT=sf.HOOK_WAIT)
+		proxy = SimpleNamespace(locked=locked, write_file=write_file, read_json=sf.read_json, load_json=sf.load_json, HOOK_WAIT=sf.HOOK_WAIT)
 		with patch.object(workflows, "PC", SimpleNamespace(state_files=lambda: proxy)):
 			workflows.scan()
 			workflows.assign("wf_lock", 1)

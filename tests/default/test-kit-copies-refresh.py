@@ -553,7 +553,7 @@ class Refresh(unittest.TestCase):
 		self.assertEqual(tree(self.R), tree(self.C))
 		self.merge(force=True)
 		self.assertEqual(tree(self.R), tree(self.C))
-		self.assertEqual(os.listdir(os.path.join(self.R, ".smk", "tmp")), [], "the rename leaves nothing there")
+		self.assertFalse(os.path.exists(os.path.join(self.R, ".smk", "tmp")), "the rename needs no temporary folder")
 
 	def test_case_rename_folder(self):
 		"""A refresh changes a shared parent once and preserves both files."""

@@ -93,13 +93,17 @@ def request_saved(rid):
 	path = places.ledger_path()
 	try:
 		with io.open(path, "rb") as f:
-			if rid.encode("ascii") in f.read():
+			if revisions.holds_request(f.read(), rid):
 				return True
 	except OSError:
 		pass
 	from smk.ledger import database
 	db = store._database_for(path)
-	return bool(db and os.path.exists(db)) and database.has_request(db, rid)
+	usable = bool(db) and os.path.exists(db)
+	if usable and database.has_request(db, rid):
+		return True
+	top = database.covered(db) if usable else 0	# then the sealed segments past it (database missing, damaged or behind)
+	return revisions.request_sealed(path, rid, top)
 
 
 def _check_request(w):
@@ -188,7 +192,7 @@ def _do_append(w, operation=None):
 			reservation.update(run_id=os.urandom(12).hex(), tasks=[w.nid], project_id=row["project"])
 			row["put"]["R:" + reservation["run_id"]] = reservation
 	revisions.publish(w.lp, row, base=state)
-	seen.answers_recorded(changes, w.me)
+	seen.answers_recorded(changes, w.me, w.read)
 	for ev in w.added:
 		print(f"Q{ev['id']}: message added (T{ev['task']})")
 	# Acknowledge the assigned number before any secondary work can fail or block.
@@ -250,6 +254,7 @@ def _collect(w):
 	w.edits = [ev for ev in evs if ev["kind"] == "q" and ev["event"] == "edit"]
 	w.handled = {ev["id"]: ev for ev in evs if ev["kind"] == "q" and ev["event"] == "handled"}
 	check_items = any(ev["kind"] == "q" or ev["event"] == "dep_done" for ev in evs)
+	check_items = check_items or any(map(_open_only, evs))
 	completing = any(ev["kind"] == "t" and ev["event"] in ("done", "prerelease") and not ev.get("imported") for ev in evs)
 	if host.up("PROJECTS") or completing or check_items or w.bookmarks or w.new_kind or w.require_question or w.closing or w.wait_changes or any(
 	        ev.get("event") == "add" and not ev.get("imported") and not ev.get("batch") for ev in evs):
@@ -278,9 +283,16 @@ def _check_author_read(w):
 		ev["project_id"] = thread["project_id"]
 
 
+def _open_only(ev):
+	"""True for a change that only an open task takes (t-done has its own check)."""
+	return ev["kind"] == "t" and ev["event"] in ("status", "pause", "resume", "prerelease", "postrelease") and not ev.get("imported")
+
+
 def _check_blocks(w):
 	"""A task block needs a task that can wait; a required question must still be open."""
 	closing_tasks = [ev["id"] for ev in w.closing if ev["kind"] == "t" and ev["event"] == "done"]
+	# the command read the list before the lock: a task closed since then takes no change of an open one
+	closing_tasks += [ev["id"] for ev in w.evs if _open_only(ev)]
 	if closing_tasks:
 		opened = replay.ledger_replay("t", w.old)[0]
 		for n in closing_tasks:

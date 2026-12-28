@@ -88,12 +88,22 @@ def item_show(kind, n, full=False):
 	of its conversation unless FULL."""
 	active_waits = {}
 	dependencies = {}
-	before = replay.question_threads(store.ledger_events(False)).get(int(n), {}).get("revision") if kind == "q" else None
-	head, opn, done = (views.t_load(active_waits, dependencies) if kind == "t" else views.q_load())
+	alone = kind == "q" and places.ledger_mode()	# one question is read from its own records, without a projection of the whole ledger
+	ref = ["%s%d" % (kind.upper(), int(n))]
+	before = author = thread = None
+	if alone:
+		views.view_check("q")
+		opn, done, author, threads = chat.question_snapshot(archive_ids=(int(n),), only=int(n))
+		thread = threads.get(int(n), {})
+		before = None if thread.get("archived") else thread.get("revision")	# an archived question records nothing as shown
+	else:
+		if kind == "q":
+			before = replay.question_threads(store.ledger_events(False)).get(int(n), {}).get("revision")
+		head, opn, done = (views.t_load(active_waits, dependencies) if kind == "t" else views.q_load())
 	num = entries.t_num if kind == "t" else replay.q_num
 	found = [e for e in list(opn) + list(done) if num(e) == int(n)]
 	if kind == "q" and not found:
-		block = conversations()[1].get(int(n)) or archive.archived_questions({int(n)}).get(int(n))
+		block = author.get(int(n)) if alone else conversations()[1].get(int(n)) or archive.archived_questions({int(n)}).get(int(n))
 		if block:
 			found.append(block)
 	if not found:
@@ -115,7 +125,7 @@ def item_show(kind, n, full=False):
 		if names:
 			say("  Pictures: " + names)
 		if places.ledger_mode():
-			thread = chat.question_snapshot(archive_ids=(int(n),))[3][int(n)]
+			thread = threads[int(n)]
 			say("  Read status: " + {True: "Read", False: "Unread", None: "No master message"}[thread["read"]])
 			if thread.get("closure"):
 				say("  Closure: " + thread["closure"] + " (closed without an answer)")
@@ -133,7 +143,8 @@ def item_show(kind, n, full=False):
 		if openq:
 			say("  Open questions: " + ", ".join("Q%d" % x for x in openq))
 	if places.ledger_mode():
-		evs = [e for e in store.ledger_events(False) if e.get("kind") == kind and str(e.get("id")) == str(n)]
+		facts = items.events(ref) if alone else store.ledger_events(False)
+		evs = [e for e in facts if e.get("kind") == kind and str(e.get("id")) == str(n)]
 		for e in evs[-3:]:
 			rest = " ".join(f"{k}={str(v)[:80]}" for k, v in e.items() if k not in ("ts", "session", "kind", "id", "event"))
 			if kind == "q":
@@ -145,7 +156,7 @@ def item_show(kind, n, full=False):
 			if reason != "closed":	# q-done without a reason
 				reason = re.sub(r"(?i)^closed by the master:?", "", reason)
 				say("Closed: " + PC.terminal_text(" ".join(reason.split())))
-		threads = replay.question_threads(store.ledger_events(False))
+		threads = replay.question_threads(items.events(ref) if alone else store.ledger_events(False))
 		if threads.get(int(n), {}).get("revision") == before:	# else saved meanwhile: what was printed is unknown, count nothing
 			seen.shown_block(int(n), None if full else SHOW_MESSAGES, sum(printed), threads)
 
