@@ -202,17 +202,6 @@ class Reads(unittest.TestCase):
 			self.assertEqual(second["totals"]["requests"], 7)
 			full.assert_called_once()
 
-	def test_claims_read_only(self):
-		"""Filtering a stale claim in a GET never prunes the shared file."""
-		claims = {"old": {"pid": 41}, "new": {"pid": 42}}
-		with patch.object(M, "read_file_locks", return_value=claims) as read, \
-		     patch.object(M, "owner_state", side_effect=lambda entry: "unknown" if entry["pid"] == 42 else "dead"):
-			self.assertEqual(snapshot_live._live_file_locks(), {"new": {"pid": 42}})
-			read.assert_called_once_with(prune=False)
-			self.assertIn("old", claims)
-		with patch.object(M, "read_file_locks", side_effect=TimeoutError("planted")):	# not the same as no claims
-			self.assertEqual(snapshot_live._live_file_locks(), {"not known: planted": {"owner": "?"}})
-
 	def test_follower_paths(self):
 		"""An error is shared. A timed-out follower can collect without dropping the leader."""
 		event = Mock(error=ValueError("failed"))

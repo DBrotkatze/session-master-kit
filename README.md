@@ -8,7 +8,7 @@
 ![Platforms: macOS, Linux, Windows](https://img.shields.io/badge/platforms-macOS%20%7C%20Linux%20%7C%20Windows-64748b)
 [![Licence: MIT](https://img.shields.io/badge/licence-MIT-4f46e5)](LICENSE)
 
-**Version 15.10.0** · [Technical Report (arXiv)](https://arxiv.org/abs/2612.39690) · [Quick start](#quick-start) · [Handoff](#what-happens-on-handoff) · [Dashboard](#dashboard) · [Providers](#supported-agents) · [Privacy](#data-privacy-and-limits) · [Engineering](#engineering) · [Manual](INSTRUCTIONS.md)
+**Version 15.11.0** · [Technical Report (arXiv)](https://arxiv.org/abs/2612.39690) · [Quick start](#quick-start) · [Handoff](#what-happens-on-handoff) · [Dashboard](#dashboard) · [Providers](#supported-agents) · [Privacy](#data-privacy-and-limits) · [Engineering](#engineering) · [Manual](INSTRUCTIONS.md)
 
 </div>
 
@@ -153,7 +153,7 @@ Open the printed URL (default [http://localhost:8765](http://localhost:8765)). T
 
 <p align="center"><sub>Questions and open tasks, shown with demo data.</sub></p>
 
-- **Inspect** open work with `status-all`, `t-list`, `t-trace N`, and `report`, or in the dashboard alongside context size, hourly tokens, cost, active processes, and file locks.
+- **Inspect** open work with `status-all`, `t-list`, `t-trace N`, and `report`, or in the dashboard alongside context size, hourly tokens and cost.
 - **Review a task** by opening its current details, then expand **History** for the sequence of changes.
 - **Check the ledger** in the **Ledger** panel. Review revision counts, snapshot activity, and lock timings, or open the active JSONL file in a new tab.
 - The **SQLite** panel leaves out the ledger databases (`.smk/db/<id>.sqlite` of the home, the index of the project ledger that the dashboard and question writers read; the JSONL file stays the source).
@@ -162,7 +162,7 @@ Open the printed URL (default [http://localhost:8765](http://localhost:8765)). T
 - Choose **Run consolidation check now** in the **SQLite** panel to check cached embeddings once without waiting for the daily scan. Matches reach the inbox like scheduled ones, and daily settings stay unchanged.
 - Open **SQLite → Consolidation history** to see completed consolidations, newest first. Each entry identifies the master, task, time, document kept, sources of duplicate material and result.
 - **Rebuild embeddings** with **Force rebuild embeddings** in the **SQLite** panel (under **Search and maintenance**) to regenerate vectors with the local model. The progress bar tracks Questions first, including archived conversations, then Docs. Search settings stay unchanged.
-- **See native agents** in **Context** and **Processes**. Native agents on Codex, Claude and Antigravity are matched to their registered jobs, so each agent is counted once.
+- **See native agents** in **Context** and with `status-all`. Native agents on Codex, Claude and Antigravity are matched to their registered jobs, so each agent is counted once.
 - **Ask and answer** via numbered threads. The master asks with `q-add`, you ask in the dashboard, `q-list` shows pending items, and `q-reply` or `q-reopen` continue the same thread.
 - **Edit and automate** tasks, priorities, answers, model tiers, and quota settings in the UI, or read the same data via `dashboard.py --json` and the [REST API](DASHBOARD-API.md).
 

@@ -132,7 +132,7 @@ def _projects_version():
 def get_panels(ctx, query):
 	"""Aggregate panel read with the current page version and server id."""
 	ids = [s for s in (query.get("ids", [""])[0] or "").split(",") if s] or [pid for pid, _t, _f in api_views.PANELS if pid != "usage"]
-	ids = [s for s in ids if s != "savings"]	# removed panel: an older page or address may still name it
+	ids = [s for s in ids if s != "savings" and s not in api_views._RETIRED_PANELS]	# removed panels: an older page or address may still name them
 	if len(ids) > 40:
 		raise api_core.ApiError(400, "bad_request", "at most 40 panels per request")
 	known = {}
@@ -341,8 +341,8 @@ def get_question(_ctx, query, qid):
 	cli = ""
 	if is_open and not q["approval"]:	# picture approvals are answered in the dashboard
 		cli = f'python3 -I session-master-kit/master.py q-answer {q["id"]} "answer text"'
-	can_bookmark = ledger.ledger_mode()
-	can_edit = can_bookmark and not thread.get("archived") and "merged_into" not in thread
+	can_bookmark = ledger.ledger_mode() and "merged_into" not in thread
+	can_edit = can_bookmark and not thread.get("archived")
 	if thread.get("script_lines"):	# after the answer choices: those come from the last message of a person
 		merged = list(q["messages"])
 		for line in thread["script_lines"]:

@@ -221,14 +221,6 @@ class Page(unittest.TestCase):
 			self.assertNotIn(colour, tasks)
 		self.assertEqual(tasks.count("m.title || 'Model that worked on the task'"), 2)
 
-	def test_08_empty_locks_show_one_state(self):
-		"""With no locks the panel shows the empty message instead of the table."""
-		locks = panel("locks", 'data-panel="sqlite"')
-		self.assertIn('<table class="table table-sm card-table mb-0" x-show="!d(\'locks\') || d(\'locks\').rows.length">', locks)
-		self.assertIn('role="status" x-show="d(\'locks\') && !d(\'locks\').rows.length"><div class="fw-bold">No file locks.</div>', locks)
-		self.assertIn("A lock appears here while a session holds a file.", locks)
-		self.assertEqual(locks.count("No file locks."), 1)
-
 	def test_09_conversation_opens_at_the_latest_exchanges(self):
 		"""A conversation opens at its latest exchanges with earlier messages and details folded."""
 		self.assertIn("return starts[Math.max(0, starts.length - 5)];", APP)
@@ -252,14 +244,9 @@ class Page(unittest.TestCase):
 		self.assertNotIn("overflow", pictures)
 		self.assertNotIn("max-height: calc", pictures)
 
-	def test_10_phone_title_has_its_own_row(self):
-		"""On a phone the question title wraps to its own row."""
-		self.assertIn('<div class="modal-header question-header gap-2"', PAGE)
-		self.assertIn("@media (max-width: 575.98px) { .modal-header.question-header { flex-wrap: wrap; } .modal-header.question-header > .question-row { flex-basis: 100%; padding-right: 2.5rem; } }", CSS)
-
 	def test_13_half_width_model_table(self):
 		"""The half-width model panel has its own narrow table with all the data."""
-		models = panel("models", 'data-panel="processes"')
+		models = panel("models", 'data-panel="queue"')
 		narrow, wide = models.split("</table>")[:2]
 		self.assertIn("!isWide(PANELS.find(x => x.id === 'models'))\"", narrow)
 		self.assertIn("&& isWide(PANELS.find(x => x.id === 'models'))\"", wide)
@@ -287,8 +274,8 @@ class Page(unittest.TestCase):
 		self.assertIn('<details class="mb-2" data-sqlite-maintenance><summary class="small" ', sqlite)	# closed until the user opens it
 		self.assertIn("x-text=\"['Search and maintenance', q().question_search?.needs_setup && 'setup needed', q().embedding_rebuild?.running && 'rebuilding embeddings', q().embedding_rebuild?.message?.includes('failed') && 'embedding rebuild failed', q().question_scan && 'scanning questions', q().docs_scan && 'scanning docs'].filter(Boolean).join(' · ')\"", sqlite)
 
-	def test_16_phone_keeps_the_panel_heights(self):
-		"""The phone layout does not override the panel heights or scrolling."""
+	def test_16_panel_heights_are_kept(self):
+		"""No layout rule overrides the panel heights or scrolling."""
 		self.assertNotIn("grid-auto-rows: auto", CSS)
 		self.assertNotIn("grid-row: auto", CSS)
 		self.assertNotIn("overflow: visible", CSS)
@@ -300,16 +287,6 @@ class Page(unittest.TestCase):
 		"""The panel options say that changes apply at once."""
 		self.assertIn('<span class="small text-secondary me-auto">Changes apply immediately</span><button class="btn btn-outline-danger" @click="toggleHidden(modal.pid)', PAGE)
 		self.assertIn('Reset panel</button><button class="btn" data-bs-dismiss="modal">Close</button>', PAGE)
-
-	def test_18_phone_chart_header(self):
-		"""On a phone the token chart header is laid out as a two-column grid."""
-		phone = CSS[CSS.index("/* Phones, token charts"):CSS.index("/* Loading sign")]
-		self.assertIn("@media (max-width: 576px) {", phone)
-		for rule in ('[data-panel^="usage-"] .card-header { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .5rem; }',
-		             '[data-panel^="usage-"] .card-actions { display: contents !important; }',
-		             '[data-panel^="usage-"] .card-actions select { width: 100% !important; max-width: 100%; }',
-		             '[data-panel^="usage-"] .card-actions .gear { grid-area: 1 / 2; justify-self: end; }'):
-			self.assertIn(rule, phone)
 
 	def test_reload_keeps_the_shown_messages_and_the_position(self):
 		"""Restoring a dialog keeps the earlier messages shown and the scroll position."""

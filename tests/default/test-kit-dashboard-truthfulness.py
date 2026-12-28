@@ -186,15 +186,15 @@ class PageSource(unittest.TestCase):
 					tasks._collect_recent_done_tasks(progress=({}, {}))
 			with self.assertRaises(OSError):
 				questions._collect_questions_detail()
-		query = {"ids": ["questions,processes"]}
+		query = {"ids": ["questions,ledger"]}
 		with patch.object(api_core, "_live_snapshot", side_effect=OSError("unreadable")):
 			failed = api_reads.get_panels({"server_id": "s"}, query)["panels"]
-		self.assertEqual({k: v["version"] for k, v in failed.items()}, {"questions": "error", "processes": "error"})
+		self.assertEqual({k: v["version"] for k, v in failed.items()}, {"questions": "error", "ledger": "error"})
 		self.assertTrue(all("data" not in v for v in failed.values()))
 		with patch.object(api_core, "_live_snapshot", return_value={"generated_at": "t"}), \
 		     patch.object(api_views, "panel_data", side_effect=lambda snap, spec: {"rows": []}):
 			healthy = api_reads.get_panels({"server_id": "s"}, query)["panels"]
-		self.assertEqual({k: "data" in v for k, v in healthy.items()}, {"questions": True, "processes": True})
+		self.assertEqual({k: "data" in v for k, v in healthy.items()}, {"questions": True, "ledger": True})
 
 	def test_scan_refresh(self):
 		"""Questions and Docs progress change the SQLite panel version even with the same cached statistics."""
@@ -236,7 +236,6 @@ class PageSource(unittest.TestCase):
 		"""The visible count is In review; the legacy API key stays."""
 		self.assertNotIn("Ready-to-merge", PAGE + APP)
 		self.assertIn("'In review: '", PAGE)
-		self.assertIn("hidden by the filter", PAGE)
 		self.assertIn("status().warnings", PAGE)	# task loop warnings are rendered
 
 	def test_token_provenance(self):
@@ -263,13 +262,9 @@ class PageSource(unittest.TestCase):
 		self.assertIn("t.tokens_ledger", APP)
 
 	def test_page_shows_the_evidence(self):
-		"""Drift codes, stale heartbeats and the recurring error are rendered."""
+		"""The drift summary and the recurring error are rendered."""
 		self.assertIn('''<summary title="The task loop automatically rechecks these differences and fixes those it can verify."><strong x-text="'Drift · ''', PAGE)
-		self.assertIn("DRIFT_TEXT[code] || code", PAGE)
-		self.assertIn("HEARTBEAT_STALE_SECONDS", PAGE)
 		self.assertIn("status().recurring_error", PAGE)
-		for code in ("stale-heartbeat", "missing-heartbeat", "future-heartbeat", "worker-unverified"):
-			self.assertIn("'%s'" % code, APP)
 
 
 if __name__ == "__main__":

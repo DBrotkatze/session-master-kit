@@ -7,10 +7,11 @@ _HOST = {}
 
 
 def register(event=None, show=None, lines=None, commands=None, hook=None, complete=None, totals=None,
-             nudge_rows=None, task_progress_api=None, services=None, agent_next=None):
+             nudge_rows=None, task_progress_api=None, services=None, agent_next=None, patch_problem=None):
 	"""Set callbacks for plugin events, display, commands, hooks, cleanup, usage totals, task loop services and master services."""
 	_HOST.update(event=event, show=show, lines=lines, commands=commands, hook=hook, complete=complete, totals=totals,
-	             nudge_rows=nudge_rows, task_progress_api=task_progress_api, services=services, agent_next=agent_next)
+	             nudge_rows=nudge_rows, task_progress_api=task_progress_api, services=services, agent_next=agent_next,
+	             patch_problem=patch_problem)
 
 
 def nudge_rows(config, settings):
@@ -72,6 +73,12 @@ def agent_next(job, project, work, since):
 	"""Join the finished job's patch to the next version; return the report lines (none without a host)."""
 	func = _HOST.get("agent_next")
 	return func(job, project, work, since) if func else []
+
+
+def patch_problem(job, work):
+	"""Why the patch hand-over of JOB from the folder WORK is refused; None when it is in order (or without a host)."""
+	func = _HOST.get("patch_problem")
+	return func(job, work) if func else None
 
 
 def token_totals_lines(stats, ledger, project_id, lo, hi):

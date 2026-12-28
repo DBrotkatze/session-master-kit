@@ -165,46 +165,6 @@ def _new_lines(f, ent):
 _iso_to_utc_epoch = timefmt.parse_utc
 
 
-def _activity_ranges(stats_rows, now=None):
-	"""Roll up recorded cost weights by model and time. Legacy rows have only a session start."""
-	now = time.time() if now is None else now
-	windows = {"24h": 86400, "7d": 7 * 86400, "30d": 30 * 86400}
-	totals = {"": {}}
-
-	def add(stamp, model, weights):
-		"""Add one cost-weight map to the all-model and per-model buckets of every range containing `stamp`."""
-		if not isinstance(weights, dict):
-			return
-		model = str(model or "?")
-		ranges = ["all"]
-		if stamp is not None:
-			ranges += [key for key, length in windows.items() if 0 <= now - stamp <= length]
-		for name, value in weights.items():
-			try:
-				weight = int(value)
-			except (ValueError, TypeError, OverflowError):
-				continue
-			for selected in ("", model):
-				buckets = totals.setdefault(selected, {})
-				for key in ranges:
-					counts = buckets.setdefault(key, {})
-					counts[name] = counts.get(name, 0) + weight
-
-	for row in stats_rows:
-		hours = row.get("activity_hours")
-		if hours and isinstance(hours, dict):
-			for hour, models in hours.items():
-				if isinstance(models, dict):
-					stamp = int(hour) if str(hour).isdigit() and len(str(hour)) <= 12 else None
-					for model, weights in models.items():
-						add(stamp, model, weights)
-		else:
-			add(_iso_to_utc_epoch(row.get("start")), row.get("model"),
-			    {k: v.get("cost_weight", 0) for k, v in (row.get("activities") or {}).items() if isinstance(v, dict)})
-	return {model: {key: sorted(counts.items(), key=lambda kv: -kv[1])[:30] for key, counts in buckets.items()}
-	        for model, buckets in totals.items()}
-
-
 def _agent_context(events, contexts, launches, bindings, sid, provider=None):
 	"""Bind a brief to the launched child by ID, independent of provider defaults or the parent model. Works on the normalized
 	events of any format whose parser emits session_meta / agent_started events (include_agents=True); PROVIDER = the session's."""

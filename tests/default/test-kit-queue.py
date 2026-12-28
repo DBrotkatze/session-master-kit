@@ -91,7 +91,7 @@ ok(out["start"] == [], "all places taken")
 
 # ---- a big job is not passed for ever ----
 busy = [job(9, state="running", machine="a", cpus=2, started_ts=NOW - 500)]
-_, out = planned(busy + [job(1, cpus=4), job(2)], [runner("a")])
+_, out = planned(busy + [job(1, cpus=4), job(2, minutes=15)], [runner("a")])
 ok(out["start"] == [(2, "a")], "a small job passes a big one that waits for room")
 _, out = planned(busy + [job(1, cpus=4, waiting_since=NOW - 3600), job(2)], [runner("a")])
 ok(out["start"] == [], "after starve_minutes the machine drains for the big job", str(out))

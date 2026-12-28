@@ -337,7 +337,7 @@ generation = client.api.D.api_core._MEMO["writes"] if hasattr(client.api.D, "api
 out = {"meta": meta["perf_log"], "good": call("POST", "/perf", good)[0], "origin": call("POST", "/perf", good, origin=None)[0],
        "foreign": call("POST", "/perf", good, origin="http://example.com")[0], "server": call("POST", "/perf", dict(good, server_id="x"))[0],
        "bad": call("POST", "/perf", dict(good, text="secret words"))[0], "huge": call("POST", "/perf", dict(good, pad="x" * 20000))[0],
-       "get": call("GET", "/perf")[0], "panels": call("GET", "/panels?ids=locks,tasks,speed")[0]}
+       "get": call("GET", "/perf")[0], "panels": call("GET", "/panels?ids=ledger,tasks,speed")[0]}
 from smk.dashboard import api_core
 before = api_core._MEMO["writes"]
 call("POST", "/perf", good)
@@ -362,7 +362,7 @@ def test_post_and_reads_through_the_api():
 	names = out.pop("names")
 	assert out == {"meta": True, "good": 200, "origin": 403, "foreign": 403, "server": 409, "bad": 400, "huge": 413, "get": 405,
 	               "panels": 200, "kept": True, "refresh": 2}, out
-	assert {"get_meta", "locks", "tasks", "speed", "data-live"} <= set(names) and "post_perf" not in names, names
+	assert {"get_meta", "ledger", "tasks", "speed", "data-live"} <= set(names) and "post_perf" not in names, names
 	assert "secret" not in text and F.PROJ not in text and "fixproj" not in text, text
 
 

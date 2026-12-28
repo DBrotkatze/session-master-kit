@@ -73,6 +73,15 @@ ONE = [runner("a", slots=1)]
 TWO = [runner("a", slots=1), runner("b", slots=1)]
 BUSY = job(9, state="running", machine="a", started_ts=NOW - 100)
 
+def released():
+	"""A job which kept a machine and then starts on another leaves it to the next job."""
+	with mock.patch.dict(CFG, in_order=1):
+		got = planned([job(1, alone=True, priority=1, prefer=["b"]), job(2, only=["a"], only_why="a")], [runner("a"), runner("b")])[1]
+	return got["start"] == [(1, "b"), (2, "a")]
+
+
+check("no machine stays kept for a job which has started", released)
+
 # ---- 1. why a job waits, and for how long ----
 check("wait kinds: place", lambda: planned([BUSY, job(1)], ONE)[1]["kind"][1] == "place")
 check("wait kinds: memory", lambda: planned([job(1, mem_gb=9)], ONE)[1]["kind"][1] == "memory")
@@ -548,15 +557,15 @@ ROOMY = [runner("a", slots=3, cpus=4)]
 BIG = dict(cpus=4, priority=1, waiting_since=NOW - 4000)	# past wait_bound_minutes: the room is kept strictly
 
 
-def passing(seconds, waited=0, cpus=1, **blocked):
+def passing(seconds, waited=0, cpus=1, minutes=30, **blocked):
 	"""The plan when a job of SECONDS waits behind the room kept for a job which needs the whole machine."""
-	jobs = [held(9, cpus=1), held(8, cpus=1), job(1, **BIG), job(2, cpus=cpus, waiting_since=NOW - waited, **blocked)]
+	jobs = [held(9, cpus=1), held(8, cpus=1), job(1, **BIG), job(2, cpus=cpus, minutes=minutes, waiting_since=NOW - waited, **blocked)]
 	return planned(jobs, ROOMY, history=runs(0, ((2, "a"), seconds)) if seconds else {})[1]
 
 
 check("a short job with a known run time passes the room kept behind a held place", lambda: passing(120)["start"] == [(2, "a")])
 check("a long one does not", lambda: passing(8000)["start"] == [] and passing(8000)["kind"][2] == "held")
-check("nor one whose run time nobody knows", lambda: passing(0)["start"] == [])
+check("nor one whose named time ends after the last running job's", lambda: passing(0, minutes=200)["start"] == [])
 check("a held place never lets another wait longer than the limit", lambda: passing(
 	3600, 700, blocked={"kind": "held", "since": NOW - 660, "sum": {}})["start"] == [(2, "a")])
 
@@ -611,9 +620,9 @@ check("a job which does not ask for the whole machine drains none", lambda: kept
 def known_end():
 	"""The holder ends at a known time: what is over before that passes, what is not waits."""
 	def go(seconds):
-		jobs = [job(9, state="running", machine="a", started_ts=NOW - 100, cpus=2), job(1, **BIG), job(2)]
+		jobs = [job(9, state="running", machine="a", started_ts=NOW - 100, cpus=2), job(1, **BIG), job(2, minutes=20)]
 		return planned(jobs, ROOMY, history=runs(0, ((9, "a"), 1000), ((2, "a"), seconds)))[1]["start"]
-	return go(600) == [(2, "a")] and go(1200) == []
+	return go(600) == [(2, "a")] and go(1800) == []
 
 
 check("a job over before the kept room can be used passes it", known_end)
@@ -675,8 +684,9 @@ check("a job which asks for the machine alone has it also with one processor", l
 
 
 def draining(waited, others, **cfg):
-	"""True when a machine takes no further job for a whole-machine job which has WAITED minutes, with OTHERS more waiting."""
-	jobs = [going(9, cpus=5), job(1, alone=True, waiting_since=NOW - waited * 60)] + [job(n, cpus=1) for n in range(2, 2 + others)]
+	"""True when a machine takes no further job for a whole-machine job which has WAITED minutes, with OTHERS more waiting, one of
+	them ahead of it in line (first in line it would hold the machine at once)."""
+	jobs = [going(9, cpus=5), job(1, alone=True, waiting_since=NOW - waited * 60), job(2, cpus=5, priority=1)] + [job(n, cpus=1) for n in range(3, 2 + others)]
 	history = runs(0, *[((n, "a"), 9000) for n in [9] + list(range(2, 2 + others))])
 	return beside(jobs, history=history, **cfg)["start"] == []
 
@@ -687,7 +697,65 @@ check("drain_when_waiting 0: always after starve_minutes", lambda: draining(70, 
 check("background jobs do not keep a drained machine from getting empty", lambda: beside(
 	[going(9, **BACK), job(1, alone=True, waiting_since=NOW - 1200), back(2)], history=runs(0, ((9, "a"), 600), ((2, "a"), 900)))["start"] == [])
 check("one which is over before that starts", lambda: beside(
-	[going(9, **BACK), job(1, alone=True, waiting_since=NOW - 1200), back(2)], history=runs(0, ((9, "a"), 600), ((2, "a"), 100)))["start"] == [(2, "a")])
+	[going(9, **BACK), job(1, alone=True, waiting_since=NOW - 1200), back(2, minutes=10)], history=runs(0, ((9, "a"), 600), ((2, "a"), 100)))["start"] == [(2, "a")])
+
+# ---- a whole-machine job which is first in line: its machine runs empty for it ----
+WIDE = [runner("a", slots=4)]
+RUN = job(9, state="running", machine="a", started_ts=NOW - 600, minutes=30)	# named end: 20 min from now
+ALONE = dict(alone=True, only=["a"], only_why="gpu", priority=1, waiting_since=NOW - 1500)
+
+
+def behind(*others, **more):
+	return planned([RUN, job(1, **ALONE)] + list(others), more.pop("runners", WIDE), **more)[1]
+
+
+def newer(number=2, **more):
+	return job(number, **dict({"minutes": 25, "waiting_since": NOW - 60}, **more))
+
+
+check("first in line: newer short jobs wait, however many jobs wait", lambda: (lambda o: (o["start"], o["kind"].get(2), o["why"].get(2)))(
+	behind(*[newer(n) for n in range(2, 14)])) == ([], "held", "a: keeps room for job 1"))
+check("first in line: at once, without a wait", lambda: planned([RUN, job(1, alone=True), newer()], WIDE)[1]["start"] == [])
+check("a job which asks for all processors is such a job too", lambda: planned([RUN, job(1, cpus=4), newer()], WIDE)[1]["start"] == [])
+check("one whose named time ends before the last running job's fills the gap", lambda: behind(newer(minutes=20))["start"] == [(2, "a")])
+check("but not when its runs took longer than that", lambda: behind(newer(minutes=20), history=runs(0, ((2, "a"), 1800)))["start"] == [])
+check("the plan names the machine which runs empty", lambda: behind(newer())["drain"] == {"a": 1})
+check("on an empty machine it starts before a job which the planner would put first", lambda: planned(
+	[job(1, **ALONE), newer()], WIDE)[1]["start"] == [(1, "a")])
+check("background jobs wait too", lambda: behind(newer(**{"class": "background"}), looks={"a": look(cgroup2=True)})["start"] == [])
+check("other machines go on", lambda: behind(newer(), runners=[WIDE[0], runner("b")])["start"] == [(2, "b")])
+BOTH = [WIDE[0], runner("b", slots=4)]
+LATER = job(8, state="running", machine="b", started_ts=NOW, minutes=30)
+check("a job which may use several machines takes one of them", lambda: planned(
+	[RUN, LATER, job(1, alone=True), newer()], BOTH)[1]["drain"] == {"a": 1})
+check("two of them hold two machines", lambda: planned(
+	[RUN, LATER, job(1, alone=True), job(3, alone=True), newer(4)], BOTH)[1]["drain"] == {"a": 1, "b": 3})
+check("a job ahead in line is not stopped by it", lambda: behind(newer(priority=2))["start"] == [(2, "a")])
+check("a cancelled one frees the machine at once", lambda: planned(
+	[RUN, job(1, **dict(ALONE, state="cancelled")), newer()], WIDE)[1]["start"] == [(2, "a")])
+check("one which waits for another job holds no machine", lambda: planned(
+	[RUN, job(1, **dict(ALONE, after=[9])), newer()], WIDE)[1]["start"] == [(2, "a")])
+check("a paused machine is not held", lambda: planned(
+	[job(1, **ALONE), newer()], [WIDE[0], runner("b")], paused_machines=["a"])[1]["start"] == [(2, "b")])
+check("and does not block: the job takes another one", lambda: planned(
+	[job(1, alone=True, priority=1), newer()], [WIDE[0], runner("b")], paused_machines=["a"])[1]["start"][0] == (1, "b"))
+check("of two such jobs the first one holds the machine", lambda: behind(job(3, **dict(ALONE, waiting_since=NOW - 1400)), newer())["drain"] == {"a": 1})
+check("and they do not block each other: first one, then the other", lambda: (
+	planned([job(1, **ALONE), job(3, **ALONE), newer()], WIDE)[1]["start"],
+	planned([job(1, **dict(ALONE, state="running", machine="a", started_ts=NOW)), job(3, **ALONE), newer()], WIDE)[1]["drain"]) == ([(1, "a")], {"a": 3}))
+
+
+def says():
+	with fx.Env(Q) as env:
+		env.machines([env.local("a", slots=4)])
+		env.cli("add", "--", "true")
+		store.update(lambda s: s["jobs"][0].update(state="running", machine="a", started_ts=time.time()))
+		env.cli("add", "--alone", "--", "true")
+		store.write("machines.json", {"at": time.time(), "machines": {"a": look()}})
+		return "runs empty for job 2" in env.cli("status")[1]
+
+
+check("queue status says that the machine runs empty for the job", says)
 
 # ---- the order of the background jobs ----
 SHORT_OF = {"a": look(cgroup2=True, mem_total_gb=16.0, mem_free_gb=6.0)}

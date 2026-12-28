@@ -119,7 +119,16 @@ def test_project_filter_is_shared():
 	t = _totals(led, st, project_id="a")
 	assert t["measured"]["tokens"] == 50 and t["estimated"]["tokens"] == 100 and t["total"] == 150, t
 	assert _totals(led, st)["total"] == 5000 + 9000 + 100 + 50
-	assert DM._collect_window_breakdowns(st, "a", led, now=NOW)["token_totals"]["weekly"] == t
+
+
+def test_task_charges_never_add_to_a_window():
+	"""The windows show the measured usage only; task charges of the ledger are no part of them."""
+	now = datetime.datetime(2026, 1, 8, tzinfo=datetime.timezone.utc)
+	stats = [dict(kind="session", provider="claude", model="claude-sonnet-5-5", start=now.isoformat(), fresh=10000)]
+	for evidence, usage in (([], 0), (stats, 10000)):
+		report = DM._collect_window_breakdowns(evidence, ledger_rows=[], now=now.timestamp())
+		for name in ("daily", "weekly"):
+			assert report["windows"][name]["fresh"] == usage, report["windows"]
 
 
 def test_time_filter_applies_to_both_kinds():
@@ -130,14 +139,14 @@ def test_time_filter_applies_to_both_kinds():
 	assert t["total"] == 100 and t["measured"]["runs"] == 0, t
 
 
-def test_dashboard_and_command_line_agree():
-	"""The dashboard windows and the report lines come from the same numbers for the same filters."""
+def test_totals_and_command_line_agree():
+	"""The totals and the report lines come from the same numbers for the same filters."""
 	led = [_ledger("t7-job-20261214", 1000, from_stats=True, agent_id="a1", transcript="agent-a1"), _ledger("lone", 100, model="haiku")]
 	st = [_stats("agent:T7 do the job:opus", 1100, file="x/subagents/agent-a1.jsonl")]
 	_reset_ledger()
 	lf.add_runs(M.ledger_path(), led)
 	_write(os.path.join(M.STATE_DIR, "session-stats.jsonl"), st)
-	weekly = DM._collect_window_breakdowns(st, None, led, now=NOW)["token_totals"]["weekly"]
+	weekly = _totals(led, st)
 	assert REPORTING.token_totals_lines(NOW - 7 * 86400, NOW + 60, None) == DM.token_totals_lines(weekly)
 	text = "\n".join(DM.token_totals_lines(weekly))
 	assert "measured 1,100" in text and "estimated 100" in text and "same transcript" in text, text

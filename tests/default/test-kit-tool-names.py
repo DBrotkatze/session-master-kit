@@ -182,6 +182,9 @@ class ToolNames(unittest.TestCase):
 		                "git commit --amend", "git commit --amend -m x", "git commit --no-verify -m x", "git commit -n -m x", "git commit -nm x", "git commit --fixup HEAD",
 		                "git commit -C HEAD", "git commit -m", "git commit --am", "git reset HEAD"):
 			self.assertFalse(self.allowed(SHELLS["claude"], command), command)
+		why_not = sys.modules["smk.session.git_gate"].why_not
+		for args in (["commit", "-m"], ["commit", "--file"]):	# no value after the option: an answer, not an exception
+			self.assertEqual(why_not(args), sys.modules["smk.session.git_gate"].PLAIN, args)
 		for host in ("gemini", "codex shell", "codex exec_command", "antigravity", "opencode"):
 			for command in ("git push --force origin main", "git commit --amend"):
 				self.assertFalse(self.allowed(SHELLS[host], command), (host, command))

@@ -149,6 +149,10 @@ class Project:
 		with open(path, encoding="utf-8") as f:
 			rows = [json.loads(line) for line in f]
 		os.unlink(path)
+		for side in (".offset", ".top", ".cursor"):	# the given post numbers go too: without them the next post is not taken for a loss
+			side = path[:-len(".jsonl")] + side if side == ".cursor" else path + side
+			if os.path.exists(side):
+				os.unlink(side)
 		return rows
 
 

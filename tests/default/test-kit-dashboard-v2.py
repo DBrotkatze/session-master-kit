@@ -42,9 +42,9 @@ API_MODULES = ("api_core", "api_panels", "api_views", "api_reads", "api_actions"
 PAGE, APP = read("assets", "v2", "index.html"), read("assets", "v2", "app.js")
 API_MOD = "\n".join(read("smk", "dashboard", name + ".py") for name in API_MODULES)
 
-ok("Number(s).toFixed(2)" in APP and "fmtSeconds(r.duration_s)" in PAGE and "fmtSeconds(r.median_seconds, false)" in PAGE,
-   "seconds have two decimals for test timings and model medians")
-fmt_usd = APP[APP.index("function fmtUsd("):APP.index("function total(")]
+ok("Number(s).toFixed(2)" in APP and "fmtSeconds(r.median_seconds, false)" in PAGE,
+   "seconds have two decimals for model medians")
+fmt_usd = APP[APP.index("function fmtUsd("):APP.index("function fmtStart(")]
 ok("n == null || Number.isNaN(value)" in fmt_usd and "return '—'" in fmt_usd and "value.toLocaleString" in fmt_usd,
    "unknown prices use a dash and numeric prices keep currency formatting")
 usd_bindings = re.findall(r'x-text="([^"]*fmtUsd\([^"]*)"', PAGE)
@@ -163,16 +163,15 @@ for what, text, needles in (
 	("question rows and dialogs link to blocked tasks, with a preview of what answering will release", PAGE,
 	 ["q.blocking_tasks", "modal.question.blocking_tasks", "openTask(n)", "modal.question.answer_impact", "' still waits for '", "'Frees T'"]),
 	("task row: progress bar for started tasks, other actions in a menu that is not clipped", PAGE, ['class="task-progress" x-show="t.started || taskPct(t) > 0"', """data-bs-popper-config='{"strategy":"fixed"}'"""]),
-	("processes: running first, finished ones folded with a count", APP + PAGE, ["running.concat(rows.filter", "'Finished (' + processesDone().length + ')'"]),
 	("pre-release task offers Resume (card and dialog)", PAGE, ["isResumable(t) ? 'resume' : 'pause'", "isResumable(modal.task) ? 'resume' : 'pause'"]),
-	("row limit says how many rows are hidden", PAGE, ["limitText(tasksShown(), 'tasks', 'open tasks')", "limitText(questionsShown(), 'questions', 'questions')", "'locks', 'locks'"]),
+	("row limit says how many rows are hidden", PAGE, ["limitText(tasksShown(), 'tasks', 'open tasks')", "limitText(questionsShown(), 'questions', 'questions')"]),
 	("task card shows the progress note", PAGE, ['class="small text-secondary task-note"']),
 	("task dialog: facts, history Est/Rem, Edit, Start/Prioritize disabled states",
 	 PAGE, ["taskRows(modal.task)", "<th>Est</th><th>Rem</th>", "openTaskForm(modal.task)", "can(modal.task,'start')", "can(modal.task,'prioritize')"]),
 	("question dialog lists linked tasks", PAGE, ["modal.question.tasks", "openTask(n)"]),
 	("SQLite: avg column and detail rows", PAGE + APP, ["<th>Avg</th>", "db.avg_query_ms", "Live read probe", "WAL ", "freelist", "Last query", "db.error"]),
 	("project filter covers questions and completed tasks (no project = repository project)", APP + PAGE, ["recentShown()", "questionsShown()", "projectOf(x)"]),
-	("sorting of groups, agents, usage by provider and databases", APP + PAGE, ["'task-groups': { def", "agents: { def", "providers: { def", "sqlite: { def", "sorted(q().dbs, 'sqlite')"]),
+	("sorting of usage by provider and databases", APP + PAGE, ["providers: { def", "sqlite: { def", "sorted(q().dbs, 'sqlite')"]),
 	("Reopen only in the task dialog, after a confirmation", APP + PAGE, ["reopenTask(modal.task)", "askConfirm('Reopen T'"]),
 	("T273 item 13: confirmations use the page's own dialog; restart/shutdown keep their server calls and tokens",
 	 APP + PAGE, ["modal.kind === 'confirm'", "confirmGo()", "askConfirm('Restart dashboard'", "askConfirm('Shut down dashboard'", "askConfirm('Reset layout'", "loadDefaultRules()",
@@ -199,7 +198,7 @@ for what, text, needles in (
 	  'Model absent from the local model list', ':disabled="!tierEffortLevels(tier).length"', 'resetTiers()']),
 	("a hidden tab does not refresh; it refreshes when it becomes visible", APP, ["document.hidden) this.pending = true; else this.poll()", "visibilitychange", "this.pending = false; this.poll()"]),
 	("unsaved-change check, unload warning, dialog restore", APP, ["Discard unsaved changes?", "beforeunload", "restoreDialog", "saveDialog"]),
-	("panel options: reset, sub-agent/completed limits, efficiency toggles", PAGE, ["resetPanel(modal.pid)", "subagentsLimit", "recentLimit", "showRecent", "showDetails", "showColdCache"]),
+	("panel options: reset, sub-agent/completed limits", PAGE, ["resetPanel(modal.pid)", "subagentsLimit", "recentLimit", "showRecent"]),
 ):
 	ok(all(n in text for n in needles), "parity: " + what)
 
@@ -216,8 +215,7 @@ ok(all(f"includes({mode!r})" in tiers for mode in ("native_fresh", "native_inher
 # --- static: the panel table defines the default order and widths
 panels = re.search(r"const PANELS = \[([\s\S]*?)\n\];", APP).group(1)
 panel_ids = re.findall(r"\bid: '([a-z-]+)'", panels)
-expected = ("questions tasks task-loop queue context providers usage-recent usage-history models efficiency task-groups "
-            "sqlite activities refusals agents notes test-timings processes locks ledger projects").split()
+expected = "questions tasks task-loop queue context providers usage-recent models sqlite notes ledger projects".split()
 ok(all(key in PAGE for key in ("stats.active_bytes", "stats.lines?", "stats.snapshot_mtime", "stats.since_snapshot",
                                "stats.lines_per_second", "stats.interval_s", "stats.samples", "No local lock samples.",
                                "stats.wait_avg_ms", "stats.wait_p95_ms", "stats.hold_avg_ms", "stats.hold_p95_ms")),
@@ -238,20 +236,17 @@ chart_ids = re.findall(r"id: '([^']+)'[^\n]+chart: true", panels)
 ok(all(id == binding for id, binding in bindings) and sorted(id for id, _ in bindings) == sorted(set(panel_ids) - set(chart_ids))
    and 'panelClass(p.id)' in PAGE and set(strip) <= set(panel_ids),
    "cards and the overview resolve the correct panels by ID")
-ok(re.findall(r"id: '([^']+)'[^\n]*hidden: true", panels) == ["models", "refusals", "notes", "test-timings", "processes", "locks"]
+ok(re.findall(r"id: '([^']+)'[^\n]*hidden: true", panels) == ["models", "notes"]
    and "PANELS.filter(p => p.hidden).map(p => p.id)" in APP and "!Array.isArray(this.layout.hidden)" in APP
    and "const hidden = Array.isArray(this.layout.hidden) ? this.layout.hidden : [];" in APP,
-   "six panels start hidden from the panel table; a saved hidden list, also an empty one, wins")
+   "two panels start hidden from the panel table; a saved hidden list, also an empty one, wins")
 heights = dict(re.findall(r"id: '([^']+)'[^\n]*?height: '([a-z_]+)'", panels))
-ok(heights == {"questions": "large", "tasks": "large", "task-loop": "large", "queue": "large", "context": "large", "providers": "large", "notes": "small",
-               "test-timings": "small", "processes": "small", "locks": "small", "speed": "medium"},
-   "default heights: questions, tasks, context and providers large; usage history and speed medium; processes and test timings small")
-ok(re.findall(r"id: '([^']+)'[^\n]+wide: true", panels) == ["task-loop", "queue", "sqlite"]
-   and re.search(r"id: 'usage-recent'[^\n]+range: '24h'", panels)
-   and re.search(r"id: 'usage-history'[^\n]+range: '14d'", panels),
-   "Task Loop, Machines and queue and SQLite are full width and usage defaults to 24 hours and 14 days")
+ok(heights == {"questions": "large", "tasks": "large", "task-loop": "large", "queue": "large", "context": "large", "providers": "large", "notes": "small", "speed": "medium"},
+   "default heights: questions, tasks, context and providers large; notes small; speed medium")
+ok(re.findall(r"id: '([^']+)'[^\n]+wide: true", panels) == ["task-loop", "queue", "usage-recent", "models", "sqlite"]
+   and re.search(r"id: 'usage-recent'[^\n]+range: '24h'", panels),
+   "Task Loop, Machines and queue, Token Usage, model results and SQLite are full width and usage defaults to 24 hours")
 ok("this.opt('tasks', 'recentOpen', true)" in APP and ':open="onlyTaskBookmarks() || recentOpen()"' in PAGE
-   and "this.opt('processes', 'runningOnly', true)" in APP and ':checked="runningOnly()"' in PAGE
    and "id === 'tasks' ? 0 : 25" in APP and "rowLimit(modal.pid)" in PAGE,
    "new panel defaults drive the controls and row rendering")
 ok("refresh: this.meta.refresh_seconds, ...saved" in APP and "this.queueView('layout', '{}')" in APP,
@@ -316,7 +311,7 @@ ok(PAGE.count("Work folder: ") >= 2 and "a.work_dir_size" in PAGE and "modal.age
 state_label = APP[APP.index("taskStateLabel(t) {"):APP.index("taskStateColor(t)")]	# the method source, checked per return
 ok("function cap(" in APP and "if (t.blocked_by?.length) return DEPENDENCY_BLOCK_LABEL + ':';" in state_label
    and "return cap(t.state)" in state_label
-   and all(n in PAGE for n in ("taskStateLabel(t)", "cap(t.importance)", "cap(a.state)", "cap(r.state)", "taskStateLabel(modal.task)")),
+   and all(n in PAGE for n in ("taskStateLabel(t)", "cap(t.importance)", "cap(a.state)", "taskStateLabel(modal.task)")),
    "status, priority and state tags use shared labels, including the dependency block label")
 ok("cap(" not in "".join(re.findall(r'x-text="[^"]*(?:t\.model|m\.label|\.completed_model)[^"]*"', PAGE)), "model names never go through cap()")
 ok("dimension: 4" in APP and "Math.sqrt(" in APP and "inRange" in APP, "T215: heatmap colours by the sqrt of the tokens dimension (not requests), per-theme one-hue ramp")
@@ -351,12 +346,12 @@ ok("grid-auto-flow: row dense" in CSS and all(".panel-%s { grid-row: span %d; }"
 ok("const HEIGHTS = ['small', 'medium', 'large', 'extra_large'];" in APP and "'height',$event.target.value" in PAGE and "maxHeight" not in APP + PAGE and "'Full'" not in PAGE,
    "T225: four fixed panel heights in the options, no Full height")
 ok("_snapshot()" not in API_MOD.split("def get_meta(")[1].split("\ndef ")[0], "GET /meta reads no snapshot: the page frame appears before the first data collection ends")
-ok("max-width:576px" in read("assets", "v2", "app.css") and ".card-actions{flex-wrap:wrap" in read("assets", "v2", "app.css"), "T216: card headers wrap on narrow windows")
+ok(".card-actions{flex-wrap:wrap" in read("assets", "v2", "app.css"), "T216: card headers wrap")
 ok("box.checked = !on" in APP and "toggleProvider(pc, $event.target.checked, $event.target)" in PAGE, "T271: a refused provider switch is put back to the real state")
 ok("fmtStart(c().start)" in PAGE and "fmtStart(a.start)" in PAGE and "fmtStart(modal.agent.start)" in PAGE and "function fmtStart(" in APP, "T271: session start is shown in local time")
-ok("LIMITED.indexOf(modal.pid) >= 0" in PAGE and "const LIMITED = ['task-groups', 'agents', 'activities', 'tasks', 'questions', 'processes', 'locks']" in APP,
+ok("LIMITED.indexOf(modal.pid) >= 0" in PAGE and "const LIMITED = ['tasks', 'questions']" in APP,
    "T271: Rows shown is offered only for panels that apply it")
-ok(".modal-body.row { margin-left: 0; margin-right: 0; }" in CSS and "table:not(:has(> thead.sticky-top)) { display: block; overflow-x: auto; }" in CSS, "T271: tables scroll in their own box and row dialogs do not grow sideways at 390 px")
+ok(".modal-body.row { margin-left: 0; margin-right: 0; }" in CSS and "table:not(:has(> thead.sticky-top)) { display: block; overflow-x: auto; }" in CSS, "T271: tables scroll in their own box and row dialogs do not grow sideways")
 ok('class="progress progress-sm flex-fill"><div class="progress-bar" :class="\'bg-\' + (modal.task.view' in PAGE and "view=api_panels._task_view(task)" in API_MOD, "T271: task dialog bar has the list colour and the percentage beside it")
 ok('<dl class="row g-0 small"><template x-for="f in (modal.question.fields' in PAGE and "options || []).length ? 'Answer, or pick an option above'" in PAGE, "T271: question dialog fields align and the placeholder names options only when there are some")
 ok("dbColor(db.status)" in PAGE and "dbColor(modal.db.status || 'ok')" in PAGE and "cap(db.status)" in PAGE and "dbColor(status) { return { ok: 'green', warn: 'yellow' }[status] || 'red'; }" in APP,
@@ -381,9 +376,7 @@ ok("if (title) title.focus({ preventScroll: true }); else focusField(dlg);" in A
    "T274: the cursor starts in the first field of a dialog, fields and dialogs have names, the focus goes back on closing")
 ok("const title = this.modal.titleEdit && document.getElementById('question-title');" in APP,
    "a question title field opened while the dialog fades in keeps the focus when the dialog is shown")
-ok("grid-row: auto" not in CSS and "content: attr(data-label)" in CSS and "dataset.label" in APP and 'class="btn btn-sm menu-toggle"' in PAGE and "delayOnTouchOnly: true" in APP,
-   "T274: phone layout: header menu, panels of the chosen height, stacked table rows, a swipe over a header scrolls")
-ok("' · fence '" not in PAGE and "Cold-cache spikes '" not in PAGE and "fmtK(r.weight) + ' tokens'" in PAGE and ">All time</div>" in PAGE and "sourceText(t.view.progress.source)" in PAGE
+ok("' · fence '" not in PAGE and "Cold-cache spikes '" not in PAGE and "sourceText(t.view.progress.source)" in PAGE
    and "'resets in '" in APP and "resetTitle(pc)" in PAGE, "T274: plain words, units and the time left until a quota reset")
 ok('x-for="p in modal.projects"' in PAGE and '<option value="+">New project…</option>' in PAGE and "if (f.project === '+') f.project = f.new_project.trim();" in APP,
    "Add Task and Edit dialogs: the project is a list of the current projects plus a new name")

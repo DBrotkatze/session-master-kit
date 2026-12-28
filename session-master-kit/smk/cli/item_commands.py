@@ -269,7 +269,7 @@ def cmd_q_split(name, args):
 
 
 def cmd_q_similar(name, args):
-	"""q-similar N [M "REASON" | M --remove]: the questions offered for a merge with N."""
+	"""q-similar N [M "REASON" | M --remove]: the questions offered for a merge with N; none older than 7 days before the oldest of N and its merged ones."""
 	usage = 'usage: master.py q-similar N [M "REASON" | M --remove]'
 	remove = "--remove" in args
 	if remove:

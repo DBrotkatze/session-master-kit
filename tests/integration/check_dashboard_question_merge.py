@@ -67,6 +67,8 @@ def _walk(page, f, width, height, theme):
 		return int(out.split("added Q")[1].split(":")[0])
 	a = add(f"{word} crane colour", f"Which colour for the {word} crane?")
 	b = add(f"{word} crane paint", f"Should the {word} crane paint be blue?\n(a) Yes, blue\n(b) No, another colour which is described here in some more words", "--default", "a")
+	code, out = f.cli("q-write", b, "--note", f"A plain line on the {word} crane paint")	# unread: news until it is merged
+	assert code == 0, out
 	code, out = f.cli("q-similar", a)	# makes the noted lists now; an open page's worker does it within seconds
 	assert code == 0, out
 	flow._open(page, a)	# waits out the fade-in: its end moves the focus
@@ -141,6 +143,8 @@ def _walk(page, f, width, height, theme):
 	_key(page, "Enter")
 	page.wait("the link leads to the open one", f"{flow.VIEW}.modal.question?.id ?? null", a)
 	flow._close(page)
+	page.wait("the merged one is not in the open list, its unread line or not", f"{flow.VIEW}.questionsShown().some(q => q.id === {b})", False)
+	page.wait("it is closed as merged, with no news and no button for a bookmark", f"(q => [{flow.VIEW}.questionState(q), {flow.VIEW}.questionAction(q), {flow.VIEW}.questionHasReply(q), q.can_bookmark])({flow.VIEW}.questionRow({b}))", ["Closed (merged)", "Closed (merged)", False, False])
 
 
 def check_question_merge():
@@ -172,7 +176,7 @@ def check_question_merge():
 			_walk(page, f, 1280, 900, theme)
 		process.stdin.close()
 		process.wait(15)
-		return "PASS", "merge and split by keyboard, read-only tab, merged view; 1280 px, light and dark"
+		return "PASS", "merge and split by keyboard, read-only tab, merged view, not listed as open; 1280 px, light and dark"
 	except (AssertionError, ValueError) as ex:
 		return "FAIL", str(ex)[:600]
 	finally:

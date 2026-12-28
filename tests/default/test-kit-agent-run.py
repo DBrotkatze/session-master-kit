@@ -39,6 +39,8 @@ assert pathlib.Path(os.environ["SMK_AGENT_WORK"]) == work
 assert len(os.environ["SMK_AGENT_RUN_TOKEN"]) == 32
 assert pathlib.Path.cwd() == pathlib.Path(sys.argv[sys.argv.index("-C") + 1])
 resume = "resume" in sys.argv
+if os.environ.get("RIPGREP_CONFIG_PATH"):
+	(work / "rg-seen").write_bytes(pathlib.Path(os.environ["RIPGREP_CONFIG_PATH"]).read_bytes())
 print("OpenAI Codex v0.0.0\n--------\nmodel: actual-model\nreasoning effort: high", flush=True)
 if not os.environ.get("OMIT_SESSION"):
 	print("session id: " + os.environ["FAKE_SESSION"], flush=True)
@@ -133,6 +135,18 @@ class AgentRun(unittest.TestCase):
 		return subprocess.run(self.command(*args, config=config), cwd=self.root,
 		                      capture_output=True, env=self.env, timeout=30, encoding="utf-8")
 
+	def test_rg_of_the_agent_gets_the_search_exclusions(self):
+		"""`.smk-ignore` of the project is handed to rg; a relative configuration of the user is read from the agent's folder."""
+		(self.root / ".smk-ignore").write_text("old/\n", encoding="utf-8")
+		(self.root / "own.rc").write_text("--hidden\n", encoding="utf-8")
+		(self.root / "sub").mkdir()
+		self.env["RIPGREP_CONFIG_PATH"] = "own.rc"
+		result = subprocess.run(self.command("job", self.brief, "--provider", "gpt"), cwd=self.root / "sub", env=self.env,
+		                        capture_output=True, encoding="utf-8", timeout=30)
+		self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+		seen = (self.work / "rg-seen").read_text(encoding="utf-8").splitlines()
+		self.assertEqual([line for line in seen if not line.startswith("#")], ["--hidden", "--ignore-file=" + str(self.root / ".smk-ignore")])
+
 	def told_job(self, rc):
 		"""Run a job during which a message is sent that the agent never reads."""
 		self.env.update(RC=rc, TELL="late words", TELL_KIT=str(self.kit))
@@ -162,6 +176,13 @@ class AgentRun(unittest.TestCase):
 		self.assertEqual(len(self.stats()), 1)
 		self.assertIn("NOT delivered before the run ended", listed)
 		self.assertIn("1 message(s) to agent job NOT delivered. Provider exited with code 3.", posts)
+
+	@unittest.skipIf(os.name == "nt", "a process ended by a signal has a negative code on POSIX only")
+	def test_a_worker_ended_by_a_signal_exits_with_128_plus_it(self):
+		"""The code by which the queue knows a run that was ended from outside, and puts its job back once."""
+		self.fake("codex", "import os, signal\nos.kill(os.getpid(), signal.SIGTERM)\n")
+		result = self.run_job("job", self.brief, "--provider", "gpt")
+		self.assertEqual((result.returncode, self.registry()[-1]["worker_rc"]), (143, 143), result.stdout + result.stderr)
 
 	def registry(self):
 		"""Return the registry list, or an empty list before its first write."""

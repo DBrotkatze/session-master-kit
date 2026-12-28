@@ -453,15 +453,53 @@ def _ordered(waiting, rows, history, speeds, disks, cfg, now, state):
 	return sequence + rest, _place(sequence, narrowed, busy, now)[0]
 
 
+# ---- a job which needs a whole machine, first in line for it ----
+
+def _line(job, cfg, now):
+	"""The place of JOB in line, whatever order the plan tries: main before background, priority, the overdue oldest first."""
+	late = _overdue(job, cfg, now)
+	return (job.get("class") == "background", -job["priority"], 0 if late else 1,
+	        job["waiting_since"] if late else job.get("rank", job["id"]), job["id"])
+
+
+def _named_end(m, now):
+	"""When the last running job of M ends by the time it named (--minutes)."""
+	return max([(j.get("started_ts") or now) + (j.get("minutes") or 60) * 60 for j in m["_held"] + m["_background"]], default=now)
+
+
+def _claims(line, rows, history, speeds, disks, cfg, now, state):
+	"""{machine: job} which starts no other job behind that one in LINE: it needs the whole machine and no job ahead of it waits for
+	that machine. One machine per such job: one where it can start now, else the one whose running jobs end first by their named times."""
+	claims, wanted = {}, set()
+	for job in line:
+		may = [m for m in _usable(job, [m for m in rows if not why_never(declared(job), m)], now)
+		       if m["state"] not in ("paused", "offline") and m["name"] not in wanted]
+		wanted.update(m["name"] for m in may if not _whole(job, m))
+		free, busy = [], []
+		for m in may:
+			if not _whole(job, m) or m["name"] in claims:
+				continue
+			why = _no_room(alone(job, m), m, cfg)
+			seconds = estimate.estimate(history, job, m["name"], speeds, disks)[0]
+			if not why and not (now - job["waiting_since"] < cfg["starve_minutes"] * 60 and _kept(state, job, m, now, seconds)):
+				free.append(m)
+			elif (m["_held"] or m["_background"]) and (not why or why[0] not in ("power", "disk")):
+				busy.append(m)
+		if free or busy:
+			claims[(free[0] if free else min(busy, key=lambda m: _named_end(m, now)))["name"]] = job
+	return claims
+
+
 def plan(state, rows, cfg, now=None, history=None):
 	"""{"start": [(job id, machine)], "cancel": {job id: why}, "why": {job id: text}, "kind": {job id: kind of REASONS}}; at most one
-	start per machine and look; "moved": {job id: text} for a start away from the machine the job liked."""
+	start per machine and look; "moved": {job id: text} for a start away from the machine the job liked; "drain": {machine: job id} of
+	the machines which run empty for a job that needs the whole of one."""
 	now = now or time.time()
 	history = history or {}
 	profiles = {m["name"]: m["_look"].get("profile") or {} for m in rows}
 	speeds = {m["name"]: m["_runner"].get("speed") or profiles[m["name"]].get("speed") or 1 for m in rows}
 	disks = {name: p.get("sync_ms") for name, p in profiles.items()}
-	out = {"start": [], "cancel": {}, "why": {}, "kind": {}, "moved": {}}
+	out = {"start": [], "cancel": {}, "why": {}, "kind": {}, "moved": {}, "drain": {}}
 	states = {j["id"]: j["state"] for j in state["jobs"]}
 	taken, held_for = set(), {}
 	short = None	# (machine, job): the memory there waits for this overdue background job
@@ -479,6 +517,15 @@ def plan(state, rows, cfg, now=None, history=None):
 		else:
 			waiting.append(job)
 	sequence, planned = _ordered([weighted(j, history) for j in waiting], rows, history, speeds, disks, cfg, now, state)
+	line = sorted(sequence, key=lambda j: _line(j, cfg, now))
+	place = {j["id"]: at for at, j in enumerate(line)}
+	claims = _claims(line, rows, history, speeds, disks, cfg, now, state)
+
+	def claimed(job, name):
+		"""The job ahead of JOB for which the machine NAME runs empty, or None."""
+		first = claims.get(name)
+		return first if first and place[first["id"]] < place[job["id"]] else None
+
 	for job in sequence:
 		number = job["id"]
 		allowed = [m for m in rows if not why_never(declared(job), m)]
@@ -493,8 +540,13 @@ def plan(state, rows, cfg, now=None, history=None):
 			kept = _kept(state, job, m, now, seconds) if waited < cfg["starve_minutes"] * 60 else None
 			first = held_for.get(m["name"])
 			room = _no_room(alone(job, m), m, cfg)
+			ahead = claimed(job, m["name"])
+			# a gap is filled only by a job which is over, by its named time and its runs, before the last running one is by its
+			fills = bool(m["_held"] or m["_background"]) and now + max((job.get("minutes") or 60) * 60, seconds if real else 0) <= _named_end(m, now)
 			# the drained machine is named only where the job would have room without that: else the true reason is recorded
-			if first and not room and not _passes(job, seconds, real, first, m, history, speeds, cfg, now):
+			if ahead and not room and not fills:
+				why = "held", "keeps room for job %d" % ahead["id"]
+			elif first and first["id"] != number and not ahead and not room and not _passes(job, seconds, real, first, m, history, speeds, cfg, now):
 				why = "held", "keeps room for job %d" % first["id"]
 			elif short and short[0] == m["name"] and not room:	# only background jobs come after it
 				why = "held", "keeps memory for job %d" % short[1]
@@ -514,7 +566,7 @@ def plan(state, rows, cfg, now=None, history=None):
 		if free and not cfg["in_order"]:
 			soonest = min(end for end, _, _ in free)
 			for m in allowed:
-				if m["last_resort"] and m not in usable and m["name"] not in taken and m["name"] not in held_for and (not short or short[0] != m["name"]) and not m["_held"] and not _no_room(alone(job, m), m, cfg):
+				if m["last_resort"] and m not in usable and m["name"] not in taken and m["name"] not in held_for and not claimed(job, m["name"]) and (not short or short[0] != m["name"]) and not m["_held"] and not _no_room(alone(job, m), m, cfg):
 					seconds, real = estimate.estimate(history, job, m["name"], speeds, disks)
 					quiet = (m["_look"].get("load1") or 0) < m["max_load"] / 2
 					if real and quiet and all(r for _, r, _ in free) and (seconds < 300 or disk_heavy) and seconds < (soonest - now) * 0.5:
@@ -538,6 +590,8 @@ def plan(state, rows, cfg, now=None, history=None):
 				                                                    reason or "it ends first there")
 			out["start"].append((number, best["name"]))
 			taken.add(best["name"])
+			for name in [n for n, first in claims.items() if first is job]:	# it runs now: it keeps no machine
+				del claims[name]
 			continue
 		out["why"][number] = "; ".join(texts) or "only a last-resort machine may take it, not yet"
 		out["kind"][number] = kinds[0] if kinds else "place"
@@ -554,12 +608,16 @@ def plan(state, rows, cfg, now=None, history=None):
 			continue
 		# a job which asks for a whole machine must not be passed for ever: one machine at a time drains for it, while few jobs wait
 		few = not cfg["drain_when_waiting"] or len(waiting) < cfg["drain_when_waiting"]
-		if waited >= cfg["starve_minutes"] * 60 and (few or waited >= DRAIN_AFTER) and not held_for:
+		# behind other jobs in line: it drains a machine only after a long wait
+		if waited >= cfg["starve_minutes"] * 60 and (few or waited >= DRAIN_AFTER) and not held_for and not any(j["id"] == number for j in claims.values()):
 			# only where running jobs stand before it: their end can make room, an idle machine only waits, and their end
 			# changes nothing about the power or the disk
 			found = [m for m in usable if on(job, m)["cpus"] >= m["cpus"] and (m["_held"] or m["_background"])
-			         and m["state"] in ("online", "busy", "over_limit") and blocked_on.get(m["name"]) not in ("power", "disk")]
+			         and m["name"] not in claims and m["state"] in ("online", "busy", "over_limit") and blocked_on.get(m["name"]) not in ("power", "disk")]
 			if found:
 				m = min(found, key=lambda m: _empties(m, history, speeds, now) or float("inf"))
 				held_for[m["name"]] = job
+	started = {number for number, _ in out["start"]}
+	out["drain"] = {name: j["id"] for name, j in list(held_for.items()) + list(claims.items())
+	                if j["id"] not in started and any(m["name"] == name and (m["_held"] or m["_background"]) for m in rows)}
 	return out

@@ -1,4 +1,4 @@
-"""Headless Chrome check of the dashboard panel "Projects": the rows at 1280 and 390 px in both themes, the checkbox with its question, and
+"""Headless Chrome check of the dashboard panel "Projects": the rows at 1280 px in both themes, the checkbox with its question, and
 what is saved. A fake git answers for the folders. Skips without Node, Chrome or the CDN libraries.
 SMK_PROJECTS_SCREENSHOTS=DIR keeps pictures of the panel and the question (`WIDTH-THEME-NAME.png`)."""
 import json
@@ -132,7 +132,7 @@ try {
   await send('Page.navigate', { url });
   for (let t = 0; t < 20000 && loads < 1; t += 100) await sleep(100);
   if (!await waitFor(`!!window.Alpine && !!window.bootstrap && !!window.echarts`, 15000)) { console.log('NOCDN libraries did not load'); }
-  else for (const theme of ['dark', 'light']) for (const [w, h] of [[1280, 900], [390, 844]]) await panel(w, h, theme);
+  else for (const theme of ['dark', 'light']) for (const [w, h] of [[1280, 900]]) await panel(w, h, theme);
 } catch (e) {
   console.log('FAIL projects browser run | ' + e.message);
 } finally {
@@ -166,7 +166,7 @@ def _page(node):
 	with open(config, encoding="utf-8") as f:
 		settings = json.load(f)
 	projects = {}
-	for key, name, folder, git, answer in (("one", "First project", "a-folder-with-a-rather-long-name-to-wrap-on-a-phone/and-another-part", "read-only",
+	for key, name, folder, git, answer in (("one", "First project", "a-folder-with-a-rather-long-name-to-wrap-in-the-row/and-another-part", "read-only",
 	                                        "2026-01-02T03:04:05+00:00"), ("denied", "Second", "second", "deny", "")):
 		path = os.path.join(tmp, folder)
 		os.makedirs(os.path.join(path, ".git"))

@@ -357,10 +357,10 @@ class Panel(unittest.TestCase):
 	def test_broken_file_keeps_the_page(self):
 		"""A broken kit file is an error entry of this panel only; the other panels of the same read answer."""
 		self.config.write_bytes(b"{ broken")
-		panels = self.api("GET", "/panels?ids=projects,locks,ledger")["panels"]
+		panels = self.api("GET", "/panels?ids=projects,sqlite,ledger")["panels"]
 		self.assertIn("not readable", panels["projects"]["error"])
-		self.assertEqual(["data" in panels[p] for p in ("locks", "ledger")], [True, True])
-		self.api("GET", "/panels?ids=locks,nothing", expected=404)
+		self.assertEqual(["data" in panels[p] for p in ("sqlite", "ledger")], [True, True])
+		self.api("GET", "/panels?ids=sqlite,nothing", expected=404)
 
 	def test_older_file_cannot_be_opened(self):
 		"""An older .claude file that cannot be opened counts as absent."""
@@ -487,7 +487,7 @@ class Page(unittest.TestCase):
 			self.assertIn(text, page)
 		for text in ("box.checked = row.git === 'commit';", "this.askConfirm('Commit and push', 'SMK will commit and push in ' + row.name + ' (' + row.path + ').'",
 		             "server_id: this.meta.server_id, project: row.key, commit: on, stamp",
-		             "this.showProjects(data.rows);", "'test-timings', 'ledger', 'projects'];",
+		             "this.showProjects(data.rows);", "'speed', 'ledger', 'projects'];",
 		             "{ id: 'projects', title: 'Projects' }"):
 			self.assertIn(text, app)
 

@@ -159,9 +159,19 @@ def outside_rows():
 	return sorted(rows, reverse=True)
 
 
-def outside():
-	"""`outside`: print what lies outside .smk, by size."""
+def outside(apply=False):
+	"""`outside [--apply]`: print what lies outside .smk, by size, and what may go of it; APPLY (master only) deletes that."""
+	from smk.session import git_gate
+	from smk.upkeep import job_done
+
 	rows = outside_rows()
+	if apply:
+		with git_gate.master_only("outside --apply"):	# the check only: each removal takes this lock itself
+			pass
 	for size, path, kind in rows:
 		print("%10s  %-18s %s" % (_mb(size), kind, path))
+		for line in job_done.old_folder(path, kind, apply):
+			print("              %s" % line)
+	if rows and not apply:
+		print("plan only, nothing was changed; --apply deletes what would be removed")
 	print("outside .smk: %d folder(s), %s" % (len(rows), _mb(sum(r[0] for r in rows))))

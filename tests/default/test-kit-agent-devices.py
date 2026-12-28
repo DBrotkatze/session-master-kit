@@ -160,10 +160,6 @@ class AgentDevices(unittest.TestCase):
 		ctx = api_panels._panel_context(live, None)["context"]
 		self.assertEqual({a["name"]: a["devices"] for a in ctx["subagents"]}, {"verify": ["Test box"], "second": ["Test box", "tablet"]})
 		self.assertEqual(api_panels._panel_tasks(live, None)["open"][0]["devices"], ["Test box", "tablet"])
-		panel = json.loads(json.dumps(api_panels._panel_processes(live, None)))
-		self.assertEqual(panel["rows"][0]["devices"], ["Test box"])
-		self.assertEqual(panel["busy_devices"], [{"device": "Test box", "agents": ["second", "verify"]}, {"device": "tablet", "agents": ["second"]}])
-		self.assertNotIn("guest@", json.dumps(panel))
 		self.rows.pop()
 		self.assertEqual(D.live_snapshot()["procs"][0]["devices"], [])
 		self.assertNotIn("devices", M.read_procs()[0])

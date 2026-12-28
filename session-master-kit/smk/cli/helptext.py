@@ -84,7 +84,7 @@ kit-folder file wins per key), see INSTRUCTIONS.md.
 	"q-topic": """python3 -I session-master-kit/master.py q-topic [--project NAME] | q-topic N "LABEL" [--new-topic] | q-topic --merge OLD NEW [--project NAME]  # list every topic ever used (questions, last use, two titles), set the topic of a question ("" removes it), or merge two existing topics of one project
   Topic: REUSE a topic of the project (q-topic lists them); --new-topic only when none fits, never to reword one""",
 	"q-read": """python3 -I session-master-kit/master.py q-read N [--undo]  # mark the latest master message read or unread""",
-	"q-merge": """python3 -I session-master-kit/master.py q-merge OPEN MERGED | q-split N [--title T] [--newlines] [--] "TEXT" | q-similar N [M "REASON" | M --remove]   # master-only. q-merge: question MERGED is closed as merged and read in OPEN (same project; no undo); tasks which waited for it wait for OPEN. q-split: a new question with the conversation of N and TEXT, asked of the author; N stays. q-similar: list the questions offered for a merge with N, or name one with a reason""",
+	"q-merge": """python3 -I session-master-kit/master.py q-merge OPEN MERGED | q-split N [--title T] [--newlines] [--] "TEXT" | q-similar N [M "REASON" | M --remove]   # master-only. q-merge: question MERGED is closed as merged and read in OPEN (same project; no undo); tasks which waited for it wait for OPEN. q-split: a new question with the conversation of N and TEXT, asked of the author; N stays. q-similar: list the questions offered for a merge with N, or name one with a reason. Not listed: questions last updated more than 7 days before the oldest of N and its merged ones""",
 	"q-show": """python3 -I session-master-kit/master.py q-show N [--full] | t-show N | q-history N | t-history N | t-reopen N | t-trace N [--md|--json] | ledger-stats | ledger-import   # 9.9.0: append-only ledger (docs/ledger.jsonl) is the source of truth; the .md files are views""",
 	"state-rebuild": """python3 -I session-master-kit/master.py state-rebuild --to FOLDER   # write the state folder files back from the facts in the ledger (session totals, compactions, restarts, settings, daily refusals and savings) into FOLDER, which is new or empty and not the live state folder; messages are not recorded, so the inbox starts empty; lock and process list start empty. Before recording, keys, tokens, passwords and e-mail addresses were masked by pattern, and the values of the collecting process's variables with secret names exactly""",
 	"ledger-copies": """python3 -I session-master-kit/master.py ledger-copies [--check | --restore OUT [--only KEY]]   # master-only: compare the ledger copy in every project folder with the ledger and add what is missing, then write the task and question lists of every project (setting tooling.project_history)
@@ -108,7 +108,7 @@ kit-folder file wins per key), see INSTRUCTIONS.md.
                                                # t-add --category C --batch ID; t-done --outcome O [--superseded-by N] [--duplicate-of N];
                                                # t-reopen N --reason R; q-add --task N[,N] --agent JOB --session NAME --model ID --source S --category C --blocks N
                                                # --batch ID; q-asked N --reason TEXT; q-answer N TEXT --type default-ok|option|free-text|superseded""",
-	"report": """python3 -I session-master-kit/master.py report [--daily|--weekly|--monthly|--days D] [--by task|category|kind|model|kit|activity|tool|file|questions|estimates] [--metric tokens|time|usd] [--top N] [--md]
+	"report": """python3 -I session-master-kit/master.py report [--daily|--weekly|--monthly|--days D] [--by task|category|kind|model|provider|kit|activity|tool|file|questions|estimates] [--metric tokens|time|usd] [--top N] [--md]
                                                # 10.2.0: what consumes tokens / time / spend; trend vs the previous D days; --md writes a file
 python3 -I session-master-kit/master.py report --baseline FROM..TO --current FROM..TO
                                                # Compare usage and context by kind over two UTC date ranges (exclusive ends).""",
@@ -121,7 +121,7 @@ python3 -I session-master-kit/master.py report --baseline FROM..TO --current FRO
 	"brief-check": """python3 -I session-master-kit/master.py brief-check JOB [--file FILE]   # exit 1 for <placeholders>; warn about missing copies and Git blocked for agents""",
 	"brief-launch": """python3 -I session-master-kit/master.py brief-launch JOB [--file FILE] [--provider P] [--length short|long]   # run brief-check, register a ready brief, print Agent input""",
 	"disk-use": """python3 -I session-master-kit/master.py disk-use [--json]   # what deleting each job folder in .smk would free""",
-	"outside": """python3 -I session-master-kit/master.py outside   # work files that lie outside .smk, by size""",
+	"outside": """python3 -I session-master-kit/master.py outside [--apply]   # work files outside .smk, by size; the plan of what may go (a closed job's unchanged copy and temporary folder), --apply deletes it (claimed master)""",
 	"exclude-check": """python3 -I session-master-kit/master.py exclude-check   # is .smk out of backup, file index and editors; exit 1 when something is open""",
 	"keep-list": """python3 -I session-master-kit/master.py keep-list [--names]   # 9.6.0: jobs no cleanup may delete (named in an OPEN question; status says NOT installed / ready to install / waiting)""",
 	"close-status": """python3 -I session-master-kit/master.py close-status --all "REASON" [--min-hours 24] [--dry]   # 9.7.0: close every --list row quiet that long""",
@@ -137,7 +137,6 @@ python3 -I session-master-kit/master.py archive --orphaned-before YYYY-MM-DD [--
                                                # It may delete job work folders unless you use --keep-dir.""",
 	"start-load": """python3 -I session-master-kit/master.py start-load [--agents] [--days N]    # 9.7.0: chars / ~tokens of every file loaded at session start (CLAUDE.md chain, handover, hard rules, skills, memory index) + total""",
 	"handover-refresh": """python3 -I session-master-kit/master.py handover-refresh [--preview|--add-block] # generate sections or opt in to an automatic summary""",
-	"ci-timings-import": """python3 -I session-master-kit/master.py ci-timings-import JOBS.json [JOBS.json ...] # add exported CI job durations to the dashboard""",
 	"archive-state": """python3 -I session-master-kit/master.py archive-state [--older-than DAYS] [--dry-run] [--only inbox,ledger,stats,procs,files]   # master-only: move old closed records into archive/""",
 	"agent-hook": """python3 -I session-master-kit/master.py agent-hook   # PostToolUse hook on the Agent tool: auto agent-add (fails open)""",
 	"stop-hook": """python3 -I session-master-kit/master.py stop-hook    # Stop hook: question to the user without a Q<n> -> reminder (fails open)""",
@@ -188,6 +187,11 @@ python3 -I session-master-kit/master.py archive --orphaned-before YYYY-MM-DD [--
                                                # takes `diff -ruN` patches; copies.keep_both files merge; --dry-run writes nothing
                                                # a patch with start versions (NAME.start/ beside NAME.patch) is merged three-way when its
                                                # hunks do not fit; a conflict writes nothing, --into NEWDIR writes markers for one agent""",
+	"job-patch": """python3 -I session-master-kit/master.py job-patch base JOB SOURCE | make JOB [FILE.patch] | check JOB
+                                               # a job's patch hand-over: `base` copies SOURCE to base/ and tree/ in the job's work
+                                               # folder and records a fingerprint of base/; `make` writes the patch (-p1) and checks
+                                               # it; merge-copies and agent-done refuse a changed base/ or a patch that is missing,
+                                               # empty, does not apply to base/ or does not give tree/""",
 	"merge-check": """python3 -I session-master-kit/master.py merge-check TARGET PATCH...
                                                # lines of the patches which TARGET lost (a report; the exit code is 0)""",
 	"merge-memory": """python3 -I session-master-kit/master.py merge-memory list | show ID | forget ID | learn NEWDIR RESULT

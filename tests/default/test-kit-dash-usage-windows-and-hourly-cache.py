@@ -31,11 +31,6 @@ def test_b1_bars_are_calendar_days():
 	assert 6 * 24 < sum(b["input"] for b in rolled) <= 7 * 24
 
 
-def test_b7_excess_over_window_reported():
-	"""Source check: the excess of the agent rows over the usage window is computed (the API panel carries it as `over_window`)."""
-	assert "by_agent_over_window" in open(os.path.join(os.path.dirname(DM.__file__), "smk", "dashboard", "metrics_windows.py"), encoding="utf-8").read()
-
-
 def test_b8_hourly_cache_keyed_by_inputs():
 	"""A changed stats row list is not served from the cached hourly buckets."""
 	DM._HOURLY_CACHE.clear()

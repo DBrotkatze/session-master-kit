@@ -4,6 +4,7 @@ the master belongs to the agent and `master.py listen` reports its end together 
 Only for a host that an ended background call wakes (MASTER_WAKE "background"): elsewhere nothing would tell the master."""
 import glob
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -25,6 +26,8 @@ def take():
 	job, note = os.environ.pop(ENV, None), os.environ.pop(NOTE_ENV, None)
 	if job:
 		_state.update(detached=True, job=job, note=note)
+		if hasattr(signal, "SIGHUP"):
+			signal.signal(signal.SIGHUP, signal.SIG_IGN)	# inherited by the agent: the end of the host program does not end it
 	return _state["detached"]
 
 

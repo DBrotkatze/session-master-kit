@@ -47,11 +47,6 @@ def _panel_context(snap, _args):
 	return {"master": master, "context": ctx}
 
 
-def _panel_efficiency(snap, _args):
-	"""Totals, cache efficiency and usage windows."""
-	return {"totals": snap.get("totals") or {}, "usage_windows": snap.get("usage_windows") or {}}
-
-
 def _models_view(pc):
 	"""(model names, note) of a provider, from the provider availability text (built-in tier maps included)."""
 	text = render._render_provider_model_availability(pc)
@@ -140,35 +135,6 @@ def _panel_providers(snap, _args):
 		rows.append(pc)
 	return {"settings": settings, "providers": rows,
 	        "by_provider": snap.get("by_provider") or {}, "usage_windows": snap.get("usage_windows") or {}}
-
-
-def _panel_task_groups(snap, _args):
-	"""Token use per task group."""
-	return {"rows": snap.get("tokens_by_task_group") or [], "totals": snap.get("token_totals") or {}}
-
-
-def _panel_agents(snap, _args):
-	"""Token use per agent plus the totals over each window."""
-	return {"rows": snap.get("tokens_by_agent") or [], "over_window": snap.get("tokens_by_agent_over_window") or {}}
-
-
-def _panel_refusals(_snap, _args):
-	"""Show locally recorded command and tool refusals by agent."""
-	return {"groups": shared.submod("run_history").refusal_groups(shared.PC.state_files(), shared.M.STATE, _snap.get("_project_id"))}
-
-
-def _panel_test_timings(_snap, _args):
-	"""Show test pack results and CI job durations from the local history."""
-	return {"rows": shared.submod("run_history").timings(shared.PC.state_files(), shared.M.STATE, _snap.get("_project_id"))}
-
-
-def _panel_activities(snap, _args):
-	"""Activity weights per model ("all" = every model) and range (24h, 7d, 30d, all) as [{name, weight}]."""
-	ranges = snap.get("activity_ranges") or {"": {"all": snap.get("by_activity") or []}}
-	data = {}
-	for model, by_range in ranges.items():
-		data[model or "all"] = {rng: [{"name": n, "weight": w} for n, w in rows or []] for rng, rows in (by_range or {}).items()}
-	return {"models": ["all"] + sorted(m for m in data if m != "all"), "ranges": ["24h", "7d", "30d", "all"], "data": data}
 
 
 def _task_models(t):
@@ -425,51 +391,6 @@ def _panel_notes(snap, _args):
 	"""Self-improvement notes, the provider self-test result and the master fence (needed to comment)."""
 	return {"notes": snap.get("improvement_notes_detail") or [], "self_test": snap.get("provider_self_test") or {},
 	        "fence": (snap.get("master") or {}).get("fence_token")}
-
-
-def _chat_rows():
-	"""The open chats and their sub-agents as rows of the Processes panel, looked up only when that panel is asked for."""
-	from smk.session import chats
-	rows = []
-	for chat in chats.live_chats():
-		common = {"source": "chat", "owner": "", "devices": [], "status": "",
-		          **({"project_id": chat["project_id"]} if shared.M.PROJECTS else {})}
-		if not chat["master"]:
-			rows.append(dict(common, kind="chat", name=chat["name"], state="RUNNING" if chat["working"] else "WAITING",
-			                 what=("working" if chat["working"] else "idle") + ", " + chats.chat_facts(chat)))
-		rows += [dict(common, kind="agent", name="\u21b3 " + agent["name"], native_key=agent["sid"],
-		              state="RUNNING" if agent["working"] else "DONE",
-		              what="sub-agent of " + ("the master chat " if chat["master"] else "") + chat["name"] + ", "
-		                   + chats.agent_facts(chat, agent)) for agent in chat["agents"]]
-	return rows
-
-
-def _with_chats(rows):
-	"""ROWS and the chat rows. A provider's own observation of a listed sub-agent gives way; a registration stays instead."""
-	chats = _chat_rows()
-	listed = {row["native_key"] for row in chats if "native_key" in row}
-	registered = {row.get("native_id") for row in rows if row.get("source") != "native" and row.get("native_id")}
-	return ([row for row in rows if row.get("source") != "native" or row.get("native_id") not in listed]
-	        + [row for row in chats if row.get("native_key") not in registered])
-
-
-def _panel_processes(snap, _args):
-	"""Registered processes and agents, grouped by busy device after project filtering."""
-	rows = _with_chats(list(snap.get("procs") or []))
-	if key := snap.get("_project_id"):	# the chats are read after the snapshot was filtered
-		rows = [row for row in rows if row.get("source") != "chat" or row.get("project_id", "home") == key]
-	busy = {}
-	for row in rows:
-		for device in row.get("devices", []):
-			busy.setdefault(device, []).append(row["name"])
-	return {"rows": rows, "busy_devices": [{"device": d, "agents": sorted(names)} for d, names in sorted(busy.items())],
-	        "verification": snap.get("verification")}
-
-
-def _panel_locks(snap, _args):
-	"""File locks as [{path, owner, pid}]."""
-	locks = snap.get("file_locks") or {}
-	return {"rows": [dict(path=p, owner=(v or {}).get("owner"), pid=(v or {}).get("pid"), project_id=(v or {}).get("project_id", "home")) for p, v in sorted(locks.items())]}
 
 
 def _sqlite_in_memory(db):

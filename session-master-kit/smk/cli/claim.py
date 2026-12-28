@@ -24,6 +24,12 @@ def claim(name):
 	me, start, prov, prev = master_lock.take_lock(name)
 	facts.note(home.STATE, facts.RESTARTS, {"what": "master", "name": name, "pid": me, "fence": master_lock.current_fence_token()})
 	ignored_values.show(home.CONFIG, home.STATE)
+	held = []
+	try:	# before the services start: the queue's next look sees the rows as this master has them
+		from smk.jobqueue import starts
+		held = starts.resume()
+	except Exception as ex:
+		print("Agent jobs in the queue: not looked at (%s)" % ex)
 	for p in prev:
 		# a resumed/restarted session keeps its pid but ListAgents may show it under ANOTHER name than the one it claimed with; match it by pid/socket (cross-session messages show from="uds:<socket>"), archive it by session id.
 		title = P.session_title(p.get("pid"), p.get("provider") or P.DEFAULT_PROVIDER) or p.get("title") or ""
@@ -69,7 +75,7 @@ def claim(name):
 		print(other)
 	try:
 		from smk.jobqueue import cli as queue_cli
-		line = queue_cli.claim_line()
+		line = queue_cli.claim_line(held)
 		if line:
 			print(line)
 	except Exception as ex:

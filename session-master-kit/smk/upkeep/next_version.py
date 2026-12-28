@@ -15,7 +15,7 @@ import time
 from smk.base import flat
 from smk.base import platform_compat as PC
 from smk.base.errors import KitError
-from smk.copies import joining
+from smk.copies import job_patch, joining
 from smk.copies import patches as P
 
 USAGE = "usage: master.py next show | add PATCH | reset  [--project KEY]"
@@ -231,7 +231,7 @@ def _job_patches(work, since):
 		names = sorted(os.listdir(work))
 	except OSError:
 		return []
-	paths = [os.path.join(work, n) for n in names if n.endswith(".patch") and n != "unmerged.patch"]
+	paths = [os.path.join(work, n) for n in names if n.endswith(".patch") and n != job_patch.RESERVED]
 	return [p for p in paths if os.path.isfile(p) and (since is None or os.path.getmtime(p) >= since)]
 
 
@@ -254,6 +254,12 @@ def _candidates(job, work, project):
 def at_agent_done(job, project, work, since=None):
 	"""Save the start versions of the job's patches and join its patch to the next version; return the report lines."""
 	found = _job_patches(work, since) if work else []
+	try:
+		known = job_patch.record(job, work) if found else None
+	except ValueError as ex:
+		return ["next: %s: none joined: %s" % (job, ex)]
+	if known:	# the checked patch of `job-patch make`, no other
+		found = [p for p in found if os.path.basename(p) == known.get("patch")]
 	if not found:
 		return []
 	out = []

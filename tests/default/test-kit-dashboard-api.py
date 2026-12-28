@@ -149,7 +149,7 @@ class Routes(unittest.TestCase):
 		"""All project controls can persist distinct digests and can reset to All together."""
 		route = "/view-settings"
 		panels = self.client.api._PROJECT_PANELS
-		self.assertEqual(len(panels), 15)
+		self.assertEqual(len(panels), 6)
 		opts = {p: {"project": {"sha256": "%064x" % n}} for n, p in enumerate(sorted(panels))}
 		self.call("PATCH", route, {"layout": {"opts": opts}})
 		self.assertEqual(self.call("GET", route)["layout"]["opts"], opts)
@@ -167,7 +167,7 @@ class Routes(unittest.TestCase):
 		self.assertCountEqual(ids, self.client.api._PROJECT_PANELS)
 		self.assertIn("setGlobalProject($event.target.value)", html)
 		self.assertIn("syncProjectSelect($el, p.id)", html)
-		for panel in set(ids) - {"usage-recent", "usage-history"}:
+		for panel in set(ids) - {"usage-recent"}:
 			self.assertIn("syncProjectSelect($el, '%s')" % panel, html)
 
 	def test_view_settings_keep_valid_siblings(self):
@@ -948,6 +948,15 @@ class Routes(unittest.TestCase):
 			collect.assert_not_called()
 			with self.assertRaisesRegex(AssertionError, "collected panels"):
 				server.main(["--json"])
+
+	def test_json_without_internal_keys(self):
+		"""`--json` prints the snapshot without the keys which start with "_": they are for the server and may hold bytes."""
+		from smk.dashboard import server
+		found = {"context": {}, "_stats_rows": [{"raw": b"x"}], "_sources": [b"y"]}
+		with patch.object(server.snapshot, "collect_snapshot", return_value=found), \
+		     patch.object(server.shared, "_load"), patch("sys.stdout", new_callable=io.StringIO) as out:
+			self.assertEqual(server.main(["--json"]), 0)
+		self.assertEqual(json.loads(out.getvalue()), {"context": {}})
 
 	def test_pending_asset_bytes(self):
 		"""A CRLF asset is served byte for byte until the install is complete."""

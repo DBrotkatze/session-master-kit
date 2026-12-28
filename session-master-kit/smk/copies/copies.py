@@ -65,7 +65,7 @@ from smk.project import agent_env
 from smk.base import platform_compat as PC
 from smk.base.errors import KitError
 # Keep the merge helpers available through the existing copies entry point.
-from smk.copies import joining, merge_memory
+from smk.copies import job_patch, joining, merge_memory
 from smk.copies.merge import (
 	BASE_TEXT_MAX, DIFF_COST_MAX, CONFLICTS_SHOWN, CONFLICT_ROWS, CONFLICT_WIDTH,
 	MARK_OURS, MARK_SEP, MARK_THEIRS, _TOKEN, _WORD,
@@ -652,6 +652,27 @@ def source_advance_warning(job, entry):
 
 
 def make_copy(job, source=None, dest=None, *, exclude=(), locked=False):
+	"""_make_copy under the job's copy lock, so that no clean-up of an earlier copy removes the base data of this one. LOCKED: the caller
+	holds the state lock, which a holder of the copy lock may wait for, so a busy copy lock is not waited for."""
+	def make():
+		return _make_copy(job, source, dest, exclude=exclude, locked=locked)
+
+	if not JOB_NAME.match(job):
+		return make()	# refused there
+	os.makedirs(os.path.join(copies_dir(), "base"), exist_ok=True)
+	lock = PC.state_files().locked(os.path.join(copies_dir(), "base", job), 0 if locked else COPY_LOCK_WAIT)
+	try:
+		lock.__enter__()
+	except OSError as ex:
+		sys.stderr.write("copy: %s: the copy is in use by a merge, a refresh or a clean-up; repeat (%s)\n" % (job, ex))
+		return 1
+	try:
+		return make()
+	finally:
+		lock.__exit__(None, None, None)
+
+
+def _make_copy(job, source, dest, *, exclude, locked):
 	"""Copy the folder SOURCE into DEST for agent JOB and register it; return the exit code.
 
 	An existing registered copy is reported and kept (the command is idempotent). An existing folder at DEST that is not the
@@ -1245,6 +1266,10 @@ def merge_one(job, target, argv, opts, reg, out):
 			out("%s: %s" % (job, text))
 
 	info = copy_info(job, reg)
+	if not opts["force"]:
+		why = job_patch.problem(job, job_patch.work_of(job))
+		if why:
+			raise MergeStop("%s: patch refused: %s. After your own check, --force merges the copy" % (job, why))
 	warning = source_advance_warning(job, reg[job])
 	if warning:
 		out(warning)

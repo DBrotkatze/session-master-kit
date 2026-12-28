@@ -1,5 +1,4 @@
-"""The four example plugins of the older kit (task_progress, master_notes, fast_handover, host_telemetry), copied unchanged into a project of
-this kit, give the same exit codes, outputs and state files as in a project of the older kit. `plugins` and `plugins --check` of this kit add
+"""The example plugins of the older kit (those of PLUGINS which it has), copied unchanged into a project of this kit, give the same exit codes, outputs and state files as in a project of the older kit. `plugins` and `plugins --check` of this kit add
 `NOTE` lines that name the uses of the old master.py; those lines are dropped before the comparison and checked on their own.
 
     SMK_OLD_KIT=<checkout root or kit folder of an older kit> python3 -I tests/integration/check_old_plugins.py
@@ -15,6 +14,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
 	sys.path.insert(0, HERE)
 import check_project_layouts as L  # noqa: E402
+from check_old_kit_commands import EXTRA_NORM  # noqa: E402
 from itlib import wrap as _wrap  # noqa: E402
 
 PLUGINS = ("task_progress", "master_notes", "fast_handover", "host_telemetry")
@@ -47,6 +47,8 @@ def _compare(old_root, say=print):
 	"""Run STEPS with the plugins in the older kit and in this kit; return the number of differences."""
 	old_kit = L.kit_folder(old_root)
 	src = _old_plugins_dir(old_kit)
+	present = [p for p in PLUGINS if os.path.isfile(os.path.join(src, p + ".py"))]
+	assert present, "none of the plugins %s in %s" % (", ".join(PLUGINS), src)
 	with open(os.path.join(old_kit, "VERSION"), encoding="ascii") as f:
 		flat_plugins = f.read().strip() == "11.9.0"
 	saved = L.STEPS, L.fixture, L.env_for, L.norm, L.tree, L.run_layout
@@ -69,7 +71,7 @@ def _compare(old_root, say=print):
 		"""The layout of check_project_layouts plus the unchanged plugin files."""
 		proj, extras, kit = real_fixture(name, base, kit_src, kind)
 		os.makedirs(os.path.join(kit, "plugins"), exist_ok=True)
-		for p in PLUGINS:
+		for p in present:
 			shutil.copy(os.path.join(src, p + ".py"), os.path.join(kit, "plugins", p + ".py"))
 		return proj, extras, kit
 
@@ -82,7 +84,7 @@ def _compare(old_root, say=print):
 
 	def norm(text, base):
 		"""Normalise variable system readings and installation identifiers."""
-		for pat, repl in VARIABLE:
+		for pat, repl in VARIABLE + EXTRA_NORM:
 			text = pat.sub(repl, text)
 		return real_norm(text, base)
 
@@ -101,7 +103,7 @@ def _check():
 	lines = []
 	total = _compare(L.older_kit(), lines.append)
 	assert not total, "\n".join(lines)
-	return "%d steps with %d unchanged plugins of the older kit, output and state folders equal" % (len(STEPS), len(PLUGINS))
+	return "%d steps with the unchanged plugins of the older kit, output and state folders equal" % len(STEPS)
 
 
 _run = _wrap(_check)

@@ -44,7 +44,7 @@ badge = badge[:badge.index("</span></span>") + 14] if "</span></span>" in badge 
 pos = [badge.find(x) for x in ("meta.kit_version", "meta.repository_url", "generatedAt")]
 ok(all(p >= 0 for p in pos) and pos == sorted(pos), "header badge order: kit version, repository link, time")
 ok('x-text="meta.repository_url"' in badge and 'target="_blank"' in badge and 'rel="noopener"' in badge, "repository link: label = address, new tab, noopener")
-ok("id: 'usage-recent', title: 'Token Usage 1'" in APP and "id: 'usage-history', title: 'Token Usage 2'" in APP, "panel titles Token Usage 1 and Token Usage 2")
+ok("id: 'usage-recent', title: 'Token Usage'," in APP and "usage-history', title" not in APP, "one token panel, named Token Usage")
 ok("this.opt('context', 'inboxLimit', 50)" in APP and "setOpt('context','inboxLimit'" in PAGE and "setInboxLimit(" in PAGE,
    "number of messages shown: saved setting in the panel options and in the dialog, default 50")
 ok('class="btn btn-link btn-sm p-0 align-baseline text-decoration-underline inbox-link"' in PAGE and "openInbox()" in PAGE and "'inbox unread '" in PAGE,

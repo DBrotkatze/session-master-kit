@@ -60,10 +60,9 @@ def _add_task(title, description="", importance="medium", est="", category="", p
 	)
 
 	register = shared.TP is not None and clean_est and "t-reg" in getattr(shared.TP, "_smk_progress_commands", ("t-reg",))
+	cmd = [sys.executable, "-I", master_py, "t-reg" if register else "t-add", "--title", clean_title]
 	if register:
-		cmd = [
-			sys.executable, "-I", master_py, "t-reg",
-			"--title", clean_title,
+		cmd += [
 			"--est", clean_est,
 			"--importance", clean_imp,
 			"--state", "idle",
@@ -71,20 +70,12 @@ def _add_task(title, description="", importance="medium", est="", category="", p
 			"--by", "dashboard",
 			"--note", triage_note,
 		]
-		if clean_cat:
-			cmd += ["--category", clean_cat]
-		if clean_only:
-			cmd += ["--only-provider", clean_only]
 	else:
-		cmd = [
-			sys.executable, "-I", master_py, "t-add",
-			"--title", clean_title,
-			"--source", "dashboard",
-		]
-		if clean_cat:
-			cmd += ["--category", clean_cat]
-		if clean_only:
-			cmd += ["--only-provider", clean_only]
+		cmd += ["--source", "dashboard"]
+	if clean_cat:
+		cmd += ["--category", clean_cat]
+	if clean_only:
+		cmd += ["--only-provider", clean_only]
 	if clean_prov or clean_model:
 		cmd += ["--pref-provider", clean_prov, "--pref-model", clean_model]
 	if not register:

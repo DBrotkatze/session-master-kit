@@ -171,6 +171,7 @@ def norm(text, base):
 		text = re.sub(r"; kit " + re.escape(version) + r"(?=\)|\n|$)", "; kit <KIT_VERSION>", text)
 		text = text.replace("\n  " + version.ljust(10) + " ", "\n  <KIT_VERSION> ")
 		text = text.replace('"kit": "' + version + '"', '"kit": "<KIT_VERSION>"')
+		text = text.replace('"kit":"' + version + '"', '"kit":"<KIT_VERSION>"').replace('"kit_version": "' + version + '"', '"kit_version": "<KIT_VERSION>"')
 	for root in sorted({base, os.path.realpath(base), os.path.normcase(base), os.path.normcase(os.path.realpath(base))}, key=len, reverse=True):
 		for form in (root, json.dumps(root)[1:-1], root.replace(os.sep, "/")):	# plain, escaped as in JSON files (Windows backslashes), forward slashes
 			text = text.replace(form, "<R>")
@@ -189,7 +190,9 @@ def trace_end(err):
 
 def side_file(rel):
 	"""True for the running files and the side files (locks, hashes, backups): their place depends on the version."""
-	return rel.startswith(("pycache/", ".state/", "machine/files/")) or rel.endswith((".flock", ".views.json", ".bak", ".decision-exports.json"))
+	if any(x in "/" + rel for x in ("/server-start/", "/server-requests/", "/ledger-lock-")):	# one per server start, answers under random names, wait times
+		return True
+	return rel.startswith(("pycache/", ".state/", "machine/files/")) or rel.endswith((".flock", ".views.json", ".bak", ".decision-exports.json", "dashboard-port"))
 
 
 def tree(root, base):

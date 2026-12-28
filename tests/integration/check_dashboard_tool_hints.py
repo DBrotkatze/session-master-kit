@@ -1,4 +1,4 @@
-"""Headless Chrome check of the hints for missing developer tools: layout at 390 and 1280 px, dark and light, and both presses of Apply
+"""Headless Chrome check of the hints for missing developer tools: layout at 1280 px, dark and light, and both presses of Apply
 with a fake package manager. Skips without Node, Chrome or the CDN libraries. SMK_DASHBOARD_SCREENSHOTS=DIR keeps screenshots."""
 import os
 import shutil
@@ -38,7 +38,7 @@ const open = async w => {
   if (!await waitFor(`!!window.Alpine && !!document.querySelector('[data-panel="context"]')`)) { console.log('NOCDN page libraries'); process.exit(3); }
   return waitFor(`!!${panel}.querySelector('[data-tool-hint]')`);
 };
-for (const w of [390, 1280]) {
+for (const w of [1280]) {
   check(`${w}: hints shown`, await open(w));
   for (const theme of ['light', 'dark']) {
     await js(`document.documentElement.dataset.bsTheme = '${theme}'`);

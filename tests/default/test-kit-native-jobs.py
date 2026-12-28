@@ -301,7 +301,7 @@ class NativeJobs(unittest.TestCase):
 		     patch.object(D.M, "read_procs", return_value=entries), patch.object(D.M, "owner_state", return_value="alive"), \
 		     patch("smk.agents.devices.devices_for_agent", return_value=[]), patch.object(snapshot_parts, "_live_codex_stats", return_value={}) as stats:
 			live = snapshot_live.live_snapshot()
-		procs = api_panels._panel_processes(live, None)["rows"]
+		procs = live["procs"]
 		agents = api_panels._panel_context(live, None)["context"]["subagents"]
 		self.assertEqual(len(procs), 4)
 		self.assertEqual(len(agents), 3)
@@ -404,11 +404,10 @@ class NativeJobs(unittest.TestCase):
 				self.assertEqual([r["native_id"] for r in rows], ["second"])
 
 	def test_panel_markup(self):
-		"""Both process lists show native identities and native context rows cannot open output."""
+		"""The context list shows native identities and native context rows cannot open output."""
 		assets = ROOT / "session-master-kit/assets/v2"
 		html = (assets/"index.html").read_text(encoding="utf-8")
 		js = (assets/"app.js").read_text(encoding="utf-8")
-		self.assertEqual(html.count("r.native_id ? nativeMeta(r)"), 2)
 		self.assertIn("!a.native_id && openAgent(a)", html)
 		self.assertIn("if (a.native_id) return this.nativeMeta(a)", js)
 		self.assertIn("this.providerLabel(a.provider)", js)

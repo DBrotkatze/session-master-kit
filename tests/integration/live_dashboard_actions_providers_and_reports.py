@@ -878,18 +878,10 @@ class TestV1050Enhancements(base.TestV1050Enhancements):
 		dash_json = self.run_kit("master.py", "dashboard", "--json")
 		self.assertEqual(dash_json.returncode, 0, dash_json.stderr)
 		snap = json.loads(dash_json.stdout)
-		self.assertEqual(snap["totals"]["rereads"], 3)
-		self.assertGreater(snap["totals"]["est_usd"], 0)
-		self.assertIn("usage_windows", snap)
-		groups = {g["group"]: g for g in snap["tokens_by_task_group"]}
-		self.assertIn("code", groups)
-		self.assertEqual(groups["code"]["daily_tokens"], 12000)
-		self.assertEqual(groups["code"]["weekly_tokens"], 12000)
-		agents = {a["agent"]: a for a in snap["tokens_by_agent"]}
-		self.assertIn("coder", agents)
-		self.assertEqual(agents["coder"]["daily_tokens"], 12000)
-
+		self.assertEqual(snap["usage_windows"]["daily"]["fresh"], 12000)
+		self.assertEqual(snap["usage_windows"]["weekly"]["fresh"], 12000)
 		self.assertIn("gemini", snap["by_provider"])
+		self.assertGreater(snap["by_provider"]["gemini"]["est_usd"], 0)
 		self.assertIn("tasks_detail", snap)
 		self.assertIn("questions_detail", snap)
 

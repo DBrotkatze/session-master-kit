@@ -1,4 +1,4 @@
-"""Headless Chrome check of the Apply buttons of kit commands and of Give up: layout at 390 and 1280 px, dark and light, both presses.
+"""Headless Chrome check of the Apply buttons of kit commands and of Give up: layout at 1280 px, dark and light, both presses.
 Skips without Node, Chrome or the CDN libraries. SMK_DASHBOARD_SCREENSHOTS=DIR keeps screenshots."""
 import os
 import shutil
@@ -55,7 +55,7 @@ const open = async w => {
   await js(fake);
   return waitFor(Object.keys(PANEL).map(n => `!!${box(n)}`).join(' && '));
 };
-for (const w of [390, 1280]) {
+for (const w of [1280]) {
   check(`${w}: buttons shown`, await open(w));
   for (const theme of ['light', 'dark']) {
     await js(`document.documentElement.dataset.bsTheme = '${theme}'`);

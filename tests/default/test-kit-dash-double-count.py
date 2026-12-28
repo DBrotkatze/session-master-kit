@@ -48,10 +48,30 @@ START = time.strftime("%Y-%m-%dT%H:%M", time.gmtime(NOW - 900))
 
 
 def _rows(ledger, stats):
-	"""Write the ledger fixture and return the by_agent rows for the stats fixture."""
+	"""Write the ledger fixture and return the agent rows for the stats fixture."""
 	_runs(ledger)
 	_write(os.path.join(M.STATE_DIR, "session-stats.jsonl"), stats)
-	return DM._collect_window_breakdowns(stats)["by_agent"]
+	return _agents(stats)
+
+
+def _agents(stats):
+	"""One row per job name with its tokens and runs, and proof that the weekly window counts exactly these."""
+	from smk.dashboard import shared
+	ledger = list(shared.reporting.jsonl(M.LEDGER))
+	labels, matched = DM._match_token_runs(stats, ledger)
+	rows = {}
+	for name, tokens in [((labels.get(id(r)) or {}).get("agent") or r["kind"], r["fresh"]) for r in stats] + [(r["agent"], r["tokens"]) for r in ledger if id(r) not in matched]:
+		row = rows.setdefault(name, {"agent": name, "weekly_tokens": 0, "weekly_runs": 0})
+		row["weekly_tokens"] += tokens
+		row["weekly_runs"] += 1
+	week = DM._collect_window_breakdowns(stats)["windows"]["weekly"]
+	assert (week["fresh"], week["agents"] + week["sessions"]) == tuple(sum(r[k] for r in rows.values()) for k in ("weekly_tokens", "weekly_runs")), (week, rows)
+	return list(rows.values())
+
+
+def _tasks(stats):
+	"""Tokens per task number, as the task list shows them."""
+	return {n: row["tokens_total"] for n, row in _load("dashdc_dashboard", "session-master-kit/dashboard.py")._collect_task_usage_by_id(stats).items() if row["tokens_total"]}
 
 
 def _runs(rows):
@@ -158,16 +178,11 @@ def test_codex_cli_count_reconciled_across_dashboard():
 		dashboard = _load("dashdc_dashboard", "session-master-kit/dashboard.py")
 		tasks = dashboard._collect_task_usage_by_id(stats)
 		windows = tuple(out["windows"][w]["fresh"] for w in ("daily", "weekly"))
-		groups, agents = [
-			tuple(sum(r[w + "_tokens"] for r in out[key]) for w in ("daily", "weekly"))
-			for key in ("by_task_group", "by_agent")
-		]
 		task_tokens = tuple(tasks[n]["tokens_total"] for n in (7, 8))
-		print(f"synthetic fresh tokens daily/weekly: usage {windows}, groups {groups}, agents {agents}; tasks {task_tokens}")
-		assert windows == groups == agents == (50000, 55000)
+		print(f"synthetic fresh tokens daily/weekly: usage {windows}; tasks {task_tokens}")
+		assert windows == (50000, 55000)
 		assert task_tokens == (30000, 12000)
-		assert out["by_agent_over_window"] == {"daily": 0, "weekly": 0}
-		named = {r["agent"]: (r["daily_tokens"], r["daily_runs"]) for r in out["by_agent"]}
+		named = {r["agent"]: (r["weekly_tokens"], r["weekly_runs"]) for r in _agents(stats)}
 		assert named["compile-job"] == (30000, 1) and named["offline-job"] == (12000, 1), named
 		stats_path = os.path.join(M.STATE_DIR, "session-stats.jsonl")
 		_write(stats_path, [main, old])
@@ -235,9 +250,9 @@ def test_exact_match_uses_transcript_window_and_splits_task_tokens():
 	_write(M.ledger_path(), events)
 	try:
 		out = DM._collect_window_breakdowns(stats)
-		groups = {r["group"]: (r["daily_tokens"], r["weekly_tokens"]) for r in out["by_task_group"]}
-		assert groups == {"code": (0, 2501), "test": (0, 2500)}, groups
-		assert [(r["agent"], r["daily_tokens"], r["weekly_tokens"]) for r in out["by_agent"]] == [("split-job", 0, 5001)]
+		assert _tasks(stats) == {7: 2501, 8: 2500}, _tasks(stats)
+		assert [(r["agent"], r["weekly_tokens"]) for r in _agents(stats)] == [("split-job", 5001)]
+		assert (out["windows"]["daily"]["sessions"], out["windows"]["daily"]["agents"]) == (0, 0), out["windows"]
 		assert out["windows"]["daily"]["fresh"] == 0 and out["windows"]["weekly"]["fresh"] == 5001
 	finally:
 		_write(M.ledger_path(), [])
@@ -249,12 +264,12 @@ def test_running_session_counts_in_the_windows_it_overlaps():
 		"""Build a session stats row that started START_AGO seconds ago and lasted DURATION seconds."""
 		return {"file": "%s.jsonl" % kind, "provider": "claude", "kind": "session", "model": "claude-opus-5-5", "fresh": 7000, "requests": 3,
 			"start": time.strftime("%Y-%m-%dT%H:%M", time.gmtime(NOW - start_ago)), "duration_s": duration}
+	_runs([])
 	live, old = row("live", 30 * 3600, 29 * 3600), row("old", 60 * 3600, 20 * 3600)
 	with open(os.path.join(M.STATE_DIR, "session-stats.jsonl"), "w", encoding="utf-8") as f:
 		f.write(json.dumps(live) + "\n" + json.dumps(old) + "\n")
 	out = DM._collect_window_breakdowns([live, old])
-	agent = out["by_agent"][0]
-	assert agent["weekly_tokens"] == 14000 and agent["daily_tokens"] == 7000 and agent["daily_runs"] == 1, out["by_agent"]
+	assert (out["windows"]["daily"]["fresh"], out["windows"]["weekly"]["fresh"]) == (7000, 14000), out["windows"]
 	assert out["windows"]["daily"]["sessions"] == 1 and out["windows"]["weekly"]["sessions"] == 2, out["windows"]
 
 
@@ -264,8 +279,9 @@ def test_unnamed_charge_does_not_duplicate_a_description_match():
 	_write(M.ledger_path(), [dict(ts=TS, kind="t", event="add", id=7, category="code"),
 	                         dict(ts=TS, kind="t", event="tokens", id=7, tokens=123)])
 	try:
-		report = DM._collect_window_breakdowns([_stats("agent:T7 build", 123)])
-		assert sum(g["daily_tokens"] for g in report["by_task_group"]) == report["windows"]["daily"]["fresh"] == 123
+		stats = [_stats("agent:T7 build", 123)]
+		report = DM._collect_window_breakdowns(stats)
+		assert report["windows"]["daily"]["fresh"] == 123 and _tasks(stats) == {7: 123}, _tasks(stats)
 	finally:
 		_write(M.ledger_path(), [])
 
@@ -281,11 +297,9 @@ def test_registry_prefix_description_and_master():
 	_write(M.ledger_path(), events)
 	try:
 		with patch.object(M, "read_procs", return_value=registry):
-			report = DM._collect_window_breakdowns(stats)
-		assert "master" in M.T_CATEGORIES
-		groups = {g["group"]: g["daily_tokens"] for g in report["by_task_group"]}
-		assert groups == {"code": 156, "ui": 202, "master": 500, "unattributed": 33}, groups
-		assert sum(groups.values()) == report["windows"]["daily"]["fresh"]
+			report, charged = DM._collect_window_breakdowns(stats), _tasks(stats)
+		assert charged == {7: 156, 8: 202}, charged
+		assert report["windows"]["daily"]["fresh"] == 156 + 202 + 500 + 33, report["windows"]
 	finally:
 		_write(M.ledger_path(), [])
 
@@ -298,9 +312,9 @@ def test_foreground_history_without_task_charges():
 	_write(M.ledger_path(), [dict(ts=TS, kind="t", event="add", id=7, category="code")])
 	try:
 		with patch.object(M, "read_lock", return_value=dict(session_id="main")):
-			report = DM._collect_window_breakdowns([_codex("main", 500), _codex("rollout-2026-12-01T01-00-00-worker", 321), _codex("unknown", 9)])
-		groups = {g["group"]: g["weekly_tokens"] for g in report["by_task_group"]}
-		assert groups == {"code": 321, "master": 500, "unattributed": 9}, groups
+			stats = [_codex("main", 500), _codex("rollout-2026-12-01T01-00-00-worker", 321), _codex("unknown", 9)]
+			report, charged = DM._collect_window_breakdowns(stats), _tasks(stats)
+		assert charged == {7: 321}, charged
 		assert report["windows"]["weekly"]["fresh"] == 830
 	finally:
 		_write(M.ledger_path(), [])
@@ -308,7 +322,7 @@ def test_foreground_history_without_task_charges():
 
 
 def test_native_session_replaces_ledger_and_keeps_message_windows():
-	"""A linked native session replaces the ledger estimate once. Only the unknown session is unattributed."""
+	"""A linked native session replaces the ledger estimate once. The unknown session has no task."""
 	_runs([dict(time=TS, agent="worker", provider="opencode", tokens=999, tasks=[7])])
 	_write(M.ledger_path(), [dict(ts=TS, kind="t", event="add", id=7, category="test"),
 	                         dict(ts=TS, kind="t", event="tokens", id=7, agent="worker", tokens=999)])
@@ -316,11 +330,10 @@ def test_native_session_replaces_ledger_and_keeps_message_windows():
 	          for i, (sid, ago, amount) in enumerate((("linked", 100, 50), ("linked", 120000, 60), ("unknown", 100, 5)))]
 	try:
 		with patch.object(M, "read_procs", return_value=[dict(kind="agent", agent="worker", agent_id="linked", tasks=[7])]):
-			report = DM._collect_window_breakdowns(DM._native_runs(native, None))
-		groups = {g["group"]: (g["daily_tokens"], g["weekly_tokens"], g["weekly_usd"]) for g in report["by_task_group"]}
-		assert groups == {"test": (50, 110, 0.2), "unattributed": (5, 5, 0.1)}, groups
-		for window, expected in (("daily", 55), ("weekly", 115)):
-			assert report["windows"][window]["fresh"] == sum(r[window + "_tokens"] for r in report["by_agent"]) == expected
+			stats = DM._native_runs(native, None)
+			report, charged = DM._collect_window_breakdowns(stats), _tasks(stats)
+		assert charged == {7: 110}, charged
+		assert [(w["fresh"], w["est_usd"]) for w in (report["windows"]["daily"], report["windows"]["weekly"])] == [(55, 0.2), (115, 0.3)], report["windows"]
 	finally:
 		_write(M.ledger_path(), [])
 
@@ -339,6 +352,15 @@ def test_live_readonly_check_uses_candidate_dashboard():
 		argv = run.call_args[0][0]
 		kit = os.path.dirname(argv[2])
 		assert os.path.basename(kit) == "kit" and os.path.dirname(os.path.dirname(kit)) == TMP, argv
+
+
+def test_windows_read_no_task_events():
+	"""The usage windows need the provider split and the totals only: no task event is reconciled or handed to the report."""
+	_runs([])
+	_write(M.ledger_path(), [{"kind": "t", "event": "tokens", "id": 1, "agent": "a", "tokens": 5, "ts": TS}])
+	with patch.object(M, "report_data", wraps=M.report_data) as report:
+		DM._collect_window_breakdowns([])
+	assert [call.kwargs["events"] for call in report.call_args_list] == [[], []], report.call_args_list
 
 
 if __name__ == "__main__":

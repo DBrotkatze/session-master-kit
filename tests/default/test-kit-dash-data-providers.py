@@ -88,10 +88,7 @@ def test_by_provider_totals():
 	assert s["by_provider"]["claude"]["sessions"] == len(rows) == 7
 	assert s["by_provider"]["claude"]["fresh"] == sum(r["fresh"] for r in rows) == 145000
 	assert s["by_provider"]["claude"]["total_in"] == sum(r["total_in"] for r in rows)
-	assert s["totals"]["transcripts"] == 7 and s["totals"]["total_in"] == sum(r["total_in"] for r in rows)
-	assert s["totals"]["cache_read"] == sum(r["cache_read"] for r in rows)
-	assert s["totals"]["cache_hit_pct"] == round(s["totals"]["cache_read"] * 100.0 / s["totals"]["total_in"], 1)
-	assert round(s["by_provider"]["claude"]["est_usd"], 2) == s["totals"]["est_usd"]
+	assert s["by_provider"]["claude"]["est_usd"] > 0
 
 
 def test_other_providers_have_no_usage():
@@ -222,17 +219,16 @@ def test_api_context_and_subagent_rows():
 
 
 def test_procs_registry_row():
-	"""The registry row of the running agent: kind agent, owner, state RUNNING, what and status path; the page lists it."""
+	"""The registry row of the running agent: kind agent, owner, state RUNNING, what and status path."""
 	s = F.snapshot()
 	row, = s["procs"]
 	assert row["run_id"] and row["worker_pid"] and row["source"] == "worker" and row["tasks"] == [7]
 	assert [{k: row[k] for k in ("kind", "name", "owner", "state", "what", "status")}] == [{"kind": "agent", "name": "t9-running-job", "owner": "datafix", "state": "RUNNING", "what": "runs for the test",
 	                       "status": "docs/agent-status/t9-running-job.md"}], s["procs"]
-	assert F.api("/panels/processes")["rows"] == s["procs"]
 
 
 def test_selected_agent_effort():
-	"""The agent context and process views show the selected effort before a transcript records it."""
+	"""The agent context shows the selected effort before a transcript records it."""
 	path = os.path.join(F.STATE, "procs.json")
 	with open(path, encoding="utf-8") as handle:
 		entries = json.load(handle)

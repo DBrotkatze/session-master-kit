@@ -84,13 +84,12 @@ class Reporting(unittest.TestCase):
 		            run_id="run%d" % i, tasks=[i % 8 + 1], **extra)
 
 	def compare(self, agents):
-		"""Compare the actual panel, CLI and background snapshot, including non-working rows."""
+		"""Compare the dashboard rows, CLI and background snapshot, including non-working rows."""
 		self.procs.write_text(json.dumps(agents))
 		before = {p: p.read_bytes() for p in self.root.rglob("*") if p.is_file()}
 		for _ in range(2):
 			live = snapshot_live._collect_live()
-			rows = api_panels._panel_processes(live, None)["rows"]
-			states = {row["name"]: row["state"] for row in rows}
+			states = {row["name"]: row["state"] for row in live["procs"]}
 			self.assertEqual(len(states), len(agents))
 			with redirect_stdout(StringIO()) as out:
 				M.status_all(full=True)
@@ -137,7 +136,7 @@ class Reporting(unittest.TestCase):
 			                                   (4, 60, drift, None), (3, -10, drift, None), (3, 60, [None], None)):
 				path.write_text(json.dumps(dict(fence=fence, verified_at=NOW-age, drift=rows)))
 				sample = snapshot_live._collect_live()
-				check = api_panels._panel_processes(sample, None)["verification"]
+				check = sample["verification"]
 				self.assertEqual(check["last_verified"], expected)
 				self.assertEqual(check["stale"], expected is None or age > 120)
 				self.assertEqual(check["drift"], drift if expected else [])

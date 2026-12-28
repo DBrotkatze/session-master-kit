@@ -21,14 +21,14 @@ from smk.dashboard import snapshot_parts
 # Dashboard panels work on demand: the server computes for a request only what the panels it names need. Every panel has a row here;
 # () = the live part is enough. "quota" = the Providers data of the strip at the top (spec "providers:strip").
 PANEL_WORK = {
-	"context": ("context",), "efficiency": ("totals", "windows"), "providers": ("totals", "windows", "context", "settings", "self_test"),
-	"quota": ("settings",), "usage": ("windows",), "task-groups": ("windows",), "agents": ("windows",), "activities": ("activities",),
+	"context": ("context",), "providers": ("totals", "windows", "context", "settings", "self_test"),
+	"quota": ("settings",), "usage": ("windows",),
 	"notes": ("notes", "settings", "self_test"), "models": ("models",),
-	"tasks": (), "questions": (), "sqlite": (), "processes": (), "locks": (), "refusals": (), "test-timings": (), "ledger": (), "projects": (),
+	"tasks": (), "questions": (), "sqlite": (), "ledger": (), "projects": (),
 	"speed": (), "queue": (),	# "queue" has a read of its own (GET /queue): no computation of the snapshot
 }
-_NEEDS = {"context": ("hourly",), "windows": ("hourly",), "totals": ("events",), "hourly": ("events",), "activities": ("events",), "models": ("events",)}
-PROJECT_WORK = ("efficiency", "usage", "task-groups", "agents", "activities", "models")
+_NEEDS = {"context": ("hourly",), "windows": ("hourly",), "totals": ("events",), "hourly": ("events",), "models": ("events",)}
+PROJECT_WORK = ("usage", "models")
 
 
 def panel_part(spec):
@@ -83,8 +83,6 @@ def project_snapshot(snapshot, key, panels=None, name=None):
 	for field in ("tasks_detail", "recent_done_tasks", "questions_detail", "other_questions"):
 		view[field] = [r for r in snapshot.get(field, ()) if labelled(r, "questions" in field)]
 	view["procs"] = [r for r in snapshot.get("procs", ()) if matches(r)]
-	view["file_locks"] = {p: v for p, v in snapshot.get("file_locks", {}).items() if v.get("owner") == "?" or matches(v)}	# "?": the claims are not known
-	view["tokens_by_agent"] = [r for r in snapshot.get("tokens_by_agent", ()) if r.get("project_id") == key]
 	if "sqlite" in snapshot and wants("sqlite"):
 		view["sqlite"] = metrics_sqlite._collect_sqlite_stats(project_id=key)
 	ctx = snapshot.get("context") or {}
@@ -93,17 +91,17 @@ def project_snapshot(snapshot, key, panels=None, name=None):
 		posts, cursor = snapshot.get("_inbox", ([], 0))
 		unread = snapshot.get("_unread", {}).get(key, 0) if "_unread" in snapshot else sum(matches(p) for p in posts[int(cursor or 0):])
 		view["master"] = dict(snapshot.get("master") or {}, inbox_unread=unread)
-	if wants("usage", "activities", "models", "efficiency", "task-groups", "agents"):
-		parts, events, owners = metrics_hourly._project_usage(snapshot.get("_stats_rows", ()), snapshot.get("_usage_events", ()))
+	if wants("usage", "models"):
+		parts, _, owners = metrics_hourly._project_usage(snapshot.get("_stats_rows", ()), snapshot.get("_usage_events", ()))
 		stats, native, ledger = parts[key]["stats"], tuple(parts[key]["native"]), parts[key]["ledger"]
 		pricing = shared.M.CONFIG.get("pricing")
 		if wants("models"):
 			view["model_feedback"] = shared.submod("model_feedback").table(stats_rows=stats, runs=ledger)
 		request_windows, rolling = {}, {}
-		if wants("usage", "task-groups", "agents", "efficiency"):
+		if wants("usage"):
 			_, hourly = metrics_hourly._collect_hourly_tokens_24h(stats, window_days=30, usage_events=native, project_id=key, owners=owners,
 			                                      request_windows=request_windows, rolling_series=rolling)
-			report = metrics_hourly._project_windows(parts, events, pricing, key, request_windows, now=rolling.get("now"))
+			report = metrics_hourly._project_windows(parts, pricing, key, request_windows, now=rolling.get("now"))
 		if wants("usage"):
 			for field, series in (
 				("token_usage_30d_by_provider", hourly),
@@ -114,16 +112,6 @@ def project_snapshot(snapshot, key, panels=None, name=None):
 				# A provider picked in All can have no requests in this project.
 				for provider in (snapshot.get(field, {}).keys() - view[field].keys()) if "all" in series else ():
 					view[field][provider] = [{k: v if k in ("epoch", "hour", "iso") else 0 for k, v in b.items()} for b in series["all"]]
-		if wants("task-groups", "agents", "efficiency"):
-			view["usage_windows"] = report["windows"]
-			view["tokens_by_task_group"] = [dict(row, project_id=key) for row in report["by_task_group"]]
-			view["tokens_by_agent"] = report["by_agent"]
-			view["tokens_by_agent_over_window"] = report["by_agent_over_window"]
-			view["token_totals"] = report["token_totals"]
-		if wants("efficiency"):
-			view["totals"] = snapshot_parts._usage_totals(stats, metrics_usage_rows._store_usage_totals(native, pricing)["all"], pricing)
-		if wants("activities"):
-			view["activity_ranges"] = metrics_usage_rows._activity_ranges(stats)
 	return view
 
 
@@ -157,7 +145,7 @@ def _collect_snapshot(live=None, parts=None):
 	"""Build the dictionary the dashboard renders: the live part (LIVE, or collected now) plus what the panels PARTS need (None = all):
 	token statistics, context gauges and so on. What no part needs is not computed and has no key.
 
-	Reads the lock, the process registry, the inbox, the file locks and session-stats.jsonl; refreshes the statistics first.
+	Reads the lock, the process registry, the inbox and session-stats.jsonl; refreshes the statistics first.
 	"""
 	ticket = snapshot_cache.source_ticket()
 	snapshot_parts._maybe_refresh_stats()
@@ -194,7 +182,6 @@ def _collect_snapshot(live=None, parts=None):
 	if "totals" in work:
 		store = metrics_usage_rows._store_usage_totals(usage_events, pricing)
 		by_provider = store["all"]
-		result["totals"] = snapshot_parts._usage_totals(stats_rows, by_provider, pricing)
 		for row in by_provider.values():
 			row.pop("cache_read")
 		for r in stats_rows:
@@ -211,14 +198,6 @@ def _collect_snapshot(live=None, parts=None):
 			bp["est_usd"] += shared.P.estimate_usd(r, pricing)
 			shared.P.mark_unpriced(bp, shared.P.unpriced(r, pricing))
 		result["by_provider"] = by_provider
-	if "activities" in work:
-		by_activity = {}
-		for r in stats_rows:
-			for act, av in (r.get("activities") or {}).items():
-				by_activity[act] = by_activity.get(act, 0) + int(av.get("cost_weight") or 0)
-		result["by_activity"] = sorted(by_activity.items(), key=lambda kv: -kv[1])[:30]
-		result["activity_ranges"] = metrics_usage_rows._activity_ranges(stats_rows)
-
 	context_rows, request_windows, rolling = [], {}, {}
 	token_usage_30d_all, token_usage_30d_by_prov = metrics_hourly._collect_hourly_tokens_24h(
 		stats_rows, window_days=30, agent_rows=context_rows, usage_events=usage_events, request_windows=request_windows,
@@ -233,8 +212,8 @@ def _collect_snapshot(live=None, parts=None):
 	def window_breakdowns():
 		"""Use the same project links when deduplicating in the combined and filtered views."""
 		if shared.M.PROJECTS:
-			links, events, _ = metrics_hourly._project_usage(stats_rows, usage_events)
-			return metrics_hourly._project_windows(links, events, pricing, request_windows=request_windows, now=as_of)
+			links, _, _ = metrics_hourly._project_usage(stats_rows, usage_events)
+			return metrics_hourly._project_windows(links, pricing, request_windows=request_windows, now=as_of)
 		return metrics_windows._collect_window_breakdowns(metrics_windows._with_request_windows(stats_rows, request_windows, as_of)
 		                                  + metrics_hourly._native_runs(usage_events, pricing, now=as_of), now=as_of)
 
@@ -254,10 +233,6 @@ def _collect_snapshot(live=None, parts=None):
 			"token_usage_30d_by_provider": token_usage_30d_by_prov,
 			"token_usage_24h_15min_by_provider": metrics_hourly._chart_with_ledger(rolling, "24h", usage_reports["ledger_fallback"]),
 			"token_usage_7d_by_provider": metrics_hourly._chart_with_ledger(rolling, "7d", usage_reports["ledger_fallback"]),
-			"tokens_by_task_group": [dict(row) for row in usage_reports["by_task_group"]],
-			"tokens_by_agent": usage_reports["by_agent"],
-			"tokens_by_agent_over_window": usage_reports["by_agent_over_window"],
-			"token_totals": usage_reports["token_totals"],
 		})
 	if "settings" in work:
 		master_prov = lock.get("provider") or context["provider"] or ""
@@ -317,7 +292,7 @@ def shared_snapshot(live=None, parts=None):
 
 
 def collect_snapshot(live=None, parts=None):
-	"""Assemble live project snapshot from master.json, procs.json, ledger.jsonl, the file claims, and session-stats.jsonl.
+	"""Assemble live project snapshot from master.json, procs.json, ledger.jsonl, and session-stats.jsonl.
 	LIVE = a result of live_snapshot() to build on (its parts are not collected again).
 	10.8.1: one process-table read for the whole snapshot (was one `ps -p PID` per registry entry on macOS)."""
 	if live is not None:	# every PID lookup belongs to the live part

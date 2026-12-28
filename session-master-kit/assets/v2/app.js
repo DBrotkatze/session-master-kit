@@ -11,10 +11,12 @@ const charts = new Map();	// chart DOM id -> ECharts instance (kept outside Alpi
 const drawn = new Map();	// panel id -> what its charts last showed: an unchanged refresh skips the redraw
 const narrowed = new WeakMap();	// loaded panel data -> filter choice -> what it shows
 // Loaded rows are never added, moved to another project or given another state in place: a refresh makes a new data object.
-const LIVE = ['context', 'tasks', 'questions', 'processes', 'locks', 'refusals', 'speed', 'test-timings', 'ledger', 'projects'];	// matches LIVE_PANELS of the API
-const PROJECT_PANELS = ['tasks', 'questions', 'context', 'efficiency', 'usage-recent', 'usage-history', 'task-groups', 'agents', 'activities', 'models', 'processes', 'locks', 'sqlite', 'refusals', 'test-timings'];
+const LIVE = ['context', 'tasks', 'questions', 'speed', 'ledger', 'projects'];	// matches LIVE_PANELS of the API
+const PROJECT_PANELS = ['tasks', 'questions', 'context', 'usage-recent', 'models', 'sqlite'];
+// Panels of older versions: a saved layout may still name them.
+const RETIRED_PANELS = ['task-groups', 'agents', 'efficiency', 'activities', 'refusals', 'test-timings', 'processes', 'locks', 'usage-history'];
 const LABEL_PANELS = ['tasks', 'questions'];	// their rows carry a project name
-const VIEW_FILTERS = [...PROJECT_PANELS.map(id => [id, 'project', '']), ['questions', 'topic', ''], ['activities', 'model', 'all']];
+const VIEW_FILTERS = [...PROJECT_PANELS.map(id => [id, 'project', '']), ['questions', 'topic', '']];
 let viewPatch = {}, viewTimer, viewWrite = Promise.resolve();
 let opener = null;	// element that had the focus before the dialog opened; gets it back when the dialog closes
 if (!window.bootstrap && window.tabler) window.bootstrap = window.tabler.bootstrap;	// Tabler's bundle exports Bootstrap as tabler.bootstrap
@@ -302,14 +304,6 @@ const HINTS = {
     warn: 'Needs attention: 25 % or more unused space, failed queries or a large write-ahead log',
   },
 };
-// Evidence problems the server reports for a process row (smk/agents/state.py drift codes). A silent worker is not proven hung.
-const HEARTBEAT_STALE_SECONDS = 60;	// same threshold as smk/agents/state.py
-const DRIFT_TEXT = {
-  'stale-heartbeat': 'Heartbeat is stale: the worker is alive but silent',
-  'missing-heartbeat': 'No heartbeat from the worker',
-  'future-heartbeat': 'Heartbeat time is invalid (in the future)',
-  'worker-unverified': 'Worker identity could not be verified',
-};
 // Tooltip of a tag; a value without a text of its own shows its kind and label.
 function hint(kind, value) {
   const key = String(value == null ? '' : value).toLowerCase();
@@ -323,7 +317,6 @@ function fmtUsd(n, unpriced) {
   const note = 'no price: ' + unpriced.join(', ');
   return value >= 0.005 ? text + ' + ' + note : note;
 }
-function total(rows, key) { return (rows || []).reduce(function (sum, r) { return sum + Number(r[key] || 0); }, 0); }
 // Session start as stored (UTC, no zone) shown in the browser's local time as YYYY-MM-DD HH:MM; anything unparseable stays as it is.
 function fmtStart(s) {
   if (!s) return '';
@@ -440,19 +433,10 @@ const PANELS = [
   { id: 'queue', title: 'Machines and queue', height: 'large', wide: true },
   { id: 'context', title: 'Context window', height: 'large' },
   { id: 'providers', title: 'Providers', height: 'large' },
-  { id: 'usage-recent', title: 'Token Usage 1', data: 'usage', chart: true, range: '24h' },
-  { id: 'usage-history', title: 'Token Usage 2', data: 'usage', chart: true, range: '14d' },
-  { id: 'models', title: 'Agent results by model', hidden: true },	// hidden: true = hidden until shown, unless a hidden list is saved
-  { id: 'efficiency', title: 'Efficiency' },
-  { id: 'task-groups', title: 'Tokens by task group' },
+  { id: 'usage-recent', title: 'Token Usage', data: 'usage', chart: true, range: '24h', wide: true },
+  { id: 'models', title: 'Agent results by model', hidden: true, wide: true },	// hidden: true = hidden until shown, unless a hidden list is saved
   { id: 'sqlite', title: 'SQLite', wide: true },
-  { id: 'activities', title: 'Activities' },
-  { id: 'refusals', title: 'Safety refusals by agent', hidden: true },
-  { id: 'agents', title: 'Tokens by agent' },
   { id: 'notes', title: 'Self-improvement notes', height: 'small', hidden: true },
-  { id: 'test-timings', title: 'Test and CI durations', height: 'small', hidden: true },
-  { id: 'processes', title: 'Processes', height: 'small', hidden: true },
-  { id: 'locks', title: 'File locks', height: 'small', hidden: true },
   { id: 'ledger', title: 'Ledger' },
   { id: 'projects', title: 'Projects' },
   { id: 'speed', title: 'Speed', height: 'medium', optin: true },	// optin: shown only after the user picks it, also with a saved hidden list
@@ -530,18 +514,11 @@ function inTaskGroup(t, group) { return group === 'all' || (group === 'review' ?
 // A new table needs an entry here and x-sorting="'id'" on its <thead>.
 const sortTime = v => { const n = Date.parse(v); return Number.isNaN(n) ? v : n; };
 const judgedShare = (r, key) => r.judged ? r.shares[key] : null;
-const processColumns = [r => r.kind, r => r.name, r => r.state, r => r.what];
 const TABLE_COLUMNS = {
-  windows: [k => k, (k, page, w) => w[k]?.fresh, (k, page, w) => w[k]?.total_in, (k, page, w) => w[k]?.est_usd, (k, page, w) => w[k]?.sessions],
   providers: [r => r.label, r => r.sessions, r => r.fresh, r => r.total_in, r => r.est_usd],
-  'task-groups': [r => r.group, r => r.open, r => r.done, r => r.daily_tokens, r => r.weekly_tokens, r => r.daily_usd, r => r.weekly_usd],
-  agents: [r => r.agent, r => r.model, r => r.daily_tokens, r => r.weekly_tokens, r => r.daily_runs],
   models: [r => modelName(r.provider, r.model), r => r.runs, r => judgedShare(r, 'good'), r => r.median_tokens],
   'models-wide': [r => modelName(r.provider, r.model), r => r.kind, r => r.runs, r => r.judged, r => judgedShare(r, 'good'), r => judgedShare(r, 'fixed'),
     r => judgedShare(r, 'partial'), r => judgedShare(r, 'bad'), r => r.median_tokens, r => r.median_seconds, r => r.notes.join(' · ')],
-  processes: processColumns, 'processes-done': processColumns,
-  locks: [r => r.path, r => r.owner, r => r.pid],
-  'test-timings': [r => sortTime(r.time), r => r.source, r => r.name, r => r.duration_s, r => r.result],
   ledger: [r => r.name, r => r.avg, r => r.p95],
   speed: [r => r.name, r => r.p95, r => r.own_p95, r => r.longest, r => r.timeouts],
   sqlite: [r => r.label || r.name, (r, page) => page.dbProject(r), r => r.total_bytes, r => r.total_rows, r => r.wasted_pct || 0,
@@ -559,16 +536,11 @@ function compareCells(x, y, sign) {
   if (empty(x) || empty(y)) return empty(x) - empty(y);
   return sign * (typeof x === 'number' && typeof y === 'number' ? x - y : String(x).localeCompare(String(y), undefined, { numeric: true }));
 }
-const restRow = r => /^other \(\d+ more\)$/.test(r?.agent);	// the collected rest stays last
 const rowKeys = new WeakMap();
 
 // Per-panel sort choices (panel options): id -> default and {choice: [field, 'asc'|'desc']}; labels for the options dialog.
-const LIMITED = ['task-groups', 'agents', 'activities', 'tasks', 'questions', 'processes', 'locks'];	// panels that honour "Rows shown"
+const LIMITED = ['tasks', 'questions'];	// panels that honour "Rows shown"
 const SORTS = {
-  'task-groups': { def: 'weekly', label: 'Sort by', opts: [['weekly', 'Weekly tokens (high)'], ['daily', 'Daily tokens (high)'], ['group', 'Group name (A-Z)']],
-    by: { weekly: ['weekly_tokens', 'desc'], daily: ['daily_tokens', 'desc'], group: ['group', 'asc'] }, cols: { weekly: 4, daily: 3, group: 0 } },
-  agents: { def: 'weekly', label: 'Sort by', opts: [['weekly', 'Weekly tokens (high)'], ['daily', 'Daily tokens (high)'], ['agent', 'Agent name (A-Z)']],
-    by: { weekly: ['weekly_tokens', 'desc'], daily: ['daily_tokens', 'desc'], agent: ['agent', 'asc'] }, cols: { weekly: 3, daily: 2, agent: 0 } },
   providers: { def: 'provider', label: 'Sort usage table by', opts: [['provider', 'Provider (A-Z)'], ['est_usd', 'Est. USD (high)'], ['fresh', 'Fresh tokens (high)'], ['total_in', 'Total In (high)'], ['sessions', 'Sessions (high)']],
     by: { provider: ['label', 'asc'], est_usd: ['est_usd', 'desc'], fresh: ['fresh', 'desc'], total_in: ['total_in', 'desc'], sessions: ['sessions', 'desc'] },
     cols: { provider: 0, est_usd: 4, fresh: 2, total_in: 3, sessions: 1 } },
@@ -891,7 +863,7 @@ document.addEventListener('alpine:init', function () {
       tasksReview: false,	// "N in review" of the overview strip: a passing filter over the saved task group, not stored (the view settings keep only real groups)
       questionSearch: null, showSearchResults: false,
       taskError: '', tasksRefreshing: false, snapshotPending: false,
-      PANELS: PANELS, LOOP_SECTIONS: LOOP_SECTIONS, fmtGap: fmtGap, SORTS: SORTS, cap: cap, hint: hint, DRIFT_TEXT: DRIFT_TEXT, HEARTBEAT_STALE_SECONDS: HEARTBEAT_STALE_SECONDS, fmtK: fmtK, fmtDur: fmtDur, fmtSeconds: fmtSeconds, fmtBytes: fmtBytes, fmtUsd: fmtUsd, fmtMs: fmtMs, fmtStart: fmtStart, fmtPct: fmtPct, total: total, HEIGHTS: HEIGHTS, LIMITED: LIMITED,
+      PANELS: PANELS, LOOP_SECTIONS: LOOP_SECTIONS, fmtGap: fmtGap, SORTS: SORTS, cap: cap, hint: hint, fmtK: fmtK, fmtDur: fmtDur, fmtSeconds: fmtSeconds, fmtBytes: fmtBytes, fmtUsd: fmtUsd, fmtMs: fmtMs, fmtStart: fmtStart, fmtPct: fmtPct, HEIGHTS: HEIGHTS, LIMITED: LIMITED,
       meta: { project: '', kit_version: '', providers: [], panels: [], usage_ranges: [], task_categories: [], task_priorities: [],
         task_outcomes: [], quota_windows: [], complexity_levels: [] },	// replaced by GET /meta
       panels: {}, receivedAt: {}, generatedAt: '', online: true, timedOut: false, timeoutClosed: false, error: '', menuOpen: false, sourceText: sourceText, seq: 0, now: Date.now(),
@@ -962,6 +934,9 @@ document.addEventListener('alpine:init', function () {
       storageKey() { return 'smk-v2-layout-' + this.meta.project_key; },
       applyLayout(saved) {
         this.layout = { order: [], opts: {}, refresh: this.meta.refresh_seconds, ...saved };
+        const listed = (id) => !RETIRED_PANELS.includes(id);
+        for (const key of ['order', 'hidden']) if (Array.isArray(this.layout[key])) this.layout[key] = this.layout[key].filter(listed);
+        if (isViewObject(this.layout.opts)) this.layout.opts = Object.fromEntries(Object.entries(this.layout.opts).filter(([id]) => listed(id)));
         if (!Array.isArray(this.layout.hidden)) this.layout.hidden = PANELS.filter(p => p.hidden).map(p => p.id);	// no saved list: the default one; a saved list, even empty, wins
         this.layoutSeen = JSON.parse(JSON.stringify(this.layout));
       },
@@ -1100,23 +1075,6 @@ document.addEventListener('alpine:init', function () {
         this.refresh();
       },
       isWide(p) { return this.opt(p.id, 'wide', !!p.wide); },
-      runningOnly() { return this.opt('processes', 'runningOnly', true); },
-      // Rows above the fold: running first, then the orphaned ones. Finished rows are folded, newest first ("Running only" leaves both out).
-      processesShown() {
-        const data = this.d('processes'), rows = data ? data.rows : [];
-        const active = r => ['RUNNING', 'WAITING', 'FINISHING'].includes(r.state);
-        const running = rows.filter(active);
-        return this.runningOnly() ? running : running.concat(rows.filter(r => !active(r) && !/^DONE/.test(r.state)));
-      },
-      // Rows the "Running only" filter hides (finished rows are counted separately, they are folded away on purpose).
-      processesHidden() {
-        const data = this.d('processes');
-        return data && this.runningOnly() ? data.rows.length - this.processesShown().length : 0;
-      },
-      processesDone() {
-        const data = this.d('processes');
-        return data && !this.runningOnly() ? data.rows.filter(function (r) { return /^DONE/.test(r.state); }).reverse() : [];
-      },
       speedS(ms) { return (ms / 1000).toFixed(2) + ' s'; },
       speedTimes(v) { return v ? this.speedS(v.median) + ' / ' + this.speedS(v.p95) : 'no data'; },
       panelHeight(p) { const height = this.opt(p.id, 'height'); return HEIGHTS.includes(height) ? height : p.height || 'medium'; },
@@ -1494,13 +1452,6 @@ document.addEventListener('alpine:init', function () {
           return { ...data, context: { ...data.context, subagents: own(data.context?.subagents) },
             master: master?.inbox_unread == null ? master : { ...master, inbox_unread: unread ?? 0 } };
         }
-        if (key && id === 'processes') {
-          const rows = own(data.rows), busy = new Map();
-          for (const r of rows) for (const device of r.devices || []) busy.set(device, (busy.get(device) || []).concat(r.name));
-          return { ...data, rows, busy_devices: [...busy.keys()].sort().map(device => ({ device, agents: busy.get(device).sort() })) };
-        }
-        if (key && (id === 'locks' || id === 'test-timings')) return { ...data, rows: own(data.rows) };
-        if (key && id === 'refusals') return { ...data, groups: own(data.groups) };
         // Sums: the server sends the fields that differ per project. A project it does not know yet waits for the next refresh.
         if (key && data.by_project) {
           if (!data.by_project[key]) return null;
@@ -3332,18 +3283,6 @@ document.addEventListener('alpine:init', function () {
         return all.filter(q => keep.has(q));
       },
       // "Showing N of M noun" when the row limit hides rows ("" otherwise).
-      // One line per window that says where the token total comes from; the title lists why rows were not counted again.
-      tokenTotals() {
-        const t = (this.d('task-groups') || {}).totals || {};
-        return [['daily', '24 h'], ['weekly', '7 d']].filter(([k]) => t[k]).map(([k, label]) => {
-          const x = t[k], dup = x.duplicates || {};
-          const why = Object.entries(dup.reasons || {}).map(([r, v]) => v.rows + ' × ' + r + ' (' + fmtK(v.tokens) + ')').join('; ');
-          return { label, text: label + ' · measured ' + fmtK(x.measured.tokens) + ' · estimated ' + fmtK(x.estimated.tokens) + ' · unassigned ' + fmtK(x.unassigned.tokens)
-            + (dup.rows ? ' · ' + dup.rows + ' duplicate' + (dup.rows > 1 ? 's' : '') + ' dropped' : ''),
-            title: 'Measured: transcripts (' + x.measured.runs + '). Estimated: ledger rows without a transcript (' + x.estimated.rows + '). Unassigned: no task'
-              + (x.unassigned.master_tokens ? ', of which master sessions ' + fmtK(x.unassigned.master_tokens) : '') + '.' + (why ? ' Not counted again: ' + why + '.' : '') };
-        });
-      },
       // "Viewing B · Saving to A" beside Submit when the project filter of PANEL hides where the new item goes; empty when they agree.
       saveNote(panel, target) {
         const view = this.projectChoice(panel);
@@ -3361,14 +3300,12 @@ document.addEventListener('alpine:init', function () {
         const header = this.tableSort[id], columns = TABLE_COLUMNS[id.split(':')[0]];
         if (header && columns?.[header[0]]) {
           const [column, sign] = header, value = columns[column];
-          return (rows || []).slice().sort((a, b) => (restRow(a) - restRow(b)) || compareCells(value(a, this, extra), value(b, this, extra), sign));
+          return (rows || []).slice().sort((a, b) => compareCells(value(a, this, extra), value(b, this, extra), sign));
         }
         const s = SORTS[id];
         if (!s) return rows || [];
         const by = s.by[this.opt(id, 'sortBy', s.def)] || s.by[s.def], sign = by[1] === 'asc' ? 1 : -1;
         return (rows || []).slice().sort(function (a, b) {
-          const restA = restRow(a), restB = restRow(b);
-          if (restA !== restB) return restA ? 1 : -1;
           const x = a[by[0]], y = b[by[0]];
           return sign * (typeof x === 'string' || typeof y === 'string' ? String(x || '').localeCompare(String(y || '')) : Number(x || 0) - Number(y || 0));
         });
@@ -3415,8 +3352,7 @@ document.addEventListener('alpine:init', function () {
       },
       // Said in the header titles of a table for which the page does not have all rows.
       partialNote(id) {
-        const short = id === 'agents' ? (this.d('agents')?.rows || []).some(restRow)
-          : id === 'db-queries' ? !!this.modal.db?.recent_queries?.length : false;
+        const short = id === 'db-queries' ? !!this.modal.db?.recent_queries?.length : false;
         return short ? 'Sorting covers only the rows listed here' : '';
       },
       rowKey(row) {

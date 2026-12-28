@@ -309,9 +309,19 @@ def handoffs(now, conf):
 	              "give such jobs a smaller scope (split the brief) or a larger --context-limit")]
 
 
-def _fault_rows(now):
+class _Partial(OSError):
+	"""A source read only a part of its records: ROWS are the losses found in that part."""
+
+	def __init__(self, rows, why):
+		super().__init__(str(why))
+		self.rows = rows
+
+
+def _fault_rows(now, errors=None):
 	"""(review job, place) of the review findings: the ledger's, and the faults.md files of the work folders. A finding which the
-	ledger has, also a rejected one, is not taken from a file again."""
+	ledger has, also a rejected one, is not taken from a file again. A folder or file which cannot be read goes into ERRORS, the rest
+	is read."""
+	errors = [] if errors is None else errors
 	from smk.upkeep import findings
 	known = set()
 	for row in findings.read().values():
@@ -319,11 +329,14 @@ def _fault_rows(now):
 		if row["state"] != "rejected" and _within(_epoch(row.get("ts")), now):
 			yield row.get("review"), row.get("place")
 	from smk.agents import workdirs
-	root = workdirs.agents_folder()
-	try:
-		folders = list(os.scandir(root))
-	except FileNotFoundError:
-		return
+	folders = []
+	for root in workdirs._work_roots():	# every project's, and those of jobs started before
+		try:
+			folders += os.scandir(root)
+		except (FileNotFoundError, NotADirectoryError):
+			pass
+		except OSError as ex:
+			errors.append(ex)
 	for folder in folders:
 		path = os.path.join(folder.path, "faults.md")
 		try:
@@ -333,11 +346,14 @@ def _fault_rows(now):
 				text = f.read(200000)
 		except (FileNotFoundError, NotADirectoryError):
 			continue
+		except OSError as ex:
+			errors.append(ex)
+			continue
 		for line in text.splitlines():
 			part = [cell.strip() for cell in line.split("|")]
 			if len(part) > 2 and not line.lstrip().startswith("~~"):
-				# `CHANGE | kind | place | claim` of a findings file, else `ID | place | claim`
-				place = part[2] if len(part) > 3 and part[1] in findings.KINDS else part[1]
+				# `CHANGE | kind | place | claim` of a findings file, `file:line | ...` of a review brief, else `ID | place | claim`
+				place = part[2] if len(part) > 3 and part[1] in findings.KINDS else part[0] if re.search(r"\.\w{1,5}:\d+", part[0]) else part[1]
 				if (folder.name, place) not in known:
 					yield folder.name, place
 
@@ -345,7 +361,8 @@ def _fault_rows(now):
 def faults(now, conf):
 	"""Files in which three or more separate reviews found faults."""
 	files, per_review = {}, {}
-	for review, place in _fault_rows(now):
+	errors = []
+	for review, place in _fault_rows(now, errors):
 		match = re.search(r"([\w./-]+\.\w{1,5})\b", place or "")
 		if review and match:
 			name = match.group(1).strip("./")
@@ -362,6 +379,8 @@ def faults(now, conf):
 			out.append(_loss("faults", name, "tokens", cost, 0.5, "Reviews keep finding faults in " + name,
 			                 "%d faults in %d reviews, %s review tokens spent on them" % (sum(reviews.values()), len(reviews), _amount(cost)),
 			                 "add tests for the failing cases of this file (or simplify it) before the next change"))
+	if errors:
+		raise _Partial(out, errors[0])
 	return out
 
 
@@ -406,6 +425,10 @@ def measure(now, conf=None, unknown=None):
 			continue
 		try:
 			rows += source(now, conf)
+		except _Partial as ex:
+			rows += ex.rows
+			unknown.update(KINDS[source.__name__])
+			notes.append("%s: partly computed (%s)" % (source.__name__, ex))
 		except Exception as ex:	# one unreadable record never stops the others
 			unknown.update(KINDS[source.__name__])
 			notes.append("%s: not computed (%s)" % (source.__name__, " ".join(str(ex).split()) or type(ex).__name__))

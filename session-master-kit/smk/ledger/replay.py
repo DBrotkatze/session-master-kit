@@ -230,7 +230,13 @@ def _replay(kind, events, waits=None, active_waits=None, dependencies=None, anno
 	waiting = set()	# answered questions which are not closed yet
 	actions_done = {}
 	waits = {} if waits is None else waits
+	have_answer = set()	# the questions answered since they were last asked
 	for ev in events:
+		if kind == "t" and ev.get("kind") == "q":
+			if ev.get("event") == "answer" and not ev.get("closure"):
+				have_answer.add(int(ev["id"]))
+			elif ev.get("event") in ("reopen", "followup") or item_facts._asks_author(ev):	# an old reopen record has no text
+				have_answer.discard(int(ev["id"]))
 		if kind == "t" and ev.get("kind") == "q" and item_facts._asks_author(ev):
 			ref = "Q%s" % ev.get("id")
 			for tid, (refs, _, _) in waits.items():
@@ -240,7 +246,7 @@ def _replay(kind, events, waits=None, active_waits=None, dependencies=None, anno
 					elif announced is not None:
 						announced.discard(tid)
 		if kind == "t" and ev.get("event") == "merge" and ev.get("kind") == "q":
-			_follow_merge(waits, int(ev["id"]), int(ev["into"]))
+			_follow_merge(waits, int(ev["id"]), int(ev["into"]), have_answer)
 		if ev.get("event") == "watermark" or ev.get("kind") != kind:
 			continue
 		try:

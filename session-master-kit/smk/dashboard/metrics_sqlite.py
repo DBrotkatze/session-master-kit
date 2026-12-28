@@ -432,7 +432,6 @@ def _inspect_sqlite_db(rel, full):
 		"wal_bytes": int(wal_bytes),
 		"shm_bytes": int(shm_bytes),
 		"total_bytes": total_bytes,
-		"mtime_epoch": round(mtime_epoch, 3),
 		"mtime": timefmt.format_local(mtime_epoch) if mtime_epoch > 0 else "",
 		"wasted_bytes": wasted_bytes,
 		"wasted_pct": wasted_pct,
@@ -539,34 +538,27 @@ def _collect_sqlite_stats(project_id=None):
 
 	dbs.sort(key=lambda x: (-x["total_bytes"], x["name"]))
 	total_bytes = sum(d["total_bytes"] for d in dbs)
-	total_size_bytes = sum(d["size_bytes"] for d in dbs)
 	total_wal_bytes = sum(d["wal_bytes"] for d in dbs)
 	total_rows = sum(d["total_rows"] for d in dbs)
 	total_tables = sum(d["table_count"] for d in dbs)
-	total_indexes = sum(d["index_count"] for d in dbs)
 	total_wasted = sum(d["wasted_bytes"] for d in dbs)
 	total_pages_bytes = sum(d["page_count"] * d["page_size"] for d in dbs)
 	wasted_pct = round(total_wasted * 100.0 / total_pages_bytes, 1) if total_pages_bytes else 0.0
-	probe_vals = [d["probe_avg_ms"] for d in dbs if d.get("probe_avg_ms") is not None]
 	return {
 		"sqlite_version": sqlite3.sqlite_version,
 		"missing_projects": _missing_projects(project_id),
 		"discovery_pending": getattr(files, "pending", False),
 		"db_count": len(dbs),
 		"total_bytes": total_bytes,
-		"total_size_bytes": total_size_bytes,
 		"total_wal_bytes": total_wal_bytes,
 		"total_rows": total_rows,
 		"total_tables": total_tables,
-		"total_indexes": total_indexes,
-		"total_wasted_bytes": total_wasted,
 		"wasted_pct": wasted_pct,
 		"total_queries": len(shown_ms),
 		"total_errors": sum(d["error_count"] for d in dbs),	# the listed databases only, like total_queries
 		"avg_query_ms": round(sum(shown_ms) / len(shown_ms), 2) if shown_ms else None,
 		"p95_query_ms": round(_percentile(shown_ms, 95) or 0.0, 2) if shown_ms else None,
 		"max_query_ms": round(max(shown_ms), 2) if shown_ms else None,
-		"avg_probe_ms": round(sum(probe_vals) / len(probe_vals), 2) if probe_vals else None,
 		"rag_reads": rag_reads,
 		"recorded_metric_rows": metric_rows,
 		"dbs": dbs,

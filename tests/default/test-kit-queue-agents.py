@@ -163,6 +163,19 @@ with Env(Q):
 	answered(asked, {"turn": "answer", "side": "author", "text": "(a), but never"})
 	ok(said("Q8=a", kept) == "ask", "another remark later does not")
 
+	# a merged question: the condition follows to the open one, unless the merged one had its answer
+	def merged(*source):
+		answered(asked)
+		facts._values = {"Q8": {"turn": "author", "last": len(source)}, **{"Q8/%d" % (i + 1): t for i, t in enumerate(source)},
+		                 "Q8/merge/x": {"into": 9, "order": [1, 0]}, "Q9": {"turn": "author", "last": 1}, "Q9/1": asked}
+	merged(asked)
+	ok(starts.condition("Q8", row(number=50), facts) == ("wait", "waits for your answer to Q9") and said("Q8=a") == "never",
+	   "merged: waits for the open one; a choice letter is not carried over", str([starts.condition(r, row(number=50), facts) for r in ("Q8", "Q8=a")]))
+	facts._values.update({"Q9": {"turn": "answered", "last": 2}, "Q9/2": {"turn": "answer", "side": "author", "text": "x"}})
+	ok(said("Q8") == "ok", "the answer to the open one releases")
+	merged(asked, {"turn": "answer", "side": "author", "text": "a"})
+	ok(said("Q8") == said("Q8=a") == "ok", "answered before the merge: the answer counts")
+
 	later = starts.parse_when(time.strftime("date %Y-%m-%dT%H:%M", time.localtime(NOW + 600)))[0]
 	ok(said(later) == "wait", "a date to come")
 	facts.now = NOW + 700
@@ -571,7 +584,7 @@ with Env(Q):
 		return free, j["state"], j["why"], len(store.load()["outbox"])
 
 	out = ended([], gone=True)
-	ok(out[:2] == (True, "failed") and "start not confirmed" in out[2] and out[3] == 1, "never registered: failed, told once, not put back", str(out))
+	ok(out[:2] == (True, "waiting") and "put back once" in out[2] and out[3] == 1, "never registered and gone without a result: put back once, told", str(out))
 	out = ended([ran("one", added=NOW - 9999, run="old")], gone=True)
 	ok(out[1] == "failed" and "start not confirmed" in out[2], "a run of before is not this start", str(out))
 	ok(ended([], gone=True, dead=False)[:2] == (False, "running"), "the launcher still runs")
@@ -960,6 +973,19 @@ with Env(Q):
 				mock.patch.object(sys, "stdout", open(os.devnull, "w")):
 			agent_job.run_agent(n)
 		ok(got and ("--context-reason" in got[0]) == reason, "a reason is given for an old row of kind %s: %s" % (kind, reason), str(got))
+		store.update(lambda s: store.job(s, n).update(state="done"))
+	# `max` asks for no smaller window: no reason goes to the launcher, which may not know the option
+	for limit, given in (("max", False), ("max", True), ("max-window", False)):
+		n = put(row())[0]
+		store.update(lambda s: store.job(s, n).update(state="copying", machine=starts.PLACE, run="q"))
+		store.update(lambda s: store.job(s, n)["start"]["options"].update(
+			dict({"kind": "review", "context-limit": limit}, **({"context-reason": "a reason which the caller gave anyway"} if given else {}))))
+		got = []
+		with mock.patch.dict(os.environ, SMK_QUEUE_RUN="q"), mock.patch.object(starts, "look_now", lambda *a: look()), \
+				mock.patch.object(agent_job, "_checked", lambda r, *a: (2, "unrecognized arguments: --context-reason") if "context-reason" in r["start"]["options"] else (0, "")), \
+				mock.patch.object(os, "execvpe", lambda name, argv, env: got.append(argv)), mock.patch.object(sys, "stdout", open(os.devnull, "w")):
+			agent_job.run_agent(n)
+		ok(got and "--context-reason" not in got[0], "no reason with --context-limit %s (given: %s)" % (limit, given), str(got))
 		store.update(lambda s: store.job(s, n).update(state="done"))
 	# the row names no kind: the launcher alone knows from the brief or the record that it is a review
 	from smk.base.flat import submod

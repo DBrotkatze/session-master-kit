@@ -366,5 +366,6 @@ def copied(job, change):
 
 for name, change in (("eta", False), ("theta", True)):
 	there, after, out = copied(name, change)
-	ok(there and after and "copy stays: " in out, "agent-done keeps and names a%s copy" % (" changed" if change else "n unchanged"), out)
+	ok(there and after == change and ("copy kept (an added file: new.txt): " if change else "copy removed: ") in out,
+	   "agent-done %s copy" % ("keeps and names a changed" if change else "removes an unchanged"), out)
 sys.exit(1 if tkit.failures() else 0)

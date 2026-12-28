@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Services of the master with a real dashboard (stdlib only): claim starts it with a clean environment and an owner tag, a second
-claim by the same session leaves it alone, a claim after a former master restarts it, a self-restart after a kit change keeps the
+claim by the same session leaves it alone, a claim after a former master adopts it (one of another kit
+version is restarted), a self-restart after a kit change keeps the
 owner and the clean environment, `dashboard --stop` makes the next claim leave it stopped, and the task-loop step restarts a crashed
 dashboard. Temporary project, free port. Run via integration/run.py --only live-master-services"""
 import atexit
@@ -165,13 +166,27 @@ started.append(sleeper.pid)
 sys.path.insert(0, os.path.join(SRC, "session-master-kit"))
 from smk.base import platform_compat as PC  # noqa: E402
 sys.path.pop(0)
-rec = sidecar()
-rec["owner"] = {"name": "OLD", "fence": 1, "pid": sleeper.pid, "lstart": PC.fresh_process_row(sleeper.pid)["start"]}
-with open(os.path.join(tkit.kit_state(KIT, ENV), "dashboard-%d.pid.json" % PORT), "w", encoding="utf-8") as f:
-	json.dump(rec, f)
+RECORDS = os.path.join(STATE, "services.json")
+
+
+def former_master(**changes):
+	"""Make the service record name a former master as the owner of the dashboard, with CHANGES; the program's own record stays."""
+	with open(RECORDS, encoding="utf-8") as f:
+		records = json.load(f)
+	records["dashboard"].update(owner={"name": "OLD", "fence": 1, "pid": sleeper.pid,
+	                                   "lstart": PC.fresh_process_row(sleeper.pid)["start"]}, adopted=True, **changes)
+	with open(RECORDS, "w", encoding="utf-8") as f:
+		json.dump(records, f)
+
+
+former_master()
 code, out = cli("claim", "M2")
 line = service_line(out)
-ok("restarted for this session (pid %d ->" % pid1 in line and "was OLD (fence #1)" in line, "a former master's dashboard is restarted: " + line)
+ok("adopted for this session (was OLD (fence #1))" in line and sidecar().get("pid") == pid1, "a former master's dashboard is adopted: " + line)
+former_master(kit="0.0.0")
+code, out = cli("claim", "M2")
+line = service_line(out)
+ok("restarted for this session (pid %d ->" % pid1 in line and "was OLD (fence #1)" in line, "one of another kit version is restarted: " + line)
 ok(wait(server_id, 60), "the restarted dashboard answers")
 pid2 = sidecar().get("pid")
 started.append(pid2)

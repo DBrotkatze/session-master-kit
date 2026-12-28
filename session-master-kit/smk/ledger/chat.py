@@ -105,14 +105,23 @@ def chat_write(action, n=None, text="", project=None, revision=None, topic=None,
 
 
 def question_bookmarks(events, kind="q"):
-	"""Replay bookmark flags independently of the conversation turns."""
-	bookmarked = set()
+	"""Replay bookmark flags independently of the conversation turns. The bookmark of a merged question is one of the question it
+	was merged into."""
+	bookmarked, links = set(), {}
 	for ev in events:
-		if ev["kind"] == kind and ev["event"] == "bookmark" and str(ev["id"]).isdigit():
+		if ev["kind"] != kind or not str(ev["id"]).isdigit():
+			continue
+		n = int(ev["id"])
+		if kind == "q" and ev["event"] == "merge":
+			merge.link(links, n, int(ev["into"]))
+			if n in bookmarked:
+				bookmarked.remove(n)
+				bookmarked.add(merge.root(links, n))
+		elif ev["event"] == "bookmark":
 			if ev.get("bookmarked") is True:
-				bookmarked.add(int(ev["id"]))
+				bookmarked.add(merge.root(links, n))
 			else:
-				bookmarked.discard(int(ev["id"]))
+				bookmarked.discard(merge.root(links, n))
 	return bookmarked
 
 

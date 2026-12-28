@@ -29,26 +29,6 @@ sessions = load("session-stats")
 
 class DashboardFilters(unittest.TestCase):
     """Tests for the dashboard filters (cost windows, providers, ranges)."""
-    def test_cost_windows(self):
-        """Check: cost windows."""
-        now = 1800000000
-        def row(age, weight):
-            """Build one usage row AGE seconds old with the given cost weight."""
-            return {"start": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - age)), "model": "a",
-                    "activities": {"read": {"cost_weight": weight}}}
-        import time
-        rows = [row(86400, 1), row(86401, 2), row(7*86400, 4), row(30*86400, 8), row(31*86400, 16),
-                {"activities": {"test": {"cost_weight": 7}}},
-                {"activities": {"read": {"cost_weight": 20}}, "activity_hours": {str(now): {"b": {"read": 20}}}}]
-        values = dashboard._activity_ranges(rows, now)
-        self.assertEqual(values["a"]["24h"], [("read", 1)])
-        self.assertEqual(values["a"]["7d"], [("read", 7)])
-        self.assertEqual(values["a"]["30d"], [("read", 15)])
-        self.assertEqual(values["b"]["24h"], [("read", 20)])
-        self.assertEqual(values[""]["all"], [("read", 51), ("test", 7)])
-        self.assertEqual(values["?"], {"all": [("test", 7)]})
-        self.assertEqual(dashboard._activity_ranges([]), {"": {}})
-
     def test_public_version_source(self):
         """Check: public version source."""
         url = dashboard._view.REPOSITORY_URL

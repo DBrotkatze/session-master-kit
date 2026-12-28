@@ -10,7 +10,7 @@ import time
 
 from smk.base import platform_compat as PC
 from smk.base.errors import KitError
-from smk.search import data_index, queries, walked
+from smk.search import data_index, ignored, queries, walked
 
 
 DEFAULTS = {
@@ -208,7 +208,7 @@ def named_files(root, patterns):
                     yield os.path.join(folder, name)[head:]
 
 
-def update(db, root, project, sources, paths, metrics, snapshot=None):
+def update(db, root, project, sources, paths, metrics, snapshot=None, copy=None):
     """Replace changed file ranges inside the caller's transaction. Partial scans retain unrelated rows."""
     prior = db.execute("select v from meta where k='catalog'").fetchone()
     if not prior and not sources:
@@ -226,11 +226,13 @@ def update(db, root, project, sources, paths, metrics, snapshot=None):
     old = {(role, path): (stamp, first, last) for role, path, stamp, first, last in db.execute("select * from catalog_files")
            if paths is None or path in paths}
     files = {}
+    skipped = ignored.skipper(root, copy)
     for role, patterns in sources.items():
         for rel in named_files(root, patterns):
             if paths is not None and rel not in paths:
                 continue
-            if data_index.SOURCE_EXCLUDE.search(rel) or not data_index.inside_source(root, rel):
+            if (data_index.SOURCE_EXCLUDE.search(rel) or skipped(rel)
+                    or not data_index.inside_source(root, rel)):
                 continue
             path = os.path.join(root, rel)
             try:

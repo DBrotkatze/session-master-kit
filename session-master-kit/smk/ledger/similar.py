@@ -8,14 +8,17 @@ import os
 import re
 
 from smk.base import platform_compat as PC
+from smk.base import timefmt
 from smk.ledger import host
 from smk.ledger import store
 from smk.ledger import merge
+from smk.project import settings
 
 SHOWN = 5
 WORDS_MIN = 0.15	# cosine of the weighted words from which two questions count as similar
 MEANING_MIN = 0.6	# cosine of the embeddings
 TEXT_PART = 1500	# characters of the first and of the latest message which are compared
+AGE_DAYS = 7	# a question last updated longer than this before the oldest merged question is not suggested
 # Writes after which a question may resemble other ones.
 CHANGES = ("add", "ask", "reply", "followup", "answer", "reopen", "edit", "set", "merge")
 
@@ -52,6 +55,37 @@ def _words(thread):
 	return found
 
 
+def last_update(thread):
+	"""Epoch seconds of the newest message of the author or the master, None when no message has a time."""
+	times = [timefmt.parse_local(m["time"]) for m in thread["messages"] if not m.get("notice")]
+	return max((t for t in times if t is not None), default=None)
+
+
+def _recent(n, m, links, lasts):
+	"""Whether question M is recent enough to be offered for N: at most AGE_DAYS older than the oldest last update among N and the
+	questions merged into it. LASTS: {question: last update}."""
+	known = [lasts[q] for q in (n, *merge.members(links, n)) if lasts.get(q) is not None]
+	return not known or lasts.get(m) is not None and lasts[m] >= min(known) - AGE_DAYS * 86400
+
+
+def min_score():
+	"""Setting questions.similar_min_score, read from the settings files at every call, so that a change needs no restart. A pair
+	compared by embeddings is not suggested below it; word scores are on another scale and are not cut by it."""
+	section = host.up("P").load_config(host.up("PROJECT"), host.up("KIT_DIR")).get("questions")
+	return settings.checked("questions.similar_min_score", section.get("similar_min_score") if isinstance(section, dict) else None)
+
+
+def _cut(items):
+	"""The stored entries [question, score, compared by embeddings] of ITEMS: the best SHOWN * 2 of either kind, whatever the minimum
+	is now, so that a lower one finds them and embedding pairs below it push no words-only pair out."""
+	kept, count = [], [0, 0]
+	for item in sorted(items, key=lambda item: (-item[1], -item[0])):
+		if count[item[2]] < SHOWN * 2:
+			count[item[2]] += 1
+			kept.append(item)
+	return kept
+
+
 def _tasks(events):
 	"""{question: its linked tasks}."""
 	from smk.ledger import notices
@@ -63,8 +97,8 @@ def _tasks(events):
 
 
 def scores(n, threads, links, tasks, documents, meaning=None):
-	"""{other question: score} of the questions which may be merged with question N and resemble it. MEANING(a, b) is the cosine of
-	the embeddings or None."""
+	"""{other question: [score, compared by embeddings]} of the questions which may be merged with question N and resemble it. MEANING(a, b)
+	is the cosine of the embeddings or None."""
 	mine = documents[n]
 	found = {}
 	for m, theirs in documents.items():
@@ -76,7 +110,7 @@ def scores(n, threads, links, tasks, documents, meaning=None):
 		words = product / (mine.length * theirs.length) if product else 0.0
 		close = meaning(n, m) if meaning else None
 		if shared or words >= WORDS_MIN or (close or 0) >= MEANING_MIN:
-			found[m] = round(2 * min(len(shared), 3) + words + 2 * max(0.0, (close or 0) - MEANING_MIN / 2), 4)
+			found[m] = [round(2 * min(len(shared), 3) + words + 2 * max(0.0, (close or 0) - MEANING_MIN / 2), 4), int(close is not None)]
 	return found
 
 
@@ -100,12 +134,17 @@ def _documents(threads, links):
 
 
 def refresh(numbers, events=None, meaning=None):
-	"""Make the lists of the questions NUMBERS again and bring those questions up to date in the lists of the others."""
+	"""Make the lists of the questions NUMBERS again and bring those questions up to date in the lists of the others. Lists which an
+	older version made (no "last", two fields an entry) are all made again here, before any part of one is read; without MEANING
+	they stay marked "embed" until a call with it."""
 	from smk.ledger import replay
+	numbers = set(numbers) | {int(n) for n, row in load().items() if "last" not in row}
 	events = store.ledger_events(False) if events is None else events
 	threads = replay.question_threads(events)
 	links = merge.direct(events)
 	documents = _documents(threads, links)
+	numbers = set(numbers) | {merge.root(links, n) for n in numbers}	# a merge moves the limit of the question merged into
+	lasts = {n: last_update(thread) for n, thread in threads.items()}
 	tasks = _tasks(events)
 	found = {n: scores(n, threads, links, tasks, documents, meaning) for n in numbers if n in documents}
 
@@ -114,17 +153,28 @@ def refresh(numbers, events=None, meaning=None):
 		return {"title": threads[n].get("title", ""), "project": merge.project_of(threads[n])}
 
 	def change(data):
+		again = set() if meaning else {n for n in numbers if str(n) in data and ("last" not in data[str(n)] or data[str(n)].get("embed"))}
 		for n in numbers:
 			data.pop(str(n), None)
 		for row in data.values():	# their entries for these questions are made again below
 			row["items"] = [item for item in row["items"] if item[0] not in numbers]
 		for n, others in found.items():
-			best = sorted(others.items(), key=lambda item: (-item[1], -item[0]))
-			data[str(n)] = {**head(n), "revision": threads[n]["revision"], "semantic": meaning is not None, "items": [list(x) for x in best[:SHOWN * 2]]}
-			for m, score in others.items():
+			best = _cut([m, *found_as] for m, found_as in others.items() if _recent(n, m, links, lasts))
+			data[str(n)] = {**head(n), "revision": threads[n]["revision"], "semantic": meaning is not None, "items": best}
+			if n in again:
+				data[str(n)]["embed"] = True
+			for m, found_as in others.items():
 				row = data.setdefault(str(m), {**head(m), "revision": threads[m]["revision"], "semantic": False, "items": []})
 				if m not in found:
-					row["items"] = sorted([*row["items"], [n, score]], key=lambda item: (-item[1], -item[0]))[:SHOWN * 2]
+					row["items"] = _cut(item for item in [*row["items"], [n, *found_as]] if _recent(m, item[0], links, lasts))
+		for m in links:	# never offered, but their last updates set the limit
+			if m in threads:
+				data.setdefault(str(m), {**head(m), "revision": threads[m]["revision"], "semantic": False, "items": []})
+		for key in list(data):
+			if int(key) in lasts:
+				data[key]["last"] = lasts[int(key)]
+			else:	# not in the live ledger any more: nothing can be merged with it
+				del data[key]
 	_update(change)
 
 
@@ -150,26 +200,33 @@ def _note(numbers):
 			f.write("".join(f"{n}\n" for n in numbers))
 
 
-def drain():
-	"""Make the lists of the noted questions. One caller at a time, so an older replay never replaces a newer one; numbers whose
-	lists could not be made stay noted."""
-	if not os.path.exists(_noted()) and not os.path.exists(_noted() + ".lock"):
-		return
-	with open(_noted() + ".lock", "a+") as only:
-		host.up("lock_ex")(only)
-		with open(_path() + ".lock", "a+") as lock:
-			host.up("lock_ex")(lock)
-			try:
-				with open(_noted()) as f:
-					numbers = {int(line) for line in f if line.strip().isdigit()}
-				os.remove(_noted())
-			except FileNotFoundError:
-				return
-		try:
-			refresh(numbers)
-		except Exception:
-			_note(numbers)
-			raise
+def drain(older=None):
+	"""Make the lists of the noted questions, and of those whose lists an older version made. One caller at a time, so an older
+	replay never replaces a newer one; numbers whose lists could not be made stay noted. OLDER (a set) receives the numbers of the
+	remade older lists which still wait for their embeddings."""
+	data = load()
+	old = {int(n) for n, row in data.items() if "last" not in row}
+	if old or os.path.exists(_noted()) or os.path.exists(_noted() + ".lock"):
+		with open(_noted() + ".lock", "a+") as only:
+			host.up("lock_ex")(only)
+			numbers = set(old)
+			with open(_path() + ".lock", "a+") as lock:
+				host.up("lock_ex")(lock)
+				try:
+					with open(_noted()) as f:
+						numbers |= {int(line) for line in f if line.strip().isdigit()}
+					os.remove(_noted())
+				except FileNotFoundError:
+					pass
+			if numbers:
+				try:
+					refresh(numbers)
+				except Exception:
+					_note(numbers)
+					raise
+				data = load()
+	if older is not None:
+		older |= {int(n) for n, row in data.items() if row.get("embed")}
 
 
 def master_entries(events, n):
@@ -209,11 +266,15 @@ def shown(n):
 	named = master_entries(stored_entries(), n)
 	data = load()
 	mine = data.get(str(n), {})
-	listed = [m for m, _ in mine.get("items", [])]
+	if "last" not in mine:	# made by an older version: the background worker makes it again
+		return []
+	limit = min_score()
+	listed = [m for m, score, compared in mine.get("items", []) if not compared or score >= limit]
+	lasts = {int(key): row.get("last") for key, row in data.items()}
 	rows = []
 	for m in [*named, *(m for m in listed if m not in named)]:
 		other = data.get(str(m), {})
-		if m in links or "title" not in other or None not in (mine.get("project"), other.get("project")) and mine["project"] != other["project"]:
+		if m in links or "title" not in other or not _recent(n, m, links, lasts) or None not in (mine.get("project"), other.get("project")) and mine["project"] != other["project"]:
 			continue
 		rows.append({"id": m, "title": other["title"], "reason": named.get(m, "")})
 	return rows[:SHOWN]
@@ -231,3 +292,8 @@ def name(n, other, reason):
 	append.ledger_append([{"kind": "q", "id": n, "event": "similar", "other": other, "reason": reason.strip()}])
 	refresh({n, other})	# their titles, also of questions not written since the lists exist
 	print(f"Q{n}: similar question Q{other} " + ("saved" if reason.strip() else "removed"))
+	if reason.strip():
+		lasts = {int(key): row.get("last") for key, row in load().items()}
+		for a, b in ((n, other), (other, n)):
+			if not _recent(a, b, merge.stored(), lasts):
+				print(f"Q{b} is not offered in Q{a}: its last update is more than {AGE_DAYS} days before the oldest of Q{a}.")

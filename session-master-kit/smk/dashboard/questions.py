@@ -225,6 +225,11 @@ def _question_detail(block, impact=(), links="unloaded"):
 	}
 
 
+def _news(thread):
+	"""The mark of an unread plain message; a merged question has no news, its target holds what matters."""
+	return {"notice": True} if thread["messages"][-1].get("notice") and "merged_into" not in thread else {}
+
+
 def question_rank(row, read):
 	"""The class of a list ROW with the read receipt READ; the page sorts by it, then by `status_at`, newest first.
 	1 an unread master reply (green button), 2 to be answered by the user (blue button), 3 unread, 4 read,
@@ -274,7 +279,7 @@ def _collect_questions_detail(dependencies=None):
 		                             **({"merged_into": thread["merged_into"]} if "merged_into" in thread else {}),
 		              **({"reply_at": thread["messages"][-1]["time"]} if thread.get("master_replied") else {}),
 		                             revision=thread["revision"], link_count=link_count(thread), can_bookmark=can_bookmark,
-		                             **({"notice": True} if thread["messages"][-1].get("notice") else {}),
+		                             **_news(thread),
 		                             answer_handled=thread["answer_handled"], read=thread["read"],
 		                             bookmarked=thread["bookmarked"], exchange_count=thread["exchange_count"],
 		                             **({"decision_export": thread["decision_export"]} if "decision_export" in thread else {}),
@@ -295,9 +300,9 @@ def _collect_questions_detail(dependencies=None):
 		              "answer_handled": thread["answer_handled"], "read": thread["read"], "master_replied": thread.get("master_replied", False),
 		              "author_wrote": thread["author_wrote"],
 		              **({"reply_at": thread["messages"][-1]["time"]} if thread.get("master_replied") and thread["turn"] != "closed" else {}),
-		              "can_bookmark": can_bookmark, "bookmarked": thread["bookmarked"], "exchange_count": thread["exchange_count"],
+		              "can_bookmark": can_bookmark and "merged_into" not in thread, "bookmarked": thread["bookmarked"], "exchange_count": thread["exchange_count"],
 		              "status_at": thread["status_at"],
-		              **({"notice": True} if thread["messages"][-1].get("notice") else {}),
+		              **_news(thread),
 		              "revision": thread["revision"], "asked": thread["messages"][-1]["time"][:10]}))
 	return open_questions, questions_detail, other
 

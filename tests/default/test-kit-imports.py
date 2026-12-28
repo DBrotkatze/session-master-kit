@@ -118,7 +118,7 @@ HOST_CALLBACKS = {
 	"item_facts": "P PROJECTS STATE",
 	"items": "PROJECTS",
 	"merge": "PROJECTS post",
-	"similar": "STATE lock_ex",
+	"similar": "KIT_DIR P PROJECT STATE lock_ex",
 	"outcomes": "PROJECT_RECORD REPO TOOLING",
 	"places": "PROJECT_RECORD REPO TOOLING",
 	"progress": "P current_fence_token kit_version",

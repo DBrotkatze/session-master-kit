@@ -18,7 +18,6 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "session-master-kit"))
 import master  # noqa: E402,F401  (sets up the kit's modules)
 from smk.cli import agent_commands, status  # noqa: E402,F401
-from smk.dashboard import api_panels  # noqa: E402
 from smk.hooks import stop  # noqa: E402
 from smk.session import chats, home, master_lock, processes, running  # noqa: E402
 
@@ -123,14 +122,6 @@ class LiveChats(LiveChatsBase):
         (self.home / "antigravity-cli" / "conversation_summaries.db").write_bytes(b"not a database" * 100)
         self.assertEqual(self.ids(), ["window"])
 
-    def test_panel_rows_only_when_the_panel_is_asked(self):
-        self.chat("window")
-        with patch.object(chats, "live_chats", wraps=chats.live_chats) as looked:
-            self.assertEqual(looked.call_count, 0)
-            rows = api_panels._panel_processes({"procs": []}, None)["rows"]
-        self.assertEqual(looked.call_count, 1)
-        self.assertEqual([(r["kind"], r["state"]) for r in rows], [("chat", "WAITING")])
-
     def test_status_and_who_name_the_chat(self):
         self.chat("window")
         out = io.StringIO()
@@ -161,25 +152,6 @@ class SubAgents(LiveChatsBase):
         self.assertEqual(sorted((a["name"], a["working"], a["model"]) for a in row["agents"]),
                          [("Line Counter", False, "gemini-x"), ("research", True, "gemini-x")])
 
-    def test_panel_rows_replace_the_native_observation(self):
-        self.family()
-        native = {"source": "native", "native_id": DONE, "name": "x", "state": "UNKNOWN"}
-        rows = api_panels._panel_processes({"procs": [native]}, None)["rows"]
-        self.assertEqual([(r["kind"], r["state"]) for r in rows][0], ("chat", "WAITING"))
-        self.assertEqual(sorted((r["name"], r["state"]) for r in rows[1:]), [("\u21b3 Line Counter", "DONE"), ("\u21b3 research", "RUNNING")])
-
-    def test_a_registration_stays_instead(self):
-        self.family()
-        registered = {"source": "agent_run", "native_id": DONE, "name": "job", "state": "DONE"}
-        names = [r["name"] for r in api_panels._panel_processes({"procs": [registered]}, None)["rows"]]
-        self.assertIn("job", names)
-        self.assertNotIn("\u21b3 Line Counter", names)
-
-    def test_a_registration_without_a_native_id_hides_no_chat(self):
-        self.family()
-        rows = api_panels._panel_processes({"procs": [{"source": "process", "name": "server", "state": "RUNNING"}]}, None)["rows"]
-        self.assertEqual(sorted(r["kind"] for r in rows if r["name"] != "server"), ["agent", "agent", "chat"])
-
     def test_model_text_is_cleaned(self):
         self.chat("window", model="m\x1b[2J")
         self.assertEqual(chats.live_chats()[0]["model"], "m [2J")
@@ -192,11 +164,9 @@ class SubAgents(LiveChatsBase):
         (row,) = chats.live_chats()
         self.assertEqual(sorted((a["sid"], a["working"]) for a in row["agents"]), [("running", True), ("waiting", True)])
 
-    def test_the_master_chat_keeps_its_sub_agents(self):
+    def test_status_names_the_master_chat_and_its_sub_agents(self):
         self.family()
         self.lock.return_value = {"session_id": "window"}
-        rows = api_panels._panel_processes({"procs": []}, None)["rows"]
-        self.assertEqual({r["kind"] for r in rows}, {"agent"})
         out = io.StringIO()
         with redirect_stdout(out):
             status.print_chats()

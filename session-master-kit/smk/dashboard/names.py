@@ -40,7 +40,7 @@ OWNED = {
 		),
 		'metrics_usage_rows': (
 			'_HOURLY_CACHE _usage_project _PARSED_EVENTS_CACHE _USAGE_DISK _USAGE_DISK_VERSION _USAGE_ROWS_CACHE _USAGE_ROWS_LOCK _USAGE_SAVE_S '
-			'_activity_ranges _agent_context _claude_usage_rows _claude_usage_rows_locked _evict_usage_rows _iso_to_utc_epoch _load_usage_rows '
+			'_agent_context _claude_usage_rows _claude_usage_rows_locked _evict_usage_rows _iso_to_utc_epoch _load_usage_rows '
 			'_parsed_events _save_usage_rows _store_usage_events _store_usage_totals _unique_usage_events _usage_rows_path '
 		),
 		'metrics_windows': (
@@ -79,7 +79,7 @@ OWNED = {
 		),
 		'snapshot_parts': (
 			'_FAST_COPIES_STATE _LAST_STATS_REFRESH _STATS_REFRESH_INTERVAL _active_agent_stats _collect_improvement_notes_detail _context_part '
-			'_fast_copies _live_codex_stats _maybe_refresh_stats _provider_self_test _unread_by_agent _usage_totals '
+			'_fast_copies _live_codex_stats _maybe_refresh_stats _provider_self_test _unread_by_agent '
 		),
 		'task_tokens': (
 			'FINISHED_PROCS_MAX _TIER_RANK _apply_started_progress _apply_task_usage _collect_task_usage_by_id '
@@ -108,7 +108,7 @@ OWNED = {
 		),
 		'metrics_usage_rows': (
 			'_HOURLY_CACHE _usage_project _PARSED_EVENTS_CACHE _USAGE_DISK _USAGE_DISK_VERSION _USAGE_ROWS_CACHE _USAGE_ROWS_LOCK _USAGE_SAVE_S '
-			'_activity_ranges _agent_context _claude_usage_rows _claude_usage_rows_locked _evict_usage_rows _iso_to_utc_epoch _load_usage_rows '
+			'_agent_context _claude_usage_rows _claude_usage_rows_locked _evict_usage_rows _iso_to_utc_epoch _load_usage_rows '
 			'_parsed_events _save_usage_rows _store_usage_events _store_usage_totals _unique_usage_events _usage_rows_path '
 		),
 		'metrics_windows': (
@@ -134,9 +134,9 @@ OWNED = {
 			'registered_providers version_of '
 		),
 		'api_panels': (
-			'_configured_name _done_epochs _heatmap _models_view _outstanding_work _panel_activities _panel_agents _panel_context _panel_efficiency _panel_locks '
-			'_panel_notes _panel_processes _panel_providers _panel_questions _panel_refusals _panel_sqlite _panel_task_groups '
-			'_panel_tasks _panel_test_timings _provider_master_model_warning _quota_view _repo_name _row_project _task_actions _task_list_item '
+			'_configured_name _done_epochs _heatmap _models_view _outstanding_work _panel_context '
+			'_panel_notes _panel_providers _panel_questions _panel_sqlite '
+			'_panel_tasks _provider_master_model_warning _quota_view _repo_name _row_project _task_actions _task_list_item '
 			'_task_models _task_times _task_view _usage '
 		),
 		'api_reads': (

@@ -278,7 +278,7 @@ try:
 	ok(err_ok(call("PATCH", view_path, {"unknown": True}, ORIGIN), 400), "unknown view key is rejected")
 	ok(err_ok(call("PATCH", view_path, {"layout": {"opts": {"tasks": {"note": "text"}}}}, ORIGIN), 400), "unknown panel option is rejected")
 	ok(err_ok(call("PATCH", view_path, {"layout": {"opts": {"tasks": {"project": "text"}}}}, ORIGIN), 400), "raw project label is rejected")
-	ok(err_ok(call("PATCH", view_path, {"layout": {"opts": {"activities": {"model": "text"}}}}, ORIGIN), 400), "raw model name is rejected")
+	ok(err_ok(call("PATCH", view_path, {"layout": {"opts": {"questions": {"topic": "text"}}}}, ORIGIN), 400), "raw topic name is rejected")
 	ok(err_ok(call("PATCH", view_path, {"theme": "x" * 20000}, ORIGIN), 413), "oversize view settings are rejected")
 	ok(err_ok(call("PATCH", view_path, {"theme": "light"}, {"Origin": "http://evil.example"}), 403), "foreign Origin cannot change the view")
 	page = call("GET", "/v2/dashboard")[1]

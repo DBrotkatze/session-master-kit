@@ -127,7 +127,6 @@ def _read_general_settings(master_provider=None, usage_stats=None, native_provid
 		catalog.append({
 			"id": pid,
 			"label": provider_limits._PROVIDER_LABELS.get(pid, pid),
-			"hooks_file": (shared.P.PROVIDER_METADATA.get(pid, {}) or {}).get("hooks_file", ""),
 			"models": models,
 			"models_detail": models_detail,
 			"available_models": avail_models,

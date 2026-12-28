@@ -139,6 +139,13 @@ def _review_group(value):
 	return None, "expected a whole number above 0; the default applies"
 
 
+def _score(value):
+	"""(VALUE, None) for a minimum score (0 = none), else (None, problem)."""
+	if type(value) in (int, float) and 0 <= value < float("inf"):
+		return value, None
+	return None, "expected a number of 0 or more; the default applies"
+
+
 # name -> (value of an added project without it, check)
 SETTINGS = {
 	"tooling.busy": ((), _busy),
@@ -179,6 +186,7 @@ SETTINGS = {
 }
 # settings of the home only that the guards read; checked like those above
 HOME_CHECKS = {"handover_file": (None, _text), "task_categories": (None, _texts), "question_categories": (None, _texts)}
+HOME_CHECKS["questions.similar_min_score"] = (0.85, _score)	# suggestions of similar questions
 HOME_CHECKS["git"] = ("read-only", _git)	# the home and projects.KEY
 HOME_CHECKS["git_write_repos"] = ((), _folders)
 INHERITED = ("tooling.brief_write",)	# a habit of the one master, no path or tool of the home: without an own value the home's applies

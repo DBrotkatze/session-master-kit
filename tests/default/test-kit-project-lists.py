@@ -456,7 +456,7 @@ open("quote.md", "w").write("> " + views.HEADS["t"][0].strip() + "\\n\\n## Open\
 for name in ("open-tasks.md.tmp.1.2.3", "other.md.tmp.1.2.3", "open-tasks.md", "notes.md"):
 	open(name, "w").write("x")
 views._clean_temps(os.path.abspath("open-tasks.md"))
-doc_search.COPY = types.SimpleNamespace(lead="sub/", rebase=lambda globs: globs)
+doc_search.COPY = types.SimpleNamespace(main=os.getcwd(), lead="sub/", rebase=lambda globs: globs)
 doc_search.EXCLUDE, doc_search.LISTS = ("none/",), "^sub/open-tasks"
 print(views.is_list("t", "quote.md"), os.path.exists("open-tasks.md.tmp.1.2.3"), os.path.exists("other.md.tmp.1.2.3"),
       doc_search.find_files(os.getcwd(), ["*.md"]))

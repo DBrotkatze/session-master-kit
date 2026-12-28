@@ -11,7 +11,7 @@ from smk.dashboard import shared
 from smk.dashboard import snapshot_cache
 
 
-FINISHED_PROCS_MAX = 50	# finished process/agent rows shown in the Processes panel
+FINISHED_PROCS_MAX = 50	# finished process and agent rows kept beside the running ones
 
 
 def _load_task_progress_db(agents=None):

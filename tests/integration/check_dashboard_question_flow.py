@@ -95,7 +95,7 @@ class Page:
 
 	def resize(self, width, height):
 		"""Show the page on a screen of this size."""
-		self.js({"method": "Emulation.setDeviceMetricsOverride", "params": {"width": width, "height": height, "deviceScaleFactor": 1, "mobile": width < 600}})
+		self.js({"method": "Emulation.setDeviceMetricsOverride", "params": {"width": width, "height": height, "deviceScaleFactor": 1, "mobile": False}})
 
 	def wait(self, what, expression, expected, seconds=10):
 		"""Poll EXPRESSION until it gives EXPECTED."""
@@ -374,7 +374,7 @@ def _long_question(page, f):
 	room = f"""(() => {{ const t = document.querySelector('#dlg.show textarea[aria-label=Message]').getBoundingClientRect();
 		const send = [...document.querySelectorAll('#dlg.show .btn-primary')].find(b => b.innerText.trim() === 'Send').getBoundingClientRect();
 		return [t.height <= innerHeight * 0.3 + 2, send.height > 0 && send.bottom <= innerHeight, {BODY}.getBoundingClientRect().height > 80]; }})()"""
-	for size in ((390, 700), (1280, 900)):
+	for size in ((1280, 900),):
 		page.resize(*size)
 		page.js(typed % json.dumps("a long answer line\n" * 210))
 		page.wait("room beside a long answer at %d px" % size[0], room, [True, True, True])

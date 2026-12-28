@@ -137,15 +137,15 @@ def close_candidates(days=None):
 	return sorted(out, key=lambda x: os.path.getmtime(x[1]), reverse=True)
 
 
-def _nag_once(rows, hours=24):
-	"""T80: rows [(job, ...)] not announced in the last HOURS; records the announcement in STATE/close-nag.json (best effort)."""
+def _nag_once(rows):
+	"""T80: rows [(job, ...)] not announced in the last 24 hours; records the announcement in STATE/close-nag.json (best effort)."""
 	path = os.path.join(home.STATE, "close-nag.json")
 	now = time.time()
 	fresh = []
 
 	def update(seen):
-		"""Pick the rows not announced within HOURS and record them."""
-		fresh.extend(r for r in rows if now - seen.get(r[0], 0) > hours * 3600)
+		"""Pick the rows not announced within 24 hours and record them."""
+		fresh.extend(r for r in rows if now - seen.get(r[0], 0) > 24 * 3600)
 		if not fresh:
 			return None
 		for r in fresh:

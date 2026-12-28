@@ -20,7 +20,9 @@ SID = "s-cmp"
 import re  # noqa: E402
 EXTRA_NORM = ([	# values that differ from run to run: random run ids, hashes of files that carry times, the load warning of a busy machine
 	(re.compile(r"\b[0-9a-f]{24}\b"), "<run-id>"), (re.compile(r"\b[0-9a-f]{64}\b"), "<sha256>"),
-	(re.compile(r"\b[0-9a-f]{32}\b"), "<id32>"), (re.compile(r"\bopen \d+[smhd]\b"), "open <age>"),
+	(re.compile(r"\b[0-9a-f]{32}\b"), "<id32>"), (re.compile(r"\bopen \d+(?:\.\d+)? ?[smhd]\b"), "open <age>"),
+	(re.compile(r"\bport \d+\b"), "port <n>"), (re.compile(r"\b127\.0\.0\.1:\d+"), "127.0.0.1:<n>"),
+	(re.compile(r"\"generation\": \"[0-9a-f]{16}\""), "\"generation\": \"<id16>\""),
 	(re.compile(r"(?m)^python3 -I session-master-kit/master\.py optimize .*\n"), ""),	# `optimize` was added after 11.9.0: an extra command in the help
 	(re.compile(r"\[--approval \[--all-pictures\]\]"), "[--approval]"),
 	(re.compile(r"q-review N approve \[A\|B\|C\]"), "q-review N approve A|B|C"),

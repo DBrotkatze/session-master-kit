@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Dashboard data correctness, Processes and SQLite panels: a fixture project with a known process registry, a SQLite
+"""Dashboard data correctness, process registry and SQLite panel: a fixture project with a known process registry, a SQLite
 database with recorded query metrics is read through `dashboard.py --json` and `/api/v2`. Exact
 values for states, row counts, sizes, timings and RAG yield/reuse, and the invariants between the summary and the per-database rows.
 T145 findings that are still wrong pin the CORRECT value and are listed as expected failures.
@@ -59,7 +59,6 @@ def test_procs_states():
 		with F.changed_files(dict(_status_files({"t20-done-job.md": "- x\nSTATUS: DONE\n", "t21-orphan-job.md": "- x\n"}),
 		                          **{PROCS: json.dumps(entries)})):
 			s = F.fresh_snapshot()
-			rows = F.api("/panels/processes", fresh=True)["rows"]
 	finally:
 		sleeper.kill()
 		sleeper.wait()
@@ -69,15 +68,12 @@ def test_procs_states():
 	procs = {p["name"]: p["state"] for p in s["procs"] if p["kind"] == "proc"}
 	assert sorted(procs.values()) == ["DONE", "RUNNING"] and procs[str(sleeper.pid)] == "RUNNING", procs
 	assert len(s["procs"]) == 5
-	states = [r["state"] for r in rows]
-	assert states.count("RUNNING") == 2 and states.count("DONE") == 2 and states.count("ORPHANED") == 1 and len(rows) == 5, states
 
 
-def test_procs_api_empty():
-	"""An empty registry gives an empty /api/v2 processes list."""
+def test_procs_empty():
+	"""An empty registry gives an empty process list."""
 	with F.changed_files({PROCS: "[]"}):
-		rows = F.api("/panels/processes", fresh=True)["rows"]
-	assert rows == []
+		assert F.fresh_snapshot()["procs"] == []
 
 
 def test_t145_12_finished_agent_rows_are_capped():
@@ -212,17 +208,17 @@ def test_t145_14_summary_timing_matches_database_rows():
 def test_no_guard_savings_panel():
 	"""Recorded guard events are not shown: no route, no computation; an address or saved view naming the panel still loads."""
 	rows = [{"guard": "reread", "event_id": "e1", "potential_tokens": 1000}]
-	layout = {"order": ["savings", "locks"], "hidden": ["savings", "models"], "opts": {"efficiency": {"showSavings": False, "showDetails": False}}}
+	layout = {"order": ["savings", "sqlite"], "hidden": ["savings", "models"], "opts": {"efficiency": {"showSavings": False, "showDetails": False}}}
 	with F.changed_files({os.path.join(F.STATE, "guard-savings.jsonl"): F.jsonl_text(rows),
 	                      os.path.join(F.STATE, "dashboard-view-settings.json"): json.dumps({"layout": layout})}):
 		assert "guard_savings" not in F.fresh_snapshot()
 		status = F.request("/api/v2/panels/savings")[0]
 		assert status == 404, status
-		assert list(F.api("/panels?ids=savings,locks")["panels"]) == ["locks"]
+		assert list(F.api("/panels?ids=savings,sqlite")["panels"]) == ["sqlite"]
 		assert F.api("/panels?ids=savings")["panels"] == {}
 		assert "savings" not in F.api("/panels")["panels"]
 		saved = F.api("/view-settings")["layout"]
-		assert saved == {"order": ["locks"], "hidden": ["models"], "opts": {"efficiency": {"showDetails": False}}}, saved
+		assert saved == {"order": ["sqlite"], "hidden": ["models"], "opts": {}}, saved
 
 
 if __name__ == "__main__":

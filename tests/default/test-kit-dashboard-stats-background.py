@@ -195,7 +195,7 @@ def check_the_next_result_equals_a_full_new_count():
 	with open(path, "rb") as f:
 		before = f.read()
 	rows = before.splitlines(True)
-	keys = ("totals", "by_provider", "by_activity")
+	keys = ("by_provider", "usage_windows")
 
 	def full():
 		core._invalidate()
@@ -220,7 +220,7 @@ def check_the_next_result_equals_a_full_new_count():
 			core._STATS["last"] = core._STATS["last"][:2] + (1.0,)
 			new = served()
 			core.STATS_GAP_FACTOR = 0.0
-			assert new == full() and new["totals"] != old["totals"], (old["totals"], new["totals"])
+			assert new == full() and new["by_provider"] != old["by_provider"], (old["by_provider"], new["by_provider"])
 	finally:
 		with open(path, "wb") as f:
 			f.write(before)
@@ -245,6 +245,8 @@ def check_prepared_project_views_are_used():
 	_core, views, snapshot = mods()
 	real, rows = snapshot.project_snapshot, views.shared.M.PROJECTS
 	calls = []
+	used = {"input": 7, "output": 1, "cache_creation": 0, "cache_read": 0, "fresh": 8, "total_in": 7, "est_usd": 0.0}
+	home = {"totals": {"of": "home"}, "usage_windows": {}, "token_usage_30d_by_provider": {"all": [dict(used, hour="2026-01-01T01:00:00Z")]}}
 
 	class Two:
 		rows = {"home": {}, "bad": {}}
@@ -253,15 +255,16 @@ def check_prepared_project_views_are_used():
 		calls.append((key, panels))
 		if key == "bad":
 			raise ValueError("planted")
-		return {"totals": {"of": key}, "usage_windows": {}}
+		return home
 
 	try:
 		snapshot.project_snapshot, views.shared.M.PROJECTS = fake, Two()
 		made = snapshot.project_views({}, ("home", "bad"))
-		assert list(made) == ["home"] and "sqlite" not in calls[0][1] and "efficiency" in calls[0][1], (made, calls)
+		assert list(made) == ["home"] and "sqlite" not in calls[0][1] and "usage" in calls[0][1], (made, calls)
 		del calls[:]
-		found = views.project_data({"_views": made, "_sources": "prepared-test"}, ["efficiency"], {})
-		assert found["efficiency"]["home"]["totals"] == {"of": "home"} and [c[0] for c in calls] == ["bad"], (found, calls)
+		found = views.project_data({"_views": made, "_sources": "prepared-test"}, ["usage"], {})
+		assert [c[0] for c in calls] == ["bad"], (found, calls)
+		assert found == {"usage": {"home": views.panel_data(home, "usage")}} and found["usage"]["home"], found
 	finally:
 		snapshot.project_snapshot, views.shared.M.PROJECTS = real, rows
 

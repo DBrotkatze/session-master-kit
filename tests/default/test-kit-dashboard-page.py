@@ -165,13 +165,13 @@ const usage = n => ({bucket: '1h', series: {label: ['01:00'], fresh: [n]}, heatm
 const chart = {by_provider: {all: usage(5), claude: usage(3)}, by_project: {beta: {by_provider: {all: usage(2), claude: usage(1)}}}};
 p.panels['usage:24h:*'] = {version: '1', data: chart};
 p.panels['usage:7d:*'] = {version: '1', data: chart};
-p.panels.processes = {version: '1', data: {rows: [{name: 'a'}, {name: 'b', project_id: 'beta', devices: ['tab']}], busy_devices: []}};
+p.panels.context = {version: '1', data: {context: {subagents: [{name: 'a'}, {name: 'b', project_id: 'beta'}]}, master: {}}};
 p.setOpt('usage-recent', 'provider', 'claude');
 p.setOpt('usage-recent', 'range', '7d');
 const provider = p.d('usage-recent').series;
 p.setOpt('usage-recent', 'project', 'Beta-Site');
 p.setGlobalProject('Beta-Site');
-const out = {sent: [...sent], provider, project: p.d('usage-recent').series, rows: p.d('processes').rows.map(r => r.name), busy: p.d('processes').busy_devices};
+const out = {sent: [...sent], provider, project: p.d('usage-recent').series, agents: p.d('context').context.subagents.map(a => a.name)};
 p.setOpt('usage-recent', 'range', '30d');
 out.unloaded = sent;
 print(out);
@@ -179,8 +179,24 @@ print(out);
 		self.assertEqual(out["sent"], [])
 		self.assertEqual(out["provider"], [{"label": "01:00", "fresh": 3}])
 		self.assertEqual(out["project"], [{"label": "01:00", "fresh": 1}])
-		self.assertEqual((out["rows"], out["busy"]), (["b"], [{"device": "tab", "agents": ["b"]}]))
+		self.assertEqual(out["agents"], ["b"])
 		self.assertEqual(out["unloaded"], ["refresh"])
+
+	def test_removed_panels_leave_the_saved_layout(self):
+		"""A layout of an older version in the browser loses the removed panels in the order, the hidden list and the options it saves next."""
+		out = self.node("""
+stub.viewSettings = {};
+const p = factory();	// the page's own saveLayout
+p.meta = {...META, project_key: 'k', refresh_seconds: 30}; p.schedule = () => {};
+let stored = JSON.stringify({order: ['locks', 'tasks', 'agents'], hidden: ['locks', 'models', 'processes'], refresh: 5,
+  opts: {activities: {project: 'Beta-Site', model: 'all'}, tasks: {limit: 10}, 'usage-history': {range: '14d'}}});
+stub.localStorage.getItem = () => stored; stub.localStorage.setItem = (key, value) => stored = value;
+let queued; p.queueView = (key, value) => queued = JSON.parse(value);
+p.loadLayout(); p.saveLayout();
+print({queued, stored: JSON.parse(stored)});
+""")
+		kept = {"order": ["tasks"], "hidden": ["models"], "refresh": 5, "opts": {"tasks": {"limit": 10}}}
+		self.assertEqual((out["queued"], out["stored"]), (kept, kept))
 
 	def test_narrowed_panels(self):
 		"""Each provider has its own result; context sub-agents and unread count are the project's; an unknown project waits."""
@@ -200,20 +216,20 @@ print({provider, agents: beta.context.subagents.map(a => a.name), unread: beta.m
 		"""Saved header sorting is loaded; the options show the saved choice; resetting a panel or the layout drops it; a partial list says so."""
 		out = self.node("""
 const p = view(), out = {};
-stub.localStorage.getItem = () => '{"agents": [0, 1], "sqlite": [1, 1]}';
+stub.localStorage.getItem = () => '{"providers": [0, 1], "sqlite": [1, 1]}';
 p.meta = {...META, project_key: 'k'}; p.closeModal = () => {};
 p.loadSorting(); out.loaded = p.tableSort;
-p.resetPanel('agents'); out.panel = p.tableSort;
+p.resetPanel('providers'); out.panel = p.tableSort;
 p.queueView = () => {}; p.flushView = async () => {}; stub.location.reload = () => {};
 await p.doResetLayout(); out.layout = p.tableSort;
-p.setOpt('agents', 'sortBy', 'daily'); out.option = p.sortOption('agents');
-p.d = () => ({rows: [{agent: 'a'}]}); out.whole = p.partialNote('agents');
-p.d = () => ({rows: [{agent: 'other (3 more)'}]}); out.partial = p.partialNote('agents');
+p.setOpt('providers', 'sortBy', 'fresh'); out.option = p.sortOption('providers');
+p.modal = {db: {recent_queries: []}}; out.whole = p.partialNote('db-queries');
+p.modal = {db: {recent_queries: [{}]}}; out.partial = p.partialNote('db-queries');
 print(out);
 """)
-		self.assertEqual(out["loaded"], {"agents": [0, 1], "sqlite": [1, 1]})
+		self.assertEqual(out["loaded"], {"providers": [0, 1], "sqlite": [1, 1]})
 		self.assertEqual((out["panel"], out["layout"]), ({"sqlite": [1, 1]}, {}))
-		self.assertEqual((out["option"], out["whole"]), ("daily", ""))
+		self.assertEqual((out["option"], out["whole"]), ("fresh", ""))
 		self.assertEqual(out["partial"], "Sorting covers only the rows listed here")
 
 	def test_changed_projects(self):

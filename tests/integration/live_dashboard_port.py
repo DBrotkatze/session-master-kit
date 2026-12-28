@@ -93,7 +93,7 @@ ENV = dict(os.environ, CLAUDE_PROJECT_DIR=root, SESSION_MASTER_PROJECT_DIR=root,
            MASTER_QUESTIONS_FILE=os.path.join(root, "docs", "q.md"), MASTER_TASKS_FILE=os.path.join(root, "docs", "t.md"),
            MASTER_LEDGER_FILE=os.path.join(root, "docs", "l.jsonl"), SESSION_MASTER_KIT_LEDGER_OK="1", AGY_BIN="none",
            SMK_QUOTA_CACHE_ONLY="1", PYTHONIOENCODING="utf-8", SESSION_MASTER_DASHBOARD_START_PORT=str(BASE),
-           SESSION_MASTER_DASHBOARD_BIND_WAIT="0.5")
+           SESSION_MASTER_DASHBOARD_BIND_WAIT="0.5", MASTER_TEST_LOAD="1")	# the load of the machine does not postpone the restart
 ENV.pop("MASTER_TASK_PROJECT", None)
 PIDDIR = tkit.kit_state(KIT, ENV)
 
@@ -133,11 +133,21 @@ def pidfiles():
 	return sorted(n for n in (os.listdir(PIDDIR) if os.path.isdir(PIDDIR) else []) if n.startswith("dashboard-") and n.endswith(".pid"))
 
 
+def recorded(port):
+	"""True when the ownership record of PORT names the dashboard which answers there: before that --stop refuses it."""
+	try:
+		with open(os.path.join(PIDDIR, "dashboard-%d.pid.json" % port), encoding="utf-8") as f:
+			return json.load(f).get("server_id") == server_id(port) is not None
+	except (OSError, ValueError):
+		return False
+
+
 def start_and_stop(port, *args):
 	"""Start the test project's dashboard, verify its announced port and stop it."""
 	code, out, err = run("kit_cli.py", "dashboard", "--dir", root, *args)
 	ok(code == 0 and "dashboard started" in out and ("127.0.0.1:%d/v2/dashboard" % port) in out,
 	   "dashboard binds %d (%s %s)" % (port, out.strip(), err.strip()))
+	ok(wait(lambda: recorded(port), 60), "the dashboard on %d is recorded" % port)
 	code, out, err = run("kit_cli.py", "dashboard", "--dir", root, "--stop")
 	ok(code == 0 and wait(lambda: server_id(port) is None, 20), "test dashboard stopped (%s %s)" % (out.strip(), err.strip()))
 
@@ -191,6 +201,8 @@ with open(path, "w", encoding="utf-8", newline="") as f:
 	f.write(code_text.replace(old, '{"server_id": server_id, "marker": "m1"}', 1))
 ok(wait(lambda: (server_id(BASE + 3) not in (None, sid3)), 90), "kit file changed: the restarted dashboard answers on the same port %d" % (BASE + 3))
 ok(pidfiles() == ["dashboard-%d.pid" % (BASE + 3)] and not server_id(BASE + 4), "the restart did not move to the next port")
+
+ok(wait(lambda: recorded(BASE + 3), 60), "the restarted dashboard is recorded")
 
 # 7. stale pid file of a dead process is ignored; port 8765-range untouched
 code, out, err = run("kit_cli.py", "dashboard", "--dir", root, "--stop")

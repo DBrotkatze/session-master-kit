@@ -173,8 +173,8 @@ Question messages also carry ordered `parts` for display. Each part has plain `t
 
 Question rows and details include `display_question` when the panel text differs from `question`. Use `display_question` if present and `question` otherwise. Panel text and message parts use bullet characters for list markers and place labelled options on separate lines. Render both as plain text with whitespace preserved.
 
-Panel specs: `context`, `efficiency`, `providers`, `task-groups`, `agents`, `models`, `activities`, `tasks`, `questions`, `notes`,
-`processes`, `locks`, `sqlite`, `refusals`, `test-timings`, `ledger`, and `usage:<range>:<provider>` (same data as `GET /usage/tokens`). Versions are
+Panel specs: `context`, `providers`, `models`, `tasks`, `questions`, `notes`,
+`sqlite`, `ledger`, and `usage:<range>:<provider>` (same data as `GET /usage/tokens`). Versions are
 content hashes, so a client that sends its known versions gets only the panels that changed.
 
 The `tasks` panel adds `incomplete: true` when a part of the task list could not be built; the dashboard log names the fault.
@@ -234,27 +234,10 @@ timestamp and the count excludes that first line. Missing timestamps and nonposi
 release. Percentiles use nearest rank. All four are null without samples. The ledger wrapper records pairs after release on a best-effort basis.
 Timeouts, nested calls, thread and master guards, direct lock users and writers in other state directories are outside this sample.
 
-`task-groups` returns `{rows, totals}`. `totals.daily` and `totals.weekly` hold `measured` (`tokens`, `runs`), `estimated` (`tokens`, `rows`), `duplicates` (`tokens`, `rows`, `reasons`: text -> `{rows, tokens}`), `unassigned` (`tokens`, `runs`, `master_tokens`), `assigned.tokens` and `total` (= measured + estimated = assigned + unassigned), for the project filter of the request.
-`refusals` returns `{groups: [{project_id, agent, events: [{time, tool, gate}]}]}` with the newest refusal first within each group.
-`test-timings` returns `{rows: [{project_id, time, source, name, duration_s, result, ...}]}` in descending start-time order.
-`source` is `local_pack`, `ci_pack`, or `ci_job`. Pack rows include `platform`, `python` and `counts` (`pass`, `fail`, `skip`).
-CI job rows include `id`, `run_id` and `workflow`. Both panels support direct and aggregate reads without scanning session statistics.
-
-Rows in `context.subagents`, `tasks.open` and `processes.rows` include `devices`, a sorted array of distinct device labels (empty when unused).
-Open tasks combine the devices of all linked running agents. The Processes panel also returns `busy_devices`, for example
-`[{"device":"Tablet","agents":["check","verify"]}]`, scoped to the selected project.
-
+Rows in `context.subagents` and `tasks.open` include `devices`, a sorted array of distinct device labels (empty when unused).
+Open tasks combine the devices of all linked running agents.
 The running agent count and Context panel include active native children that the kit discovers on Codex, Claude Code and
-Antigravity. Discovery is unavailable for other providers. Processes also lists recent completed,
-cancelled and uncertain children when **Running only** is off. Open Antigravity window and terminal agy chats of the kit's projects are rows of
-kind `chat` (`RUNNING` = working, `WAITING` = idle), looked up only when the panel is requested; a closed chat has no row. Below a chat, each sub-agent of the last day is a row of kind `agent` (`RUNNING` or `DONE`, listed with
-the finished ones); it replaces the provider's own observation of that child, and a registered agent stays instead of it. Native rows include `provider`, `native_id`, `native_path`
-(empty when unavailable) and `state`. An exact provider and agent ID joins a registration. For the current owner
-and parent thread, a unique explicit agent path or matching brief name within the project can also join a registration.
-Visible registrations take precedence over archived attempts. An ID found only in the archive stays hidden. Verified worker
-and final registry states take precedence. Native discovery supplies no PID, output link, transcript text or worker controls.
-It leaves the registry, scheduling and worker capacity unchanged. The Finished list keeps the 50 most recent completions
-across registered and native jobs. It uses registry end or exit times and native completion timestamps when available.
+Antigravity. Discovery is unavailable for other providers. 
 
 `Provider.native_agent_jobs(project_dir, now=None)` returns recent child identities and states, or `None` for unsupported
 or unavailable sources. Codex checks child rollout headers and turn creation times to exclude replayed parent history.
@@ -322,7 +305,7 @@ The `has_task_progress` flag requires a loaded `task_progress` plugin that regis
 
 The Tasks panel includes `task_loop` when supported by the enabled plugin. A disabled plugin may instead return a disabled reason with empty hints. The optional `warnings` array contains task loop diagnostics, including blocked progress without a reason. It reports the configured `max_parallel` (0 for unlimited), its display `label`, a `reason` when checks are skipped, and current start and wait `hints`. When `task_loop.recurring` is configured it also carries `recurring`: one `{id, title, state ("on"/"off"), last, task (open task number or null), post (inbox post number of an unread question-review nudge or null), next (epoch or null), next_text, due, why}` per entry; the key is absent otherwise. When the recurring entries cannot be read, `recurring_error` carries a fixed "unavailable" text and `recurring` is absent.
 
-The Tasks and Processes panels expose `verification` with `last_verified` (Unix seconds or null), `stale` and `drift` (a list of reasons with agent or task identifiers). Agent rows include available `run_id`, `tasks`, `worker_pid`, `source`, `reason`, `heartbeat_age` in seconds, `wait` details and `drift`, a list of evidence codes (`stale-heartbeat`, `missing-heartbeat`, `future-heartbeat`, `worker-unverified`); a stale heartbeat does not change `state`. Count `RUNNING`, `WAITING` and `FINISHING` as live. Each open task lists its `live_workers` independently of any manual hold. In message details, `can_send` allows delivery to a known recipient even when execution is unverified.
+The Tasks panel exposes `verification` with `last_verified` (Unix seconds or null), `stale` and `drift` (a list of reasons with agent or task identifiers). Agent rows include available `run_id`, `tasks`, `worker_pid`, `source`, `reason`, `heartbeat_age` in seconds, `wait` details and `drift`, a list of evidence codes (`stale-heartbeat`, `missing-heartbeat`, `future-heartbeat`, `worker-unverified`); a stale heartbeat does not change `state`. Count `RUNNING`, `WAITING` and `FINISHING` as live. Each open task lists its `live_workers` independently of any manual hold. In message details, `can_send` allows delivery to a known recipient even when execution is unverified.
 
 Usage series rows: `{label, epoch, input, cache_creation, output, cache_read, fresh, requests}`; buckets are 15 minutes (24h
 with quarter-hour data), 1 hour or 1 day. Heatmap: `rows` (day labels, newest first) and `cells` `[hour, row, fresh, all, requests]`.
@@ -391,7 +374,7 @@ When the detail response has `can_set_project: true`, either side can change a q
 
 An answer or a reply never closes a question. An answered question has `turn: "master"` until the master replies, then `"answered"`. It closes by `POST /questions/{id}/close` (any question that is not closed), `q-done`, supersession, or by itself: once a day the maintenance round closes a question whose last message is the master's and at least `questions.close_after_days` days old (default 7, 0 = off), when nothing is asked of the user, it is no approval, no linked task is unfinished and the user has read it. The detail of such a question has `closure: "auto"` and `closure_days`. A question which an older ledger holds as continuous reads `turn: "answered"` until it is closed. Task details and rows carry `topic`.
 
-With `can_bookmark: true`, a bookmark can be set in any turn, including for archived questions. The Questions panel stores its bookmark filter as the boolean `layout.opts.questions.onlyBookmarks` in the view settings. The `exchange_count` includes each initial question or follow-up and counts its reply in the same exchange.
+With `can_bookmark: true`, a bookmark can be set in any turn, including for archived questions. A merged question has `can_bookmark: false`: its bookmark counts for the question it was merged into. The Questions panel stores its bookmark filter as the boolean `layout.opts.questions.onlyBookmarks` in the view settings. The `exchange_count` includes each initial question or follow-up and counts its reply in the same exchange.
 
 Task lists and `GET /tasks/{id}` carry `bookmarked` and `can_bookmark`. `recent_done` also holds bookmarked completed tasks beyond the latest 50, marked `beyond_recent: true`, including archived ones (`archived: true`, no actions). `GET /tasks/{id}` finds an archived task once it has had a bookmark. The Tasks panel stores its filter as the boolean `layout.opts.tasks.onlyBookmarks`.
 
@@ -459,9 +442,8 @@ Used by the hook launchers `hook.sh` and `hook.cmd`; requires `X-SMK-Key` like e
 A request is made only where that is not possible (search by meaning needs the model, a time range not loaded yet, a longer list than was
 read); name the reason in the change. A new panel filter sends rows that carry what it filters on, or one variant per value.
 
-With a project registry the page reads `GET /panels?...&projects=all`. Rows of `context` sub-agents, `processes`, `locks`, `refusals` and
-`test-timings` carry `project_id` and are filtered in the page. The panels that are sums (`efficiency`, `usage`, `task-groups`,
-`agents`, `activities`, `models`, `sqlite`) carry `by_project`: `{project: fields that differ from the answer of all projects}`, equal to the
+With a project registry the page reads `GET /panels?...&projects=all`. Rows of `context` sub-agents
+carry `project_id` and are filtered in the page. The panels that are sums (`usage`, `models`, `sqlite`) carry `by_project`: `{project: fields that differ from the answer of all projects}`, equal to the
 answer for `project=KEY`. `context` carries `by_project: {project: {inbox_unread}}`. These variants are computed again when their sources
 change, else once a minute. `usage:<range>:*` answers every provider at once: `{range, providers, by_provider}`, each entry as
 `GET /usage/tokens` with `series` by column (`{name: [values]}`).

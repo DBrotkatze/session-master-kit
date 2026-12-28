@@ -268,6 +268,21 @@ got = check("from smk.upkeep import findings\nfindings.read = lambda: {1: dict(r
             "out = [r for r, p in D._fault_rows(%r) if r.startswith('fmt')]" % NOW)
 ok(sorted(got) == ["fmt1", "fmt2"], "a rejected finding stays away", got)
 
+# a work folder outside tooling.agent_cache_dir, and the line form the review brief asks for
+for i in range(3):
+	write(os.path.join(P, ".smk", "agents", "brief%d" % i, "faults.md"), "brief.py:7 | wrong value | serious | proven\n")
+got = check("out = [p for r, p in D._fault_rows(%r) if r.startswith('brief')]" % NOW)
+ok(got == ["brief.py:7"] * 3, "a review in a project's own folder, the place in the first cell", got)
+
+# both roots come in one call; a root which cannot be read costs neither the others' rows nor its note
+BOTH = "sorted({r[:-1] for r, p in D._fault_rows(%r) if r.startswith(('fmt', 'brief'))})" % NOW
+got = check("out = " + BOTH)
+ok(got == ["brief", "fmt"], "the rows of two roots in one call", got)
+got = check("real = D.os.scandir\ndef scan(p):\n\tif p == %r: raise PermissionError('denied root')\n\treturn real(p)\n"
+            "D.os.scandir = scan\nD.SOURCES = (D.faults,)\nunknown = set()\nrows, notes = D.measure(%r, unknown=unknown)\n"
+            "out = [[r['key'] for r in rows], notes, sorted(unknown)]" % (ROOT, NOW))
+ok("faults:brief.py" in got[0] and "denied root" in str(got[1]) and got[2] == ["faults"], "one unreadable root: the others are read, with a note", got)
+
 # measured again a week after the task is done
 lf.append(LEDGER, {"kind": "t", "id": number, "event": "done", "ts": "2026-01-02T00:00:00", "date": "2026-01-02"})
 step = "s = D._load()\nout = D.measured_again(%r, s, D.settings())"

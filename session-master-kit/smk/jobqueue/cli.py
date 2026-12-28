@@ -19,7 +19,7 @@ USAGE = """usage: master.py queue add [--title T] [--task N] [--agent JOB] [--ki
                              [--background | --why-main TEXT] [--disk light|heavy] [--repeatable] [--key NAME] -- COMMAND...
        master.py queue status [--json] | show ID | log ID | wait ID | cancel ID [--give-up] | finish ID CODE | retry ID | first ID
        master.py queue pause [MACHINE] | resume [MACHINE] | machines | test MACHINE | start | stop
-       master.py queue move ID up|down|top | move ID before OTHER | hold ID|agents | release ID|all | status --agents
+       master.py queue move ID up|down|top | move ID before OTHER | hold ID|agents | release ID...|all | status --agents
        master.py queue works ID CONTAINER|pgid:N
 """ + agent_job.USAGE.replace("usage:", "      ")
 _TEXT = ("title", "agent", "kind", "tree", "key", "disk", "why-only", "why-main")
@@ -282,15 +282,18 @@ def agent_lines(view):
 		                               " T%s" % r["task"] if r["task"] else "", r["why"]) for r in part["rows"]]
 
 
-def claim_line():
-	"""What a new master must know of the waiting agent rows, or None."""
+def claim_line(held=()):
+	"""What a new master must know of the waiting agent rows, or None. HELD: the rows which starts.resume() left held for it."""
 	rows, lock = [j for j in store.load()["jobs"] if j["state"] == "waiting" and "start" in j and j["state_dir"] == home.STATE], starts.live_lock()
 	agents = [j for j in rows if j["kind"] == "agent"]
 	if not rows:
 		return None
 	need = sum(bool(starts.held_all() or j["start"]["held"] or not lock or lock["fence_token"] != j["start"]["fence"]) for j in agents)
-	return "queue: %d agents and %d reminders wait%s (`queue status --agents`)" % (
+	line = "queue: %d agents and %d reminders wait%s (`queue status --agents`)" % (
 		len(agents), len(rows) - len(agents), ", %d need your release" % need if need else "")
+	if held:
+		line += "\nheld for the new master; release them: master.py queue release %s" % " ".join(map(str, held))
+	return line
 
 
 def machine_lines(view):
@@ -330,8 +333,8 @@ def cli(args):
 			return agent_job.remind(rest)
 		if sub == "run-agent" and len(rest) == 1:
 			return agent_job.run_agent(int(rest[0]))
-		if sub == "release" and len(rest) == 1:
-			print(agent_job.release(rest[0]))
+		if sub == "release" and rest and ("all" not in rest or len(rest) == 1):
+			print(agent_job.release(*rest))
 			return 0
 		if sub == "hold" and rest == ["agents"]:
 			starts.hold_all("by hand")

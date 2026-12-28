@@ -86,7 +86,7 @@ def plain_approvals(events):
 	return plain
 
 
-def task_facts(events, now=None):
+def task_facts(events):
 	"""{task number: dict} of the optional task fields: project, category, outcome (+ by/of), rework [reasons], spend {provider: [usd, requests,
 	redos]}, waits (closed seconds per reason), waiting (open reasons), links (Q ids, demos, reviews), size [files, plus, minus, assets],
 	checks [run, passed, failed, recheck, count], questions (Q ids with task/blocks = N), kit, batch."""

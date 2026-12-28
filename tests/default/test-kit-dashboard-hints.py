@@ -47,9 +47,6 @@ for kind, known in (("state", states), ("priority", {"critical", "high", "medium
 	ok(known <= kinds.get(kind, set()), "a text for every %s%s" % (kind, "".join(" [missing: %s]" % x for x in sorted(known - kinds.get(kind, set())))))
 ok(re.search(r"prerelease: '[^']*waits for the next release", table) is not None, "Pre-release: finished, waits for the next release")
 ok(".badge[title]:not(a) { cursor: help; }" in read("session-master-kit", "assets", "v2", "app.css"), "help cursor on tags with a tooltip")
-processes = PAGE.split('data-panel="processes"', 1)[1].split('data-panel="locks"', 1)[0]
-ok(all(tag in processes for tag in ("FAILED: 'bg-red-lt'", "BLOCKED: 'bg-orange-lt'", "HANDOFF: 'bg-yellow-lt'", 'x-text="cap(r.state)"')),
-   "exceptional agent outcomes have distinct process badges and labels")
 
 print("%d FAIL" % tkit.failures())
 sys.exit(1 if tkit.failures() else 0)

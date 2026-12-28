@@ -34,7 +34,7 @@ def setUpModule():
 class RecordedProcesses(base.RecordedProcesses):
 	"""Check ownership of recorded keep-awake processes."""
 	def test_caffeine(self):
-		"""`caffeine stop` ends the recorded process only; an old record without a start time is compared by its command line."""
+		"""`caffeine stop` ends the recorded process only; a process named by an old record without a start time is left alone: its number may belong to another one."""
 		tool = mock.patch.object(M, "keepawake_argv", return_value=["unused"])	# a system without a keep-awake tool does nothing
 		tool.start()
 		self.addCleanup(tool.stop)
@@ -46,11 +46,15 @@ class RecordedProcesses(base.RecordedProcesses):
 		time.sleep(0.3)
 		self.assertIsNone(other.poll(), "the process of another project was ended")
 		self.assertTrue(M.keepawake_alive(other.pid, start))
-		for rec in ({"pid": other.pid, "lstart": start}, {"pid": child(A, M.KEEPAWAKE_MARKER).pid}):
-			put(M.CAFFEINE, dict(rec, until=time.time() + 9999))
-			M.caffeine(0, quiet=True)
-			proc = next(p for p in KIDS if p.pid == rec["pid"])
-			proc.wait(timeout=15)
+		put(M.CAFFEINE, {"pid": other.pid, "lstart": start, "until": time.time() + 9999})
+		M.caffeine(0, quiet=True)
+		other.wait(timeout=15)
+		old = child(A, M.KEEPAWAKE_MARKER)
+		put(M.CAFFEINE, {"pid": old.pid, "until": time.time() + 9999})
+		M.caffeine(0, quiet=True)
+		time.sleep(0.3)
+		self.assertIsNone(old.poll(), "a process named by a record without a start time was ended")
+		self.assertEqual(get(M.CAFFEINE), {})
 
 	def test_caffeine_record(self):
 		"""A start records the start time, and a Python child names the project on its command line."""

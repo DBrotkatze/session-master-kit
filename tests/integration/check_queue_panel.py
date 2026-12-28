@@ -1,5 +1,5 @@
 """Headless Chrome check of the dashboard panel "Machines and queue": cards, queue order, buttons, the cancel question, the log, the empty and
-fault states, at 1280 and 390 px in both themes and by keyboard. The browser answers /api/v2/queue itself with example data. Skips without Node,
+fault states, at 1280 px in both themes and by keyboard. The browser answers /api/v2/queue itself with example data. Skips without Node,
 Chrome or the CDN libraries. SMK_QUEUE_SCREENSHOTS=DIR keeps pictures of the whole panel (`panel-WIDTH-THEME.png`)."""
 import json
 import os
@@ -222,7 +222,7 @@ try {
   await send('Page.navigate', { url });
   for (let t = 0; t < 20000 && loads < 1; t += 100) await sleep(100);
   if (!await waitFor(`!!window.Alpine && !!window.bootstrap && !!window.echarts`, 30000)) { console.log('NOCDN libraries did not load'); }
-  else for (const theme of ['dark', 'light']) for (const [w, h] of [[1280, 900], [390, 844]]) await run(w, h, theme);
+  else for (const theme of ['dark', 'light']) for (const [w, h] of [[1280, 900]]) await run(w, h, theme);
 } catch (e) {
   console.log('FAIL queue browser run | ' + e.message);
 } finally {

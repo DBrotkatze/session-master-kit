@@ -1,9 +1,9 @@
 """Services of the master: background programs that belong to the current master session.
 
 A service has a name and four calls: check() describes the running program, start(env) and stop() change it, used() says whether
-the project uses it at all. `claim` takes every service over (take_over "claim"): a program started under a
-former master is restarted from the new master session with a clean environment, one that already belongs to this session is
-left alone, a missing one is started. After a compaction or a resume the same pass only verifies (take_over "verify") and starts
+the project uses it at all. `claim` takes every service over (take_over "claim"): a program which the kit of this version
+started is adopted and goes on, one of another version or without a record is restarted from the new master session with a clean
+environment, one that already belongs to this session is left alone, a missing one is started. After a compaction or a resume the same pass only verifies (take_over "verify") and starts
 just what is not running. The task loop restarts a service that died (loop_step), with back-off. A service stopped on purpose or
 switched off in the configuration ("services": {"NAME": {"enabled": false}}) is never started. A failure never fails the caller.
 
@@ -103,6 +103,9 @@ def _label(owner):
 
 def _owner(st, rec):
 	"""The owner of a checked program: its own owner record, else the stored one when the pid matches."""
+	mine = isinstance(rec, dict) and rec.get("pid") and rec.get("pid") == st.get("pid")
+	if mine and rec.get("adopted"):	# the record the program carries itself names the master which started it
+		return rec.get("owner")
 	if isinstance(st.get("owner"), dict):
 		return st["owner"]
 	if isinstance(rec, dict) and rec.get("pid") and rec.get("pid") == st.get("pid"):
@@ -195,8 +198,8 @@ def registered():
 # ---- take-over at claim, compaction and resume ----
 
 def take_over(mode="claim", lock=None):
-	"""One line per used service ("service NAME: ..."). MODE "claim": restart programs of a former master; "verify": start only what is
-	not running. Never raises."""
+	"""One line per used service ("service NAME: ..."). MODE "claim": adopt the programs of a former master (another kit version:
+	restart); "verify": start only what is not running. Never raises."""
 	if os.environ.get(OFF_ENV) == "1":
 		return []
 	try:
@@ -251,6 +254,9 @@ def _take_one(svc, me, mode):
 				return "running (pid %s) for %s; left alone until the next claim" % (pid, _label(owner))
 			if home.install_pending():
 				return "running (pid %s) for %s; restart postponed: an install is running" % (pid, _label(owner))
+			if rec.get("pid") == pid and rec.get("kit") == home.kit_version():
+				_save(recs, svc.name, me, pid, adopted=True)
+				return "running (pid %s), adopted for this session (was %s)" % (pid, _label(owner))
 			svc.stop()
 			return _start(svc, recs, me, "restarted for this session (pid %s -> %%s, was %s)" % (pid, _label(owner)))
 		if home.install_pending():
@@ -267,7 +273,7 @@ def _start(svc, recs, me, done):
 	st = svc.check()
 	if st["state"] != "alive":
 		return "start failed (state %s after the start); the claim goes on" % st["state"]
-	_save(recs, svc.name, me, st.get("pid"))
+	_save(recs, svc.name, me, st.get("pid"), kit=home.kit_version(), adopted=False)
 	return done % st.get("pid")
 
 
@@ -347,7 +353,7 @@ def _heal(svc, recs, me, now):
 	st = svc.check()
 	if st["state"] != "alive":
 		return "was not running; restart failed (state %s)" % st["state"]
-	_save(recs, svc.name, me, st.get("pid"))
+	_save(recs, svc.name, me, st.get("pid"), kit=home.kit_version(), adopted=False)
 	return "was not running; restarted for %s (pid %s)" % (_label(me), st.get("pid"))
 
 

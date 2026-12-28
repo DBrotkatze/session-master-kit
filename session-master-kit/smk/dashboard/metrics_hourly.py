@@ -89,7 +89,7 @@ def _split_usage(stats_rows, usage_events):
 	return parts, events, owners
 
 
-def _project_windows(parts, events, pricing, project_id=None, request_windows=None, now=None):
+def _project_windows(parts, pricing, project_id=None, request_windows=None, now=None):
 	"""Reconcile transcripts and ledger rows under the same identities in All and individual views."""
 	keys = [project_id] if project_id else parts
 	rows = [row for key in keys for row in parts[key]["stats"]]
@@ -99,7 +99,7 @@ def _project_windows(parts, events, pricing, project_id=None, request_windows=No
 	for key in keys:
 		if parts[key]["native"]:
 			rows.extend(_native_runs(parts[key]["native"], pricing, key, now=now))
-	return metrics_windows._collect_window_breakdowns(rows, project_id=project_id, ledger_rows=ledger, events=events, now=now)
+	return metrics_windows._collect_window_breakdowns(rows, project_id=project_id, ledger_rows=ledger, now=now)
 
 
 def _native_runs(events, pricing, project_id="", now=None):

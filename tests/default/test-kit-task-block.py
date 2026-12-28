@@ -133,6 +133,22 @@ ok(status(1).startswith("BLOCKED: waits for Q1"), "a reopened question blocks ag
 rc, out = run("q-answer", "1", "green")
 ok("no longer blocked: T1" in out and status(1) == "open", "q-answer prints the freed task: " + out)
 
+# an old record of a reopen has no text: the answer before it counts no longer, a merge passes the wait on
+OLD = """import sys, json
+sys.path.insert(0, sys.argv[1])
+import master
+master._submod('ledger')
+from smk.ledger import replay
+def row(k, n, event, **more):
+    return dict(kind=k, id=n, event=event, date='2026-01-01', **more)
+deps = {}
+replay.ledger_replay('t', [row('t', 1, 'add', title='t', text='x'), row('q', 1, 'add', title='one', text='?'), row('q', 2, 'add', title='two', text='?'),
+    row('t', 1, 'block', on=['Q1']), row('q', 1, 'answer', text='yes'), row('q', 1, 'reopen'), row('q', 1, 'merge', into=2)], dependencies=deps)
+print(json.dumps(deps[1]['remaining']))"""
+import kit as old_kit  # noqa: E402
+done = subprocess.run([sys.executable, "-I", "-c", OLD, os.path.dirname(old_kit.kit_path("master.py"))], cwd=P, env=ENV, capture_output=True, text=True, timeout=60)
+ok(done.stdout.strip() == '["Q2"]', "reopened without a text, then merged: waits for the merged question", done.stdout + done.stderr)
+
 # circles, also over a third task
 run("t-block", "3", "--on", "T4")
 run("t-block", "4", "--on", "T5")

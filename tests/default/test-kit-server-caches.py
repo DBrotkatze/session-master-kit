@@ -632,14 +632,6 @@ class DashboardRules(unittest.TestCase):
 			for name, month in (("a", "2026-01"), ("b", "2026-02")):
 				self.assertEqual(status_files._archive_places(os.path.join(folder, name, "s.md")), [os.path.join(folder, name, "archive", month, "s.md")])
 
-	def test_excess_is_capped_by_the_unmeasured_charges(self):
-		"""The unmeasured charges cap the excess that is taken off."""
-		from smk.dashboard import metrics_windows
-		for total, expected in ((0, 15), (14, 15), (24, 24)):	# never below the measured part
-			values = {"a": 20, "b": 5}
-			metrics_windows._take_excess(values, {"a": 10}, total)
-			self.assertEqual(sum(values.values()), expected, total)
-
 	def test_database_labels(self):
 		"""Databases are labelled by the project and place they belong to."""
 		from smk.dashboard import metrics_sqlite
@@ -663,23 +655,6 @@ class DashboardRules(unittest.TestCase):
 			             lambda: api_core.Panels({"panels": {"a": {"version": "1"}, "b": {"version": "2"}}}, {}).encode()):
 				with self.assertRaises(api_core.ApiError):
 					made()
-
-
-class Sums(unittest.TestCase):
-	"""T1623: the task groups of a window add up to the window."""
-
-	def test_charges_without_a_usage_record(self):
-		"""A task charge that no usage record covers counts only up to the measured usage."""
-		import datetime
-		from smk.dashboard import metrics_windows
-		now = datetime.datetime.now(datetime.timezone.utc)
-		stamp = (now - datetime.timedelta(hours=1)).isoformat(timespec="seconds")
-		events = [{"ts": stamp, "kind": "t", "id": n, "event": "add", "title": "Plain %d" % n, "category": c} for n, c in ((1, "kit"), (2, "art"))]
-		events += [{"ts": stamp, "kind": "t", "id": n, "event": "tokens", "tokens": amount, "agent": "gone-%d" % n} for n, amount in ((1, 700), (2, 301))]
-		rows = [{"time": stamp, "tokens": 1000, "agent": "other", "model": "claude-sonnet-5-6", "provider": "claude"}]
-		result = metrics_windows._collect_window_breakdowns([], ledger_rows=rows, events=events)
-		for name in ("daily", "weekly"):
-			self.assertEqual(sum(g[name + "_tokens"] for g in result["by_task_group"]), result["windows"][name]["fresh"], name)
 
 
 REFRESH = """import json, os, sys

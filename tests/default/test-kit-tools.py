@@ -304,6 +304,31 @@ class Dedupe(InProject):
 		self.assertEqual([p.read_bytes() for p in paths], [data] * 3)
 
 
+def await_text(path, word, pause=None, tries=500):
+	"""Wait until the file PATH, written by another process, holds WORD; False after TRIES looks."""
+	pause = pause or threading.Event().wait
+	for _ in range(tries):
+		if path.exists() and word in path.read_text(encoding="utf-8"):
+			return True
+		pause(0.02)
+	return False
+
+
+class AwaitText(unittest.TestCase):
+	def test_waits_for_a_late_and_first_empty_file(self):
+		path = Path(tkit.temp_dir()) / "args"
+		texts, pauses = ["", "1800\n"], []
+
+		def pause(seconds):
+			pauses.append(seconds)
+			if texts:
+				path.write_text(texts.pop(0), encoding="utf-8")
+
+		self.assertTrue(await_text(path, "1800", pause))
+		self.assertEqual(pauses, [0.02, 0.02])
+		self.assertFalse(await_text(path, "absent", pauses.append, tries=3))
+
+
 @unittest.skipIf(os.name == "nt", "a stand-in program on PATH needs a POSIX shell")
 class KeepAwake(InProject):
 	"""keep-awake.py with a stand-in for the system program."""
@@ -333,6 +358,7 @@ class KeepAwake(InProject):
 		rc, out = self.tool("keep-awake.py", "0.5")
 		self.assertEqual(rc, 0, out)
 		first = self.pid()
+		await_text(self.args, "1800")	# the stand-in is a process of its own: it may write after the command has returned
 		self.assertIn("1800", self.args.read_text())
 		self.assertEqual(self.tool("keep-awake.py", "1")[0], 0)
 		second = self.pid()

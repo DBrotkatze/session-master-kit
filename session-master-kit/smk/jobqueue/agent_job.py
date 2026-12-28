@@ -222,7 +222,20 @@ def remind(args):
 	return 0
 
 
-def release(what):
+def release(*numbers):
+	"""`queue release ID...`: release() of each row; the first which cannot be released is told, the others are released all the same."""
+	done, failed = [], []
+	for number in numbers:
+		try:
+			done.append(_release(number))
+		except ValueError as ex:
+			failed.append(str(ex))
+	if failed:
+		raise ValueError("; ".join(failed + done))
+	return "\n".join(done)
+
+
+def _release(what):
 	"""`queue release ID|all`: the master approves the present brief, base and answers of one row, or all rows without a hold of their own."""
 	lock = _master()
 	newest = batching.newest()
@@ -364,7 +377,10 @@ def run_agent(number):
 	if not brief:
 		return not_now("the brief %s changed" % row["start"]["brief"])
 	options = dict(row["start"]["options"])
-	if "review" in options.get("kind", "").split(",") and "context-limit" in options:	# queued by a kit which asked for no reason
+	full = options.get("context-limit", "").strip().lower() in ("max", "max-window")	# no smaller window is asked for: no reason goes with it
+	if full:	# a project's own launcher need not know the option
+		options.pop("context-reason", None)
+	elif "review" in options.get("kind", "").split(",") and "context-limit" in options:	# queued by a kit which asked for no reason
 		options.setdefault("context-reason", _OLD_REASON)
 	copied = dict(row, start=dict(row["start"], brief=brief, options=options))	# what the launcher gets
 	provider, whys = None, []
@@ -372,7 +388,7 @@ def run_agent(number):
 		why = look["provider"](name, row["start"]["options"].get("kind"))
 		if not why:
 			code, why = _checked(copied, name, cfg)
-			if code not in (0, 4) and "--context-reason" in why and not (row["start"].get("reason_asked") or "context-reason" in options):
+			if code not in (0, 4) and "--context-reason" in why and not (full or row["start"].get("reason_asked") or "context-reason" in options):
 				options["context-reason"] = _OLD_REASON	# only the launcher knows a review named by the brief, the record or the earlier run
 				code, why = _checked(copied, name, cfg)
 			if code == 0:
@@ -482,6 +498,12 @@ def settle(number, run, gone, code, offset, cfg, finished=None, cancelled=False)
 	begun = row["start"]["begun"]
 	what, why = _outcome(row, code, finished) if begun else ("again", None)
 	ended = ENDED % row["start"]["job"] if cancelled else None
+	entry, lost = None, False
+	if begun and what == "failed" and not row["cancel"]:
+		entry = starts.Facts({"jobs": []}).entry(row["start"]["job"])
+		if entry and not (starts.owns(row, entry) or begun.get("seen") and entry.get("run_id") == begun["seen"]):
+			entry = None	# the record of another run tells nothing about this one
+		lost = starts.lost_to_signal(row, code, why, gone, entry)
 	listens = starts.listens(starts.live_lock())
 
 	def change(state):
@@ -507,6 +529,12 @@ def settle(number, run, gone, code, offset, cfg, finished=None, cancelled=False)
 			else:
 				store.requeue(j, None)
 				j["attempt"] -= 1
+		elif lost:
+			note = "its run was ended from outside (%s), put back once" % ("no result" if code is None else "exit %s" % code)
+			store.requeue(j, note)
+			j["start"].update(begun=None, again=True, run_seen=(entry or {}).get("run_id") or j["start"].get("run_seen"),
+			                  later={"until": time.time() + store.agent_settings()["gap_seconds"], "why": note})
+			tell(state, "queue job %d (agent %s): %s. It starts again by the usual rules; `queue cancel %d` ends it." % (number, j["agent"], note, number), j)
 		else:
 			store.finish(j, what, code, why)
 			if what == "failed" and (not listens or why.startswith("start not confirmed")):	# else the listener reports it

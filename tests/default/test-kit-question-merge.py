@@ -1,8 +1,11 @@
 """Merged, split and similar questions: ledger replay, waiting tasks, master commands and the dashboard API."""
+import contextlib
+import io
 import json
 import os
 import shutil
 import sys
+import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -115,6 +118,43 @@ class QuestionMerge(unittest.TestCase):
 		self.assertNotIn("waiting:", self.wait_line(t))
 		self.assertNotIn("Blocked by", self.ok("t-show", u))
 
+	def test_merge_keeps_an_answered_wait_released(self):
+		t = self.task("Released by its answer")
+		a, b = self.add("Stays open"), self.add("Answered first")
+		self.ok("t-block", t, "--on", f"Q{b}")
+		self.ok("q-answer", b, "yes")
+		self.ok("q-handled", b)
+		self.ok("q-merge", a, b)
+		self.assertNotIn("Blocked by", self.ok("t-show", t))
+
+	def test_notice_of_a_merge_names_only_an_open_choice(self):
+		a, b = self.add("Notice target"), self.add("Asked and answered", "Which? (a) one (b) two")
+		self.ok("q-answer", b, "a")
+		self.ok("q-handled", b)
+		self.ok("q-reply", b, "Noted.")
+		self.assertIn("reopen", self.ok("q-write", b, "Done. Nothing to answer."))	# reopens it, asks nothing
+		self.ok("q-write", b, "--note", "One more plain line.")
+		out = self.ok("q-merge", a, b)
+		self.assertNotIn("still asks", out)
+		c = self.add("Asks again", "Which? (a) one (b) two")
+		self.ok("q-answer", c, "a")
+		self.ok("q-handled", c)
+		self.ok("q-reply", c, "Noted.")
+		self.ok("q-write", c, "And now? (a) this (b) that")
+		self.assertIn("still asks", self.ok("q-merge", a, c))
+
+	def test_bookmark_moves_to_the_target(self):
+		a, b = self.add("Star target"), self.add("Starred source")
+		self.send("PATCH", f"/questions/{b}/bookmark", {"bookmarked": True})
+		self.ok("q-merge", a, b)
+		target, source = self.get(a), self.get(b)
+		self.assertEqual((target["bookmarked"], source["bookmarked"], source["can_bookmark"]), (True, False, False))
+		rows = self.send("GET", "/questions")
+		row = next(r for r in rows["other"] if r["id"] == b)
+		self.assertEqual((row["bookmarked"], row["can_bookmark"]), (False, False))
+		self.send("PATCH", f"/questions/{a}/bookmark", {"bookmarked": False})
+		self.assertFalse(self.get(a)["bookmarked"])
+
 	def test_closed_target_with_waiting_task_is_refused(self):
 		t = self.task("Would wait for ever")
 		a = self.add("Closed target")
@@ -214,6 +254,15 @@ class QuestionMerge(unittest.TestCase):
 		target, source = self.get(a), self.get(b)
 		self.assertEqual((target["merged"], source["merged_into"], source["open"], source["options"]), ([b], a, False, []))
 		self.send("POST", f"/questions/{b}/answer", {"answer": "x", "revision": source["revision"]}, 409)
+
+	def test_merged_notice_is_no_news(self):
+		a, b = self.add("News target"), self.add("News source")
+		self.ledger.q_message(b, "A plain message")
+		self.ok("q-show", b)
+		self.ok("q-merge", a, b)
+		data = self.send("GET", "/questions")
+		row = next(r for r in data["other"] if r["id"] == b)
+		self.assertEqual((row["merged_into"], row["turn"], row.get("notice"), row["rank"]), (a, "closed", None, [6, 6]))
 
 	# ---- split
 	def test_split(self):
@@ -354,10 +403,10 @@ class QuestionMerge(unittest.TestCase):
 		self.send("PATCH", f"/questions/{b}/bookmark", {"bookmarked": True})
 		self.ok("q-merge", a, b)
 		kept, tab = self.get(a), self.get(b)
-		self.assertEqual((kept["read"], kept["bookmarked"]), (True, False))
-		self.assertEqual((tab["read"], tab["bookmarked"]), (None, True))
+		self.assertEqual((kept["read"], kept["bookmarked"]), (True, True))	# the bookmark went to the open one
+		self.assertEqual((tab["read"], tab["bookmarked"]), (None, False))
 		self.send("PATCH", f"/questions/{b}/bookmark", {"bookmarked": False})
-		self.assertFalse(self.get(b)["bookmarked"])
+		self.assertFalse(self.get(a)["bookmarked"])
 
 	def test_closed_source_and_receipt(self):
 		a, b = self.add("Live"), self.add("Already closed")
@@ -710,6 +759,222 @@ class QuestionMerge(unittest.TestCase):
 		with patch.object(question_search, "local_vectors", return_value=None):
 			embedding_sources.similar_questions("key", [a])	# no local model: the list stays
 		self.assertIn(b, self.similar(a))
+
+	# ---- similar: age limit and minimum score
+	def age_lists(self, specs, merges=(), named=(), meaning=None, numbers=None, extra=()):
+		"""Make the lists from made-up events. SPECS: {number: days after the start, or (days, text)}. Return (shown, lists)."""
+		from datetime import datetime, timedelta, timezone
+		from smk.ledger import merge, places, similar
+		folder = tempfile.mkdtemp()
+		self.addCleanup(shutil.rmtree, folder)
+		start = datetime(2026, 12, 1, tzinfo=timezone.utc)
+		events = []
+		for n, spec in specs.items():
+			days, text = spec if isinstance(spec, tuple) else (spec, "harbour crane colour")
+			events.append({"kind": "q", "id": n, "event": "add", "title": text, "text": text, "ts": (start + timedelta(days=days)).isoformat()})
+		events += [{"kind": "q", "id": source, "event": "merge", "into": into} for into, source in merges]
+		events += extra
+		entries = [{"kind": "q", "id": a, "event": "similar", "other": b, "reason": "same"} for a, b in named]
+		for target, value in ((similar, "_path"), (similar, "_noted")):
+			p = patch.object(target, value, return_value=os.path.join(folder, value))
+			p.start()
+			self.addCleanup(p.stop)
+		for p in (patch.object(merge, "stored", return_value=merge.direct(events)), patch.object(similar, "stored_entries", return_value=entries),
+		          patch.object(places, "ledger_mode", return_value=True)):
+			p.start()
+			self.addCleanup(p.stop)
+		similar.refresh(set(specs) if numbers is None else numbers, events=events, meaning=meaning)
+		return (lambda n: [row["id"] for row in similar.shown(n)]), similar
+
+	def test_similar_age_limit_to_the_second(self):
+		second = 1 / 86400
+		shown, _ = self.age_lists({9001: 20, 9002: 13, 9003: 13 - second, 9004: 90})
+		self.assertEqual(sorted(shown(9001)), [9002, 9004])
+
+	def test_similar_age_limit_follows_merges_and_splits(self):
+		shown, similar = self.age_lists({9001: 30, 9002: 10, 9003: 5}, numbers={9001})
+		self.assertEqual(shown(9001), [])
+		shown, _ = self.age_lists({9001: 30, 9002: 10, 9003: 5, 9004: 11, 9005: 40}, merges=((9004, 9003), (9001, 9004)), numbers={9003})
+		self.assertEqual(shown(9001), [9005, 9002])	# 9003, merged through 9004, moves the limit back; its note remakes 9001
+		split = [{"kind": "q", "id": 9006, "event": "add", "title": "harbour crane colour", "text": "harbour crane colour", "split_from": 9001,
+		          "ts": "2027-01-10T00:00:00+00:00"}, {"kind": "q", "id": 9001, "event": "split", "new": 9006}]
+		shown, _ = self.age_lists({9001: 30, 9002: 10, 9003: 5, 9005: 40}, merges=((9001, 9003),), extra=split)
+		self.assertIn(9002, shown(9001))
+		self.assertNotIn(9002, shown(9006))	# the split off question has no old members
+		self.assertIn(9005, shown(9006))
+
+	def test_similar_old_questions_do_not_fill_the_list(self):
+		specs = {n: (0, "harbour crane colour") for n in range(9001, 9013)}
+		specs.update({9020: 30, 9000: (30, "harbour crane height"), 9050: (30, "lunar telescope")})
+		shown, _ = self.age_lists(specs)
+		self.assertEqual(shown(9020), [9000])
+
+	def test_similar_list_of_an_older_version(self):
+		shown, similar = self.age_lists({9001: 30, 9002: 29, 9003: 0})
+		data = similar.load()
+		for row in data.values():
+			del row["last"]
+		data["9001"]["items"].append([9003, 5])
+		similar._update(lambda old: old.update(data))
+		self.assertEqual(shown(9001), [])
+		with patch.object(similar, "refresh") as refresh:
+			similar.drain()
+		refresh.assert_called_once_with({9001, 9002, 9003})
+
+	def older_lists(self, *numbers):
+		"""Put the lists into the form of version 15.10.0: entries [question, score], no "last"."""
+		from smk.ledger import similar
+
+		def change(data):
+			for row in data.values():
+				row.pop("last", None)
+				row["semantic"] = True
+				row["items"] = [item[:2] for item in row["items"]]
+		similar._update(change)
+		self.assertTrue(all(similar.load()[str(n)]["items"] for n in numbers))
+
+	def older_quartet(self, word):
+		self.drain()
+		ids = [self.add(f"{word} orchard {i}", f"{word} juniper orchard") for i in range(4)]
+		self.drain()
+		self.older_lists(*ids)
+		return ids
+
+	def embedding_ticks(self, fail=False, ticks=3):
+		"""Run the dashboard's worker for TICKS ticks, the first batch failing when FAIL; return the numbers given to the embeddings."""
+		from threading import Event
+		from smk.dashboard import embedding_queue, embedding_sources, question_search
+		stop, wake, waits, given = Event(), Event(), [], []
+
+		def wait(delay):
+			waits.append(delay)
+			if len(waits) == ticks:
+				stop.set()
+
+		def embed(_key, ids):
+			given.append(set(ids))
+			embedding_sources.shared.ledger.refresh_similar(ids, meaning=lambda a, b: 1.0)
+
+		def warm(*_args):
+			if fail and not waits:
+				raise OSError("offline")
+		with patch.object(wake, "wait", side_effect=wait), patch.object(embedding_queue, "page_open", return_value=True), \
+		     patch.object(question_search, "embedding_plan", return_value=("test", True, False)), \
+		     patch.object(embedding_sources, "question_texts", side_effect=lambda ids=None, **_kw: ["one"]), \
+		     patch.object(embedding_sources, "warm_batch", side_effect=warm), \
+		     patch.object(embedding_sources, "similar_questions", side_effect=embed):
+			embedding_queue._run(stop, wake)
+		return given
+
+	def test_similar_older_lists_named_before_the_first_run(self):
+		from smk.ledger import similar
+		a, b, c, d = self.older_quartet("kelp")
+		self.ok("q-similar", a, b, "moss")
+		self.older_lists(a, b, c, d)
+		x, y = self.add("Chlorophyll"), self.add("Sunflower")
+		self.ok("q-similar", x, y, "flowers")
+		self.assertIn(f"Q{d}", self.ok("q-similar", c))
+		self.assertTrue(all(len(item) == 3 for row in similar.load().values() for item in row["items"]))
+		given = set().union(*self.embedding_ticks())	# made again by the CLI, still embedded
+		self.assertTrue({a, b, c, d} <= given)
+
+	def test_similar_older_lists_get_their_embeddings_once(self):
+		ids = set(self.older_quartet("basalt"))
+		given = self.embedding_ticks()
+		self.assertEqual(len(given), 1)
+		self.assertTrue(ids <= given[0])
+		self.assertEqual(self.embedding_ticks(), [])
+
+	def test_similar_older_lists_get_their_embeddings_after_a_failed_batch(self):
+		ids = set(self.older_quartet("quartz"))
+		self.assertTrue(ids <= set().union(*self.embedding_ticks(fail=True)))
+
+	def test_similar_embeddings_of_a_merged_question_go_to_its_root(self):
+		from smk.dashboard import embedding_sources, question_search
+		a, b = self.add("Vellum binder", "Who binds it?"), self.add("Parchment stitcher", "Whom do we ask?")
+		self.ok("q-merge", a, b)
+		self.drain()
+		with patch.object(question_search, "local_vectors", side_effect=lambda _k, texts, _d: ("model", [[1.0, 0.0] for _ in texts])), \
+		     patch.object(embedding_sources.shared.ledger, "refresh_similar") as refresh:
+			embedding_sources.similar_questions("key", [b])
+		self.assertEqual(refresh.call_args.args[0], {a})
+
+	def test_similar_age_limit_counts_from_the_newest_message(self):
+		from smk.base import timefmt
+		from smk.ledger import similar
+		days = ["2026-12-01T00:00:00+00:00", "2026-12-21T00:00:00+00:00", "2026-12-30T00:00:00+00:00"]
+		thread = {"messages": [{"time": days[1]}, {"time": days[0]}, {"time": "bad"}, {"time": days[2], "notice": True}]}
+		self.assertEqual(similar.last_update(thread), timefmt.parse_local(days[1]))
+
+	def test_similar_named_entry_outside_the_limit(self):
+		shown, _ = self.age_lists({9001: 30, 9002: 0, 9003: 29}, named=((9001, 9002),))
+		self.assertEqual(shown(9001), [9003])
+
+	def test_similar_minimum_score(self):
+		def close(a, b):
+			return {(9001, 9002): 0.72495, (9001, 9003): 0.725}.get((min(a, b), max(a, b)), 0.0)
+		texts = {9001: (0, "alpha"), 9002: (0, "bravo"), 9003: (0, "delta")}
+		shown, _ = self.age_lists(texts, meaning=close)
+		self.assertEqual(shown(9001), [9003])	# just below is left out, exactly the minimum is not
+		self.assertEqual(shown(9002), [])
+		shown, _ = self.age_lists(texts, named=((9001, 9002),), meaning=close)
+		self.assertEqual(shown(9001), [9002, 9003])
+		shown, _ = self.age_lists({9001: (0, "harbour crane"), 9002: (0, "harbour telescope pier quay dock"), 9003: (0, "moon")})
+		self.assertEqual(shown(9001), [9002])	# words alone: no minimum score
+
+	def min_score_setting(self, value):
+		"""Write questions.similar_min_score into the home's settings file; the file is put back after the test."""
+		from smk.ledger import host
+		from smk.project import settings
+		path = host.up("P").config_paths(host.up("PROJECT"), host.up("KIT_DIR"))[-1]
+		if path not in self.__dict__.setdefault("saved", set()):
+			self.saved.add(path)
+			with open(path, "rb") as f:
+				self.addCleanup(Path(path).write_bytes, f.read())
+		settings._WARNED.clear()
+		config = host.up("P").json5_load(path)
+		config["questions"] = {"similar_min_score": value}
+		Path(path).write_text(json.dumps(config), encoding="utf-8")
+
+	def scored_lists(self):
+		"""Stored lists with embedding scores 0.7 (9002), 0.85 (9003) and 1.3 (9004) against 9001."""
+		def close(a, b):
+			return {9002: 0.65, 9003: 0.725, 9004: 0.95}.get(max(a, b), 0.0) if min(a, b) == 9001 else 0.0
+		return self.age_lists({9001: (0, "alpha"), 9002: (0, "bravo"), 9003: (0, "delta"), 9004: (0, "gamma")}, meaning=close)[0]
+
+	def test_similar_minimum_score_setting_applies_to_stored_lists(self):
+		shown = self.scored_lists()
+		self.assertEqual(shown(9001), [9004, 9003])	# default 0.85
+		for value, expected in ((0.5, [9004, 9003, 9002]), (1.0, [9004]), (0, [9004, 9003, 9002]), (2, [])):
+			self.min_score_setting(value)
+			self.assertEqual(shown(9001), expected, value)
+
+	def test_similar_minimum_score_setting_wrong_value(self):
+		shown = self.scored_lists()
+		for value in ("high", -1, True, float("nan")):
+			self.min_score_setting(value)
+			with contextlib.redirect_stderr(io.StringIO()) as err:
+				self.assertEqual(shown(9001), [9004, 9003], value)
+			self.assertIn("questions.similar_min_score: expected a number of 0 or more; the default applies", err.getvalue())
+
+	def test_similar_word_entry_survives_many_low_scores(self):
+		specs = {9000 + i: (0, "word%d" % i) for i in range(1, 13)}
+		specs.update({9001: (0, "harbour crane"), 9020: (0, "harbour telescope pier quay dock"), 9030: (0, "moon")})
+		def close(a, b):
+			return None if 9020 in (a, b) else 0.6
+		shown, _ = self.age_lists(specs, meaning=close, numbers={9001})
+		self.assertEqual(shown(9001), [9020])	# twelve embedding pairs with higher, too low scores do not push it out
+
+	def test_q_similar_says_when_an_entry_is_outside_the_limit(self):
+		from smk.ledger import similar
+		a, b = self.add("Gravel heap one"), self.add("Unrelated kettle")
+		self.drain()
+		real = similar.last_update
+		with patch.object(similar, "last_update", side_effect=lambda t: 0.0 if t["title"] == "Unrelated kettle" else real(t)), \
+		     contextlib.redirect_stdout(io.StringIO()) as out:
+			similar.name(a, b, "one pile")
+		self.assertIn("more than 7 days", out.getvalue())
+		similar.name(a, b, "")
 
 
 if __name__ == "__main__":

@@ -69,17 +69,17 @@ def item_history(kind, n):
 SHOW_MESSAGES = 3	# q-show prints the last messages of a conversation; --full prints all
 
 
-def _trim_conversation(block, n, keep=SHOW_MESSAGES):
-	"""BLOCK with only the last KEEP messages of its "- Conversation:" section and a line naming the left-out ones."""
+def _trim_conversation(block, n):
+	"""BLOCK with only the last SHOW_MESSAGES messages of its "- Conversation:" section and a line naming the left-out ones."""
 	head, sep, rest = block.partition("\n- Conversation:\n")
 	if not sep:
 		return block
 	lines = rest.split("\n")
 	end = next((i for i, line in enumerate(lines) if line and not line.startswith("  ")), len(lines))
 	starts = [i for i, line in enumerate(lines[:end]) if line.startswith("  ") and not line.startswith("   ")]
-	if len(starts) <= keep:
+	if len(starts) <= SHOW_MESSAGES:
 		return block
-	skipped = len(starts) - keep
+	skipped = len(starts) - SHOW_MESSAGES
 	note = "  (%d earlier message%s: q-show %d --full)" % (skipped, "" if skipped == 1 else "s", n)
 	return head + sep + "\n".join([note] + lines[starts[skipped]:])
 
@@ -122,6 +122,16 @@ def item_show(kind, n, full=False):
 		if int(n) in links:
 			say(merge.gone(int(n), merge.root(links, int(n))))
 	say(block.rstrip("\n"))
+	older = []
+	if kind == "q" and places.ledger_mode() and not full:
+		held = seen.older_unshown(int(n), SHOW_MESSAGES, threads)
+		for rev, message in held:
+			line = "  Earlier author message of %s, not shown to this session before:\n%s" % (message["time"], PC.terminal_text(message["text"]))
+			if sum(printed) + len(line) > seen.PRINT_MAX - 2000:	# room for the lines below: a longer output counts as cut
+				say("  %d more earlier author messages: q-show %d --full" % (len(held) - len(older), int(n)))
+				break
+			say(line)
+			older.append(rev)
 	wait = dependencies.get(int(n))
 	if wait:
 		say("- waits: " + ", ".join(f"{ref} ({'open' if ref in wait['remaining'] else 'closed'})" for ref in wait["on"]))
@@ -163,7 +173,7 @@ def item_show(kind, n, full=False):
 				say("Closed: " + PC.terminal_text(" ".join(reason.split())))
 		threads = replay.question_threads(items.events(ref) if alone else store.ledger_events(False))
 		if threads.get(int(n), {}).get("revision") == before:	# else saved meanwhile: what was printed is unknown, count nothing
-			seen.shown_block(int(n), None if full else SHOW_MESSAGES, sum(printed), threads)
+			seen.shown_block(int(n), None if full else SHOW_MESSAGES, sum(printed), threads, older)
 
 
 def conversations(events=None):

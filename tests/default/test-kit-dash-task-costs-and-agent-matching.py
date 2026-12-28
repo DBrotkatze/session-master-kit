@@ -49,24 +49,6 @@ EVENTS = [
 lf.append(os.environ["MASTER_LEDGER_FILE"], *EVENTS)
 
 
-def test_group_usd_from_tokens_events():
-	"""T145 #1: a tokens event with a priced model gives the group USD (1M Sonnet 5.5 input tokens = $2)."""
-	rows = {r["group"]: r for r in DM._collect_window_breakdowns([])["by_task_group"]}
-	assert rows["kit"]["daily_usd"] == 2.0 and rows["kit"]["weekly_usd"] == 2.0, rows
-
-
-def test_unattributed_row_adds_up():
-	"""T145 #5: stats usage that no task owns shows as one "unattributed" row, so rows add up to the window totals."""
-	row = {"provider": "claude", "kind": "session", "model": "claude-sonnet-5-5", "start": NOW[:16], "fresh": 5000000, "input": 5000000,
-	       "total_in": 5000000, "output": 0, "cache_read": 0, "cache_creation": 0, "requests": 1}
-	with open(os.path.join(M.STATE_DIR, "session-stats.jsonl"), "w", encoding="utf-8") as f:
-		f.write(json.dumps(row) + "\n")
-	rep = DM._collect_window_breakdowns([row])
-	rows = {r["group"]: r for r in rep["by_task_group"]}
-	assert rows["unattributed"]["daily_tokens"] == 5000000 - 1000000, rows
-	assert sum(r["daily_tokens"] for r in rep["by_task_group"]) == rep["windows"]["daily"]["fresh"], rep
-
-
 def test_running_subagent_matches_description_row():
 	"""T145 #3: a stats row "agent:T149 dashboard fix wave A:sonnet" binds to the registered job t149-dash-fix-a-... (no agent id)."""
 	agents = {"t149-dash-fix-a-20261214": {"added": "2000-01-01 00:00:00"}, "t1490-other": {"added": "2000-01-01 00:00:00"},

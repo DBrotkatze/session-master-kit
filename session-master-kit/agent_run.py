@@ -13,6 +13,7 @@ import time
 from smk.agents import job_temps, mailbox, review_run
 from smk.base import signals, timefmt
 from smk.project import agent_env
+from smk.search import rg_ignore
 from smk.session import batching
 from smk.session import identity, locking, observations, processes, running
 from smk.agents import briefs, chain, launch, registry, results, status_files, test_changes, workdirs
@@ -557,6 +558,7 @@ def _run(opts, queued=(), dry=False):
 	named = list(dict.fromkeys(named + list((previous or {}).get("may_write") or ())))	# a follow-up adds to what the first brief named
 	env.update({work_zone.WORK_ENV: str(work), work_zone.FILES_ENV: os.pathsep.join(named)})
 	folder = str(M.PROJECTS.folder(key) if M.PROJECTS else M.REPO)
+	rg_ignore.agent_env(env, folder, str(work), str(root))
 	temp = job_temps.place(str(work), folder, opts.job)
 	if os.path.lexists(temp) and entry.get("temp") != temp:
 		temp = None	# not made by a run of this job: it is used, but agent-done leaves it
@@ -668,7 +670,7 @@ def _run(opts, queued=(), dry=False):
 							observed["requested_model"] = observed["observed_model"]
 						if observed:
 							record(**observed)
-						rc = M.PC.wait_worker(proc, deadline, opts.stop)
+						rc = M.PC.exit_code(M.PC.wait_worker(proc, deadline, opts.stop))	# a signal: 128 + N, as the queue reads it
 			except subprocess.TimeoutExpired:
 				print(f"{args[0]}: time limit reached, worker exited", file=sys.stderr)
 				rc = 124

@@ -436,8 +436,9 @@ def _stage(
 	return compute_view(dict(value, task_id=tid, importance=new_imp), now=now)
 
 
-def _truncate_note(text, limit=160):
+def _truncate_note(text):
 	"""Truncate a status cleanly on a word boundary."""
+	limit = 160
 	s = " ".join(str(text or "").split())
 	if len(s) <= limit:
 		return s

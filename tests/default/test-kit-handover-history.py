@@ -25,7 +25,6 @@ load = tkit.load_path
 M = load("test_handover_master", Path(tkit.kit_path("master", folder=KIT)))
 H = M._submod("handover")
 R = M._submod("run_history")
-API = load("test_history_api", Path(tkit.kit_path("dashboard_api_v2", folder=KIT)))
 
 
 class Handover(unittest.TestCase):
@@ -174,7 +173,7 @@ class Handover(unittest.TestCase):
 
 
 class History(unittest.TestCase):
-	"""Check hook events, local pack writes, CI imports and both dashboard panels."""
+	"""Check hook events, local pack writes and the records."""
 
 	def setUp(self):
 		"""Isolate the state and dashboard objects per test."""
@@ -185,9 +184,6 @@ class History(unittest.TestCase):
 		state = patch.object(M, "STATE", tmp.name)
 		state.start()
 		self.addCleanup(state.stop)
-		dashboard = patch.object(API, "D", SimpleNamespace(PC=M.PC, M=M))
-		dashboard.start()
-		self.addCleanup(dashboard.stop)
 
 	def test_refused_hook_only(self):
 		"""Use a provider agent ID and keep command arguments out of the history."""
@@ -200,39 +196,29 @@ class History(unittest.TestCase):
 			with patch.object(M, "plugin_hook_checks", return_value=(check, [])), \
 			     patch.object(sys, "stdin", io.StringIO(json.dumps(payload))), redirect_stderr(io.StringIO()):
 				self.assertEqual(M.hook(), decision)
-		groups = API.panel_data({}, "refusals")["groups"]
-		self.assertEqual(len(groups), 1)
-		self.assertEqual(groups[0]["agent"], "worker")
-		self.assertEqual(len(groups[0]["events"]), 1)
-		self.assertEqual(groups[0]["events"][0]["tool"], "tool.sh")
-		self.assertEqual(groups[0]["events"][0]["gate"], "Plugin check")
+		rows = json.loads((self.folder / R.REFUSALS).read_text(encoding="utf-8"))
+		self.assertEqual(len(rows), 1)
+		self.assertEqual((rows[0]["agent"], rows[0]["tool"], rows[0]["gate"]), ("worker", "tool.sh", "Plugin check"))
 		self.assertNotIn("private", (self.folder / R.REFUSALS).read_text(encoding="utf-8"))
 
-	def test_timings_and_repeat_import(self):
-		"""Measure one pack and import only completed CI jobs with valid spans once per ID."""
-		fixture = self.folder / "jobs.json"
-		job = {"id": 42, "name": "Smoke job", "status": "completed", "workflow_name": "CI", "conclusion": "success",
-		       "started_at": "2026-01-02T10:00:00Z", "completed_at": "2026-01-02T10:01:02Z"}
-		fixture.write_text(json.dumps({"jobs": [job, dict(job, id=43, status="in_progress"),
-		                                       dict(job, id=44, completed_at=None)]}), encoding="utf-8")
-		with redirect_stdout(io.StringIO()):
-			R.import_ci([str(fixture)])
-			R.import_ci([str(fixture)])
+	def test_pack_timings_and_projects(self):
+		"""Measure one pack per project and store timings and refusals under their project."""
 		with patch.dict(os.environ, {"CI": "", "GITHUB_ACTIONS": ""}):
 			R.record_pack(M.PC, str(self.folder), "default", "2026-01-01T10:00:00+00:00",
 			              0.125, Counter(PASS=2, FAIL=1, SKIP=1))
-		ci, pack = API.panel_data({}, "test-timings")["rows"]
-		self.assertEqual((ci["source"], ci["name"], ci["duration_s"]), ("ci_job", "Smoke job", 62))
+			R.record_pack(M.PC, str(self.folder), "extra pack", "2026-01-02T10:00:00+00:00",
+			              62, Counter(PASS=1), project_id="extra")
+
+		def stored(name):
+			return json.loads((self.folder / name).read_text(encoding="utf-8"))
+
+		pack, extra = stored(R.TEST_PACKS)
+		self.assertEqual((extra["name"], extra["duration_s"], extra["project_id"]), ("extra pack", 62, "extra"))
 		self.assertEqual((pack["source"], pack["result"], pack["duration_s"]), ("local_pack", "failed", 0.125))
 		self.assertEqual(pack["counts"], {"pass": 2, "fail": 1, "skip": 1})
-		with patch.object(M, "PROJECTS", SimpleNamespace(current=lambda: "extra")), redirect_stdout(io.StringIO()):
-			R.import_ci([str(fixture)])
-		self.assertEqual(len(API.panel_data({}, "test-timings")["rows"]), 3)
-		self.assertEqual([row["project_id"] for row in API.panel_data({"_project_id": "extra"}, "test-timings")["rows"]], ["extra"])
 		for key in ("home", "extra"):
 			R.record_refusal(M.P, M.STATE, {"project_id": key, "agent_id": "abc"}, "Plugin check")
-		self.assertEqual(len(API.panel_data({}, "refusals")["groups"]), 2)
-		self.assertEqual([group["project_id"] for group in API.panel_data({"_project_id": "extra"}, "refusals")["groups"]], ["extra"])
+		self.assertEqual(sorted(row["project_id"] for row in stored(R.REFUSALS)), ["extra", "home"])
 
 
 if __name__ == "__main__":

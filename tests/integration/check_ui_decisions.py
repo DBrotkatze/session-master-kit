@@ -45,7 +45,7 @@ const LOW = scope => `const c = document.createElement('canvas'); c.width = c.he
 async function load(w, h) {
   await open(w, h);
   await js(`(() => { const app = ${APP}; app.layout.hidden = []; app.saveLayout(); app.refresh(); })()`);
-  await waitFor(`['notes', 'locks', 'models', 'test-timings'].every(id => !!${APP}.d(id)) && !!document.querySelector('[data-nudge]')`, 15000);
+  await waitFor(`['notes', 'models'].every(id => !!${APP}.d(id)) && !!document.querySelector('[data-nudge]')`, 15000);
   await js(`(() => { const app = ${APP}; app.setOpt('tasks', 'group', 'all'); app.setOpt('tasks', 'limit', 0); })()`);
   await sleep(1200);
 }
@@ -182,24 +182,24 @@ async function uiDialogs() {
 
 async function uiEmpty() {
   await js(`(() => { const app = ${APP}; for (const [key, entry] of Object.entries(app.panels)) {
-    if (!/^(task-groups|agents|models)/.test(key) || !entry.data) continue;
+    if (!/^models/.test(key) || !entry.data) continue;
     entry.data.rows = []; } })()`);
   await sleep(600);
-  for (const id of ['task-groups', 'agents', 'models']) {
+  for (const id of ['models']) {
     await expect(`the empty ${id} panel shows one message and no bare table headings`, `const root = panel('${id}');
       const bare = all('table', root).filter(t => !all('tbody tr', t).some(r => r.cells.length > 1));
       return !bare.length && /\\bNo\\b/.test(root.innerText) ? '' : JSON.stringify({bare: bare.length, text: root.innerText.slice(0, 120)});`);
   }
 }
 
-async function uiPhone() {
-  await load(390, 844);
-  for (const id of ['usage-recent', 'usage-history']) {
-    await expect(`on a phone the gear of ${id} stands beside the title`, `const root = panel('${id}'), title = all('.card-title', root)[0];
+async function uiTitles() {
+  await load(1280, 900);
+  for (const id of ['usage-recent']) {
+    await expect(`the gear of ${id} stands beside the title`, `const root = panel('${id}'), title = all('.card-title', root)[0];
       const gear = all('.card-header button', root).find(b => /option|setting/i.test((b.getAttribute('aria-label') || '') + b.title));
       return title && gear && Math.abs((box(title).top + box(title).bottom - box(gear).top - box(gear).bottom) / 2) < 12 ? '' : 'gear below the title';`);
   }
-  await expect('contrast: every text of the phone page is readable', LOW(`document.body`), v => v.length === 0);
+  await expect('contrast: every text of the page is readable', LOW(`document.body`), v => v.length === 0);
 }
 
 async function uiRun() {
@@ -207,7 +207,7 @@ async function uiRun() {
   const notice = await js(`(() => { const n = document.getElementById('cdn-notice'); return n && !n.hidden ? n.textContent : ''; })()`);
   if (notice) { console.log('NOCDN ' + notice); return; }
   // An exception in one group must not hide the other groups.
-  for (const group of [uiWide, uiDialogs, uiColours, uiEmpty, uiPhone]) {
+  for (const group of [uiWide, uiDialogs, uiColours, uiEmpty, uiTitles]) {
     try { await group(); } catch (e) { check('ui ' + group.name + ' ran to its end', false, String(e.stack || e)); }
   }
   check('ui no script or console error', errors.length === 0, errors.slice(0, 3).join(' ; '));

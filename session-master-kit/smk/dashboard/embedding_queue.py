@@ -183,6 +183,7 @@ class _Queue:
 		self.cursor = None
 		self.poll = self.sweep = 0
 		self.pending = set()
+		self.handed = set()	# lists without embeddings already taken up; a new queue takes them up again
 		self.bulk = iter(())
 
 	def step(self, now):
@@ -234,8 +235,9 @@ def _run(stop, wake):
 			_report(stop)
 			wake.wait(_POLL)
 			continue
+		older = set()	# questions whose lists were made again and still wait for embeddings
 		try:
-			shared.ledger.drain_similar()	# lists of similar questions of the questions written since the last tick
+			shared.ledger.drain_similar(older)	# lists of similar questions of the questions written since the last tick
 		except Exception as ex:
 			print(f"WARNING: the lists of similar questions were not updated: {ex}")
 		try:
@@ -243,6 +245,9 @@ def _run(stop, wake):
 			if queue is None or (key, questions, docs) != (queue.key, queue.questions, queue.docs):
 				_report(stop)
 				queue = _Queue(key, stop, questions, docs) if key else None
+			if queue and queue.questions:
+				queue.pending |= older - queue.handed
+				queue.handed |= older
 			delay = queue.step(time.monotonic()) if queue else _POLL
 		except Exception:
 			# Cache entries survive a failed batch. Revisit the current records on the next pass.

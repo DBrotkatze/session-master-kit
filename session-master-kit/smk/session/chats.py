@@ -8,7 +8,7 @@ from smk.session import master_lock
 def live_chats():
 	"""The open chats of every provider in the folders of this kit's projects, newest first; the master's own chat only when it has
 	sub-agents (marked "master").
-	Read only when somebody asks (status, who, the Processes panel): nothing is recorded and nobody is elected."""
+	Read only when somebody asks (status, who): nothing is recorded and nobody is elected."""
 	folders = {"home": home.REPO}
 	if home.PROJECTS:
 		folders.update({key: home.PROJECTS.folder(key) for key in home.PROJECTS.rows if key != "home"})

@@ -109,9 +109,12 @@ THIS JOB: <job>
    `heavy run --quiet -- COMMAND`). It queues across projects, releases the slot and returns the command status. Keep load limits.
    For several commands, acquire a slot with `heavy start --what TEXT` (optional `--wait SECONDS`) and release it with `heavy end`.
    Review items only for the user into <review folder>/<job>/.
-   PITFALL: source edits go through the Edit tool. Use scripted rewrites only for byte-safe data files.
 
 8. MODEL: <mid | light | top | deep> (default mid for implementation and reviews).
+
+PATCH HAND-OVER (only for a job that delivers a patch; keep these lines last): first `master.py job-patch base <job> <SOURCE>`
+(makes base/ and tree/ in the work folder), work only in tree/, last `master.py job-patch make <job>`. Never run or write anything
+in base/, not even a dry run of a patch program. agent-done and merge-copies refuse a changed base/ or a wrong or missing patch.
 ```
 
 ## Master side (before any demo or "done" to the user)

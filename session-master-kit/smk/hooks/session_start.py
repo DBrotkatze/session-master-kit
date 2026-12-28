@@ -6,6 +6,7 @@ from smk.agents import overview
 from smk.hooks import common
 from smk.pluginhost import loader
 from smk.providers.protocol import audit_ids
+from smk.search import rg_ignore
 from smk.session import handover
 from smk.session import home
 from smk.session import inbox
@@ -105,6 +106,7 @@ def session_hook():
 		if source in ("startup", "clear", "compact"):
 			tier_notice.reset(home.STATE, audit_ids(data)[0])
 		inbox.recover_archive()
+		rg_ignore.session_shell(os.environ)
 	if source != "compact" and not sub:
 		try:
 			extra.append(_submod("system_optimisations").session_line())	# opt-in, time-limited, fails open

@@ -209,7 +209,7 @@ async function checkView() {
     check('view refresh ' + key, refresh[key] === true, JSON.stringify(refresh));
   const concurrent = await js(`(async () => {
     const nativeFetch = window.fetch, requests = [], results = {};
-    view.layout.hidden = ['refusals'];
+    view.layout.hidden = ['notes'];
     let release, held, round = 1;
     function hold() { held = new Promise(resolve => { release = resolve; }); }
     hold();
@@ -231,7 +231,7 @@ async function checkView() {
       await new Promise(resolve => setTimeout(resolve, 0));
       results.progress = ['tasks','questions','sqlite'].every(k => view.d(k)?.n === 2);
       results.scoped = requests.some(r => r.n === 2 && r.ids.includes('tasks') && r.project === null && r.known.includes('tasks=v1'));
-      results.single = requests.filter(r => r.stats).length === 1 && !requests.some(r => r.ids.includes('refusals'));
+      results.single = requests.filter(r => r.stats).length === 1 && !requests.some(r => r.ids.includes('notes'));
       results.time = view.generatedAt === before;
       release();
       await Promise.all([initial, tick]);
@@ -457,11 +457,10 @@ async function checkPanels() {
   if (notice) { console.log('NOCDN ' + notice); return; }
   const defaultLayout = {
     order: await js(`Alpine.$data(document.body).PANELS.filter(p => !p.hidden && !p.optin).map(p => p.id)`),
-    hidden: ['models', 'refusals', 'test-timings', 'locks', 'processes', 'notes'].sort(),
-    heights: {questions: 'large', tasks: 'large', 'task-loop': 'large', queue: 'large', context: 'large', providers: 'large', 'usage-recent': 'medium', 'usage-history': 'medium',
-      efficiency: 'medium', 'task-groups': 'medium', sqlite: 'medium', activities: 'medium', agents: 'medium', ledger: 'medium', projects: 'medium'},
-    wide: ['task-loop', 'queue', 'sqlite'], ranges: ['24h', '14d'], taskGroup: 'active', recentOpen: true, taskLimit: 0, nonClosedOnly: false,
-    runningOnly: true, showAll: false, onlyBookmarks: false, refreshConfigured: true, filtersClear: true,
+    hidden: ['models', 'notes'],
+    heights: {questions: 'large', tasks: 'large', 'task-loop': 'large', queue: 'large', context: 'large', providers: 'large', 'usage-recent': 'medium', sqlite: 'medium', ledger: 'medium', projects: 'medium'},
+    wide: ['task-loop', 'queue', 'usage-recent', 'sqlite'], ranges: ['24h'], taskGroup: 'active', recentOpen: true, taskLimit: 0, nonClosedOnly: false,
+    showAll: false, onlyBookmarks: false, refreshConfigured: true, filtersClear: true,
   };
   const fresh = await readLayout();
   check('default layout: fresh panel order, widths and options', JSON.stringify(fresh) === JSON.stringify(defaultLayout), JSON.stringify(fresh));
@@ -469,14 +468,14 @@ async function checkPanels() {
     const {data} = await (await fetch('/api/v2/view-settings')).json();
     return !Object.keys(data).length && !localStorage.getItem(Alpine.$data(document.body).storageKey());
   })()`));
-  const sizes = [[1280, 720], [390, 844]];
+  const sizes = [[1280, 720]];
   for (const [w, h] of sizes) {
     const L = `${w}x${h}`;
     const ok = (w === 1280 && h === 720) ? loaded : await open(w, h);
     check(`${L}: page loads and fills the panels`, ok, ok ? '' : 'no task rows within 15 s');
     const ids = JSON.parse(await js(`JSON.stringify(Alpine.$data(document.body).PANELS.filter(p => !p.optin).map(p => p.id))`));
     const shown = JSON.parse(await js(`JSON.stringify(${PANELS}.map(e => e.dataset.panel))`));
-    const startHidden = ['models', 'refusals', 'test-timings', 'locks', 'processes', 'notes'];
+    const startHidden = ['models', 'notes'];
     const missing = ids.filter(id => !shown.includes(id) && !id.startsWith('usage-') && !startHidden.includes(id));
     const usage = ids.filter(id => id.startsWith('usage-') && !shown.includes(id));
     check(`${L}: panels hidden by default stay out of the page`, startHidden.every(id => !shown.includes(id)) && ids.length - shown.length === startHidden.length, shown.join(','));
@@ -484,12 +483,9 @@ async function checkPanels() {
     const text = id => js(`(document.querySelector('[data-panel="${id}"]') || {}).innerText || ''`);
     check(`${L}: tasks panel shows the fixture tasks`, /Alpha open task/.test(await text('tasks')) && /Eta open task with tokens/.test(await text('tasks')), (await text('tasks')).slice(0, 80).replace(/\n/g, ' '));
     check(`${L}: questions panel shows the fixture questions`, /Ship it/.test(await text('questions')), (await text('questions')).slice(0, 80).replace(/\n/g, ' '));
-    for (let i = 0; i < 60 && !/t2-beta-job/.test(await text('agents')); i++) await sleep(250);	// the statistics come in a later request
-    check(`${L}: agents panel shows the fixture agents`, /t2-beta-job/.test(await text('agents')), (await text('agents')).slice(0, 80).replace(/\n/g, ' '));
     const bad = await js(`${PANELS}.filter(e => /NaN|undefined|\\[object/.test(e.innerText)).map(e => e.dataset.panel).join(',')`);
     check(`${L}: no NaN/undefined text in a panel`, bad === '', bad);
     const originalTheme = await js(`document.documentElement.dataset.bsTheme`);
-    if (w === 390) await js(`document.querySelector('.menu-toggle').click()`);
     for (const theme of ['light', 'dark']) {
       const wideRaw = await js(`(() => {
         document.documentElement.dataset.bsTheme = '${theme}';
@@ -506,8 +502,8 @@ async function checkPanels() {
       const wide = JSON.parse(wideRaw);
       check(`${L} ${theme}: no horizontal page overflow`, wide.theme === theme && wide.doc <= wide.win && wide.sticking === '',
         `theme ${wide.theme} document ${wide.doc} window ${wide.win} ${wide.sticking}`);
-      const tiles = await js(`(${panelLayout})(${w === 390 ? 1 : 2})`);
-      check(`${L} ${theme}: default layout panels stack in ${w === 390 ? 'one column' : 'two columns'} without gaps`, tiles === '', tiles);
+      const tiles = await js(`(${panelLayout})(2)`);
+      check(`${L} ${theme}: default layout panels stack in two columns without gaps`, tiles === '', tiles);
       const clipped = await js(`(${selectorLayout})()`);
       check(`${L} ${theme}: project selector layout has no clipping or overlap`, clipped === '', clipped);
       await checkPanelControls(L, theme);
@@ -527,7 +523,6 @@ async function checkPanels() {
       await checkCompactions(L, theme);
       await checkFastCopies(L, theme);
       await checkSaveNote(L, theme);
-      await checkTokenTotals(L, theme);
       await checkLimitsDialog(L, theme);
       await checkRecurringRow(L, theme);
       await checkTaskBars(L, theme);
@@ -587,15 +582,13 @@ async function readLayout() {
       hidden: [...v.layout.hidden].sort(),
       heights: Object.fromEntries(cards.map(e => [e.dataset.panel, (e.className.match(/panel-(small|medium|large|extra-large)/) || [])[1]])),
       wide: cards.filter(e => e.classList.contains('panel-wide')).map(e => e.dataset.panel),
-      ranges: ['usage-recent', 'usage-history'].map(id => panel(id).querySelector('[aria-label="Range"]').value),
+      ranges: ['usage-recent'].map(id => panel(id).querySelector('[aria-label="Range"]').value),
       taskGroup: v.taskFilter(), recentOpen: panel('tasks').querySelector('.panel-body details').open, taskLimit: v.rowLimit('tasks'),
       nonClosedOnly: panel('tasks').querySelector('.task-filter [role="switch"]').checked,
-      runningOnly: panel('processes').querySelector('input').checked,
       showAll: panel('providers').querySelector('input').checked, onlyBookmarks: v.opt('questions', 'onlyBookmarks', false),
       refreshConfigured: v.refreshInterval() === v.meta.refresh_seconds,
       filtersClear: Array.from(document.querySelectorAll('.project-select')).every(e => !e.value) &&
-        !v.opt('tasks', 'onlyProvider', '') && v.opt('activities', 'model', 'all') === 'all' &&
-        ['usage-recent', 'usage-history'].every(id => v.opt(id, 'provider', 'all') === 'all'),
+        !v.opt('tasks', 'onlyProvider', '') && v.opt('usage-recent', 'provider', 'all') === 'all',
     };
   })()`);
 }
@@ -604,7 +597,7 @@ async function checkLayoutReset(defaultLayout) {
   const layout = {
     order: (await js(`Alpine.$data(document.body).PANELS.filter(p => !p.optin).map(p => p.id)`)).reverse(), hidden: ['models'], refresh: 0,
     opts: {tasks: {wide: true, limit: 10, group: 'all', recentOpen: false, showRecent: false},
-      'usage-history': {range: '7d'}, processes: {runningOnly: false}},
+      'usage-recent': {range: '7d'}},
   };
   const seeded = await js(`(async () => {
     localStorage.removeItem(Alpine.$data(document.body).storageKey());
@@ -616,8 +609,8 @@ async function checkLayoutReset(defaultLayout) {
   const saved = await readLayout();
   check('default layout: saved order, visibility and options take precedence', seeded && loaded &&
     JSON.stringify(saved.order) === JSON.stringify(layout.order.filter(id => !layout.hidden.includes(id))) &&
-    saved.wide.includes('tasks') && saved.ranges[1] === '7d' && saved.taskGroup === 'all' &&
-    !saved.recentOpen && saved.nonClosedOnly && saved.taskLimit === 10 && !saved.runningOnly && !saved.refreshConfigured, JSON.stringify(saved));
+    saved.wide.includes('tasks') && saved.ranges[0] === '7d' && saved.taskGroup === 'all' &&
+    !saved.recentOpen && saved.nonClosedOnly && saved.taskLimit === 10 && !saved.refreshConfigured, JSON.stringify(saved));
   await js(`(() => {
     window.layoutBeforeReset = true;
     document.getElementById('dlg').addEventListener('shown.bs.modal', () => { window.resetReady = true; }, {once: true});
@@ -641,7 +634,7 @@ async function checkLayoutReset(defaultLayout) {
   await checkHiddenDefaults(defaultLayout);
 }
 
-// Panels that start hidden: show one, a saved empty hidden list, 1280 and 390 px, both colour modes.
+// Panels that start hidden: show one, a saved empty hidden list, 1280 px, both colour modes.
 async function checkHiddenDefaults(defaultLayout) {
   const shownIds = () => js(`JSON.stringify(${PANELS}.map(e => e.dataset.panel).sort())`).then(JSON.parse);
   const savedHidden = () => js(`(async () => (await (await fetch('/api/v2/view-settings')).json()).data.layout?.hidden ?? null)()`);
@@ -650,7 +643,7 @@ async function checkHiddenDefaults(defaultLayout) {
   const gaps = async (w, label) => {
     for (const theme of ['light', 'dark']) {
       await js(`document.documentElement.dataset.bsTheme = '${theme}'`);
-      const tiles = await js(`(${panelLayout})(${w === 390 ? 1 : 2})`);
+      const tiles = await js(`(${panelLayout})(2)`);
       const overflow = await js(`document.documentElement.scrollWidth <= window.innerWidth`);
       check(`default layout ${label} ${w} px ${theme}: panels stack without gaps or overflow`, tiles === '' && overflow === true, tiles);
       if (screenshots) {	// the whole page, to look at gaps by eye
@@ -660,23 +653,23 @@ async function checkHiddenDefaults(defaultLayout) {
       }
     }
   };
-  // Fresh: the Panels menu lists the hidden panels unchecked; showing one leaves the other five hidden.
-  check('default layout: Panels menu lists every panel, the six hidden ones unchecked', await js(`(() => {
+  // Fresh: the Panels menu lists the hidden panels unchecked; showing one leaves the other hidden.
+  check('default layout: Panels menu lists every panel, the hidden ones unchecked', await js(`(() => {
     const boxes = Array.from(document.querySelectorAll('.dropdown-menu label.dropdown-item'));
     const off = boxes.filter(l => !l.querySelector('input').checked).map(l => l.textContent.trim()).sort();
     return boxes.length === Alpine.$data(document.body).PANELS.length &&
       JSON.stringify(off) === JSON.stringify(Alpine.$data(document.body).PANELS.filter(p => p.hidden || p.optin).map(p => p.title).sort());
   })()`));
-  await js(`(() => { const l = Array.from(document.querySelectorAll('.dropdown-menu label.dropdown-item')).find(l => l.textContent.trim() === 'Processes'); l.querySelector('input').click(); })()`);
-  await js(`new Promise(r => setTimeout(() => { document.querySelector('[data-panel="processes"]')?.scrollIntoView({behavior: 'instant'}); r(); }, 100))`);	// it loads on the screen only
-  const one = await waitFor(`!!document.querySelector('[data-panel="processes"]')?.offsetParent && !document.querySelector('[data-panel="processes"]').classList.contains('panel-waiting')`, 8000);
+  await js(`(() => { const l = Array.from(document.querySelectorAll('.dropdown-menu label.dropdown-item')).find(l => l.textContent.trim() === 'Self-improvement notes'); l.querySelector('input').click(); })()`);
+  await js(`new Promise(r => setTimeout(() => { document.querySelector('[data-panel="notes"]')?.scrollIntoView({behavior: 'instant'}); r(); }, 100))`);	// it loads on the screen only
+  const one = await waitFor(`!!document.querySelector('[data-panel="notes"]')?.offsetParent && !document.querySelector('[data-panel="notes"]').classList.contains('panel-waiting')`, 8000);
   const afterOne = await shownIds();
-  const expectOne = [...visible, 'processes'].sort();
+  const expectOne = [...visible, 'notes'].sort();
   await waitFor(`fetch('/api/v2/view-settings').then(r => r.json()).then(r => Array.isArray(r.data.layout?.hidden))`, 5000);
   const hiddenOne = await savedHidden();
-  check('default layout: showing one hidden panel shows only that panel and saves the other five',
+  check('default layout: showing one hidden panel shows only that panel and saves the other',
     one && JSON.stringify(afterOne) === JSON.stringify(expectOne) &&
-    JSON.stringify([...(hiddenOne || [])].sort()) === JSON.stringify(start.filter(id => id !== 'processes').sort()),
+    JSON.stringify([...(hiddenOne || [])].sort()) === JSON.stringify(start.filter(id => id !== 'notes').sort()),
     JSON.stringify([afterOne, hiddenOne]));
   await gaps(1280, 'one shown');
   await js(`document.documentElement.dataset.bsTheme = 'dark'`);
@@ -695,15 +688,13 @@ async function checkHiddenDefaults(defaultLayout) {
   const stored = await savedHidden();
   check('default layout: a saved empty hidden list shows every panel', seeded && JSON.stringify(all) === JSON.stringify(everything) && Array.isArray(stored) && stored.length === 0, JSON.stringify(all));
   await gaps(1280, 'empty hidden list');
-  await open(390, 844);
-  await gaps(390, 'empty hidden list');
-  // Back to the default: reset again, then the fresh default shows at 390 px.
+  // Back to the default: reset again, then the fresh default shows again.
   await js(`(async () => { localStorage.removeItem(Alpine.$data(document.body).storageKey());
     await fetch('/api/v2/view-settings', {method: 'PATCH', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({layout: {}})}); })()`);
-  await open(390, 844);
-  const narrow = await shownIds();
-  check('default layout 390 px: only the default panels are shown', JSON.stringify(narrow) === JSON.stringify(visible), JSON.stringify(narrow));
-  await gaps(390, 'fresh');
+  await open(1280, 720);
+  const fresh = await shownIds();
+  check('default layout: after the reset only the default panels are shown', JSON.stringify(fresh) === JSON.stringify(visible), JSON.stringify(fresh));
+  await gaps(1280, 'fresh');
 }
 
 async function checkDecisionExport(size, theme) {
@@ -1019,30 +1010,6 @@ async function checkLimitsReload() {
   check('limits values are still shown after a page reload', ready && v[0] === '12' && v[1] === limitsConst().text, JSON.stringify(v));
   await limitsClose();
   await limitsPrepare(null);
-}
-
-// Token totals line under the task-group table: measured, estimated, unassigned, duplicates dropped.
-async function checkTokenTotals(size, theme) {
-  const sel = `document.querySelector('[data-panel="task-groups"]')`;
-  const found = await waitFor(`!!${sel} && /measured/.test(${sel}.innerText)`, 8000);
-  check(`${size} ${theme}: token totals line shows measured and estimated`, found && await js(`/measured .+ estimated .+ unassigned/.test(${sel}.innerText)`), found ? '' : 'no totals line');
-  if (!found) return;
-  const fit = await js(`(() => {
-    const body = ${sel}.querySelector('.panel-body'), card = ${sel}.getBoundingClientRect();
-    const lines = Array.from(body.querySelectorAll('div[title]')).filter(e => /measured/.test(e.textContent));
-    return lines.length > 0 && lines.every(e => { const r = e.getBoundingClientRect(); return r.right <= card.right + 1 && e.scrollWidth <= e.clientWidth + 1; });
-  })()`);
-  check(`${size} ${theme}: token totals line has no overflow`, fit === true, String(fit));
-  const edge = await js(`(() => {
-    const first = ${sel}.querySelector('tbody td'), line = Array.from(${sel}.querySelectorAll('div[title]')).find(e => /measured/.test(e.textContent)).parentElement;
-    const cell = first.getBoundingClientRect().left + parseFloat(getComputedStyle(first).paddingLeft);
-    const text = line.getBoundingClientRect().left + parseFloat(getComputedStyle(line).paddingLeft);
-    return {cell, text, below: parseFloat(getComputedStyle(line).paddingBottom)};
-  })()`);
-  check(`${size} ${theme}: token totals line starts at the table text edge`, Math.abs(edge.cell - edge.text) <= 1, JSON.stringify(edge));
-  check(`${size} ${theme}: token totals line keeps room below`, edge.below >= 8, JSON.stringify(edge));
-  await js(`(async () => { const b = ${sel}.querySelector('.panel-body'); b.scrollTop = b.scrollHeight; const line = Array.from(b.querySelectorAll('div[title]')).find(e => /measured/.test(e.textContent)); line.scrollIntoView({block: 'center', behavior: 'instant'}); await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))); })()`);
-  await shoot(`t544-token-totals-${size}-${theme}`);
 }
 
 // A running task needs a verified worker for clock-derived progress. An idle task has no bar.
@@ -2035,19 +2002,11 @@ function selectorLayout() {
 async function checkProjects() {
   const fixtures = {
     context: ['t9-running-job', 'other-running-job'],
-    efficiency: ['6 transcripts', '1 transcripts'],
-    'usage-recent': null, 'usage-history': null,
-    'task-groups': ['code', 'board'],
-    agents: ['t5-eps-job', 't2-beta-job'],
-    activities: ['reading docs', 'searching fixture'],
+    'usage-recent': null,
     tasks: ['Alpha open task', 'Beta doing task'],
     questions: ['Ship it', 'Other project question'],
     models: ['claude-sonnet-5-5', 'claude-opus-5-5'],
-    processes: ['t9-running-job', 'other-running-job'],
-    locks: ['home.txt', 'other.txt'],
     sqlite: ['Code search\tFixture Home', 'Code search\tother'],
-    refusals: ['home-refusal', 'other-refusal'],
-    'test-timings': ['home-pack', 'other-pack'],
   };
   const ids = Object.keys(fixtures);
   await js(`window.projectProbe = {
@@ -2068,13 +2027,13 @@ async function checkProjects() {
   // The meta data lists project names, so a selector's value is the name; the API takes the key.
   const option = project => project === 'home' ? 'Fixture Home' : project;
   const wait = expr => waitFor(`(p => ${expr})(projectProbe)`, 3500);
-  // Six panels start hidden: show them all (in memory) for the selector checks.
+  // Two panels start hidden: show them all (in memory) for the selector checks.
   await js(`(async () => { const v = Alpine.$data(document.body); v.layout.hidden = []; await v.refresh(); })()`);
   await wait(`p.ids.every(id => !p.panel(id).classList.contains('panel-waiting') && p.panel(id).offsetParent !== null)`);
   const actual = await probe(`[...document.querySelectorAll('[data-panel] .project-select:not(.topic-select)')].filter(e => e.offsetWidth).map(e => e.closest('[data-panel]').dataset.panel).sort()`);
-  check('project selectors cover all 15 panels', JSON.stringify(actual) === JSON.stringify([...ids].sort()), (actual || []).join(', '));
+  check('project selectors cover all 6 panels', JSON.stringify(actual) === JSON.stringify([...ids].sort()), (actual || []).join(', '));
   const initial = await probe(`Object.fromEntries(p.ids.map(id => [id, p.text(id)]))`);
-  const chartRanges = await probe(`Object.fromEntries(['usage-recent', 'usage-history'].map(id =>
+  const chartRanges = await probe(`Object.fromEntries(['usage-recent'].map(id =>
     [id, p.panel(id).querySelector('[aria-label="Range"]').value]))`);
   const scopedCharts = {};
   for (const project of ['', 'home', 'other']) {
@@ -2102,8 +2061,7 @@ async function checkProjects() {
       scoped[project + 'Text'] = await probe(read);
     }
     await probe(`p.change(${key}, '')`);
-    const all = fixtures[id] ? (id === 'efficiency' ? `${read}.includes('7 transcripts')` :
-      `${read}.includes(${JSON.stringify(home)}) && ${read}.includes(${JSON.stringify(other)})`)
+    const all = fixtures[id] ? `${read}.includes(${JSON.stringify(home)}) && ${read}.includes(${JSON.stringify(other)})`
       : `${read} === ${JSON.stringify(initial[id])} && ${chart} === ${JSON.stringify(allCharts[id])}`;
     const reset = await wait(`p.top.value === '' && p.select(${key}).value === '' && ${all}`);
     const differs = fixtures[id] ? scoped.homeText !== scoped.otherText : scopedCharts.home[id] !== scopedCharts.other[id];
@@ -2114,7 +2072,7 @@ async function checkProjects() {
   for (const project of ['other', 'home', '']) {
     await probe(`p.change(null, '${option(project)}')`);
     const expected = project ? Object.fromEntries(Object.entries(fixtures).filter(([, m]) => m)
-      .map(([id, m]) => [id, project === 'home' ? m : [...m].reverse()])) : { ...fixtures, efficiency: ['7 transcripts'] };
+      .map(([id, m]) => [id, project === 'home' ? m : [...m].reverse()])) : fixtures;
     const expression = `((markers, charts) => p.ids.filter(id => p.select(id).value !== '${option(project)}' ||
       p.panel(id).classList.contains('panel-waiting') ||
       (markers[id] ? markers[id].some((marker, i) => p.text(id).includes(marker) !== (!'${project}' || i === 0)) :
@@ -2133,7 +2091,7 @@ async function checkHomeName() {
     question: [...document.querySelectorAll('[data-panel="questions"] .list-group-item')].find(e => e.innerText.includes('Ship it')).innerText,
   })`);
   check('home name in dashboard title, selectors and existing rows',
-    homepage.title.includes('Fixture Home') && homepage.options.length === 16 && homepage.options.every(x => x.includes('Fixture Home')) &&
+    homepage.title.includes('Fixture Home') && homepage.options.length === 7 && homepage.options.every(x => x.includes('Fixture Home')) &&
     homepage.task.includes('Fixture Home') && homepage.question.includes('Fixture Home'), JSON.stringify(homepage).slice(0, 350));
   for (const [panel, button] of [['tasks', '+ Add task'], ['questions', '+ Add question']]) {
     await js(`[...document.querySelectorAll('[data-panel="${panel}"] button')].find(e => e.textContent.trim() === '${button}').click()`);
@@ -2232,8 +2190,6 @@ def _project_files(f):
 	stats = f.stats_rows()
 	for row in stats:
 		row["project_id"] = "other" if row["session"] == "agent-aaa" else "home"
-	stats[1]["activities"] = {"searching fixture": {"calls": 1, "result_tokens": 10, "cost_weight": 400, "seconds": 1}}
-	projects = ("home", "other")
 	lock_path = os.path.join(f.STATE, "master.json")
 	with open(lock_path, encoding="utf-8") as stream:
 		lock = json.load(stream)
@@ -2252,13 +2208,6 @@ def _project_files(f):
 			{"type": "user", "isCompactSummary": True, "parentUuid": "b%d" % i,
 			 "origin": None if i % 6 else {"kind": "plugin", "name": "compact-on-request"}}) + "\n") for i in range(60)) + json.dumps(
 			{"type": "system", "subtype": "compact_boundary", "timestamp": "2026-12-14T10:00:00Z"}) + "\n",
-		os.path.join(f.STATE, "file-locks.json"): json.dumps({
-			p + ".txt": dict(owner=p, pid=os.getpid(), project_id=p) for p in projects}),
-		os.path.join(f.STATE, "command-refusals.json"): json.dumps([
-			dict(project_id=p, agent=p + "-refusal", tool="Read", gate="fixture") for p in projects]),
-		os.path.join(f.STATE, "test-pack-timings.json"): json.dumps([
-			dict(project_id=p, name=p + "-pack", source="local_pack", time=f.utc(-60), duration_s=1, result="passed")
-			for p in projects]),
 	}
 
 
@@ -2293,7 +2242,7 @@ def _run_browser(view_only=False):
 					add_runs(f.ENV["MASTER_LEDGER_FILE"], [
 						dict(project_id=p, provider="claude", agent=job, model=model, result="good", tokens=n)
 						for p, job, model, n in [("home", "t5-eps-job", "claude-sonnet-5-5", 5000), ("other", "t2-beta-job", "claude-opus-5-5", 1000)]])
-					for width in (1280, 390):
+					for width in (1280,):
 						for theme in ("light", "dark"):
 							topic = f"Plan {width} {theme}"
 							out = f.ask(f"Decision for {width} {theme}", "home", topic)[1]
@@ -2479,7 +2428,6 @@ CHECKS = [
 	("dashboard_browser_compactions", _group("compaction history")),
 	("dashboard_browser_fast_copies", _group("fast copies")),
 	("dashboard_browser_save_note", _group("save note")),
-	("dashboard_browser_token_totals", _group("token totals")),
 	("dashboard_browser_limits", _group("limits")),
 	("dashboard_browser_recurring", _group("recurring row")),
 	("dashboard_browser_task_bars", _group("task progress bar")),

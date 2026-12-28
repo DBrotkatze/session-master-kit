@@ -56,7 +56,7 @@ async function page() {
   p.dialog = async (open) => { await p.front(); await p.js(`${APP}.${open}`); await sleep(900); };
   p.close = async () => { await p.js(`${APP}.closeModal()`); await sleep(800); };
   await p.send('Runtime.enable'); await p.send('Page.enable'); await p.send('Network.enable');
-  await p.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 900, deviceScaleFactor: 1, mobile: false });
+  await p.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
   return p;
 }
 
@@ -263,14 +263,14 @@ try {
   });
   await group('P08 layout', async () => {
     await a.load(); await b.load();
-    await a.js(`(() => { ${APP}.toggleHidden ? ${APP}.toggleHidden('activities') : null; })()`);
+    await a.js(`(() => { ${APP}.toggleHidden ? ${APP}.toggleHidden('ledger') : null; })()`);
     await sleep(300);
     await b.front(); await b.js(`${APP}.setOpt('tasks', 'height', 'large')`);
     await b.js(`${APP}.toggleHidden('sqlite')`);
     await sleep(900);
     await a.load();
     const layout = await a.js(`JSON.stringify(${APP}.layout)`), parsed = JSON.parse(layout);
-    check('P08 both pages keep their layout change', parsed.hidden.includes('activities') && parsed.hidden.includes('sqlite') && parsed.opts?.tasks?.height === 'large', layout);
+    check('P08 both pages keep their layout change', parsed.hidden.includes('ledger') && parsed.hidden.includes('sqlite') && parsed.opts?.tasks?.height === 'large', layout);
   });
 } catch (e) {
   console.log('FAIL browser run | ' + e.message);

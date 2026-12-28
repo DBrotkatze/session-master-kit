@@ -369,36 +369,3 @@ def _mcp_load(prov_name, session_id, path):
 			_mcp_tokens_text(measured["tokens"]), _mcp_tokens_text(limit), largest)
 		answer["advice"] = "Switch off the MCP servers this project does not need; the estimate counts tool names, server instructions and always-loaded tool schemas."
 	return answer
-
-
-def _usage_totals(stats_rows, by_provider, pricing):
-	"""Calculate the efficiency panel for the whole instance or a filtered snapshot."""
-	total_in = sum(int(r.get("total_in") or 0) for r in stats_rows)
-	cache_read = sum(int(r.get("cache_read") or 0) for r in stats_rows)
-	total_fresh = sum(int(r.get("fresh") or 0) for r in stats_rows)
-	est_usd = sum(shared.P.estimate_usd(r, pricing) for r in stats_rows)
-	rereads = sum(max(int(c) - 1, 0) for r in stats_rows for c in (r.get("reread") or {}).values())
-	cold_spikes = sum(int(r.get("cold_cache_spikes") or 0) for r in stats_rows)
-	cold_tokens = sum(int(r.get("cold_cache_tokens") or 0) for r in stats_rows)
-
-	native_sessions = sum(r["sessions"] for r in by_provider.values())
-	total_in += sum(r["total_in"] for r in by_provider.values())
-	cache_read += sum(r["cache_read"] for r in by_provider.values())
-	total_fresh += sum(r["fresh"] for r in by_provider.values())
-	est_usd += sum(r["est_usd"] for r in by_provider.values())
-	totals = {
-		"transcripts": native_sessions + sum(1 for r in stats_rows if r.get("kind") != "archive_rollup"),
-		"total_in": total_in,
-		"cache_read": cache_read,
-		"cache_hit_pct": round(cache_read * 100.0 / total_in, 1) if total_in else 0.0,
-		"fresh": total_fresh,
-		"est_usd": round(est_usd, 2),
-		"rereads": rereads,
-		"cold_cache_spikes": cold_spikes,
-		"cold_cache_tokens": cold_tokens,
-	}
-	for r in stats_rows:
-		shared.P.mark_unpriced(totals, shared.P.unpriced(r, pricing))
-	for r in by_provider.values():
-		shared.P.mark_unpriced(totals, r.get("unpriced"))
-	return totals

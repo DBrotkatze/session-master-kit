@@ -20,8 +20,11 @@ def _merged_threads(threads, events):
 			threads[into].setdefault("merged", []).append(source)
 
 
-def _follow_merge(waits, source, into):
-	"""Tasks which wait for the merged question wait for the one it was merged into."""
+def _follow_merge(waits, source, into, answered):
+	"""Tasks which wait for the merged question wait for the one it was merged into. ANSWERED: the questions which have their
+	answer; a wait for one of them is over and stays as it is."""
+	if source in answered:
+		return
 	old, new = "Q%d" % source, "Q%d" % into
 	for tid, (refs, note, date) in list(waits.items()):
 		if old in refs:

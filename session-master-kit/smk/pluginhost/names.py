@@ -197,7 +197,6 @@ OWNER = {
 	"cmd_brief": "smk.cli.agent_commands",
 	"cmd_brief_check_launch": "smk.cli.agent_commands",
 	"cmd_caffeine": "smk.cli.session_commands",
-	"cmd_ci_timings_import": "smk.cli.kit_commands",
 	"cmd_claim": "smk.cli.session_commands",
 	"cmd_close_status": "smk.cli.agent_commands",
 	"cmd_code_agents": "smk.cli.agent_commands",

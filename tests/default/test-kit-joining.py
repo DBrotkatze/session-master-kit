@@ -460,6 +460,24 @@ class Faults(unittest.TestCase):
 
 
 class NextVersion(unittest.TestCase):
+	def test_agent_done_joins_the_patch_of_job_patch_make(self):
+		source = folder({"made.txt": LINES})
+		write(PROJ + "/made.txt", LINES)
+		run("next", "reset")
+		work = os.path.join(T, "work", "made")
+		rc, out = run("agent-add", "--from", "boss", "made", "work", "--status", os.path.join(PROJ, "made.md"), "--work-dir", work)
+		self.assertEqual(rc, 0, out)
+		rc, out = run("job-patch", "base", "made", source)
+		self.assertEqual(rc, 0, out)
+		write(work + "/tree/made.txt", edit(LINES, 5, b"five\n"))
+		for name in ("first.patch", "second.patch"):
+			rc, out = run("job-patch", "make", "made", name)
+			self.assertEqual(rc, 0, out)
+		write(work + "/unchecked.patch", b"")
+		rc, out = run("agent-done", "made")
+		self.assertIn("next: made joined, 1 file(s)", out)
+		run("next", "reset")
+
 	def test_agent_done_joins_and_leaves_out_a_conflict(self):
 		write(PROJ + "/src/a.txt", LINES)
 		for job, line, text in (("first", 5, b"five\n"), ("second", 5, b"other\n")):

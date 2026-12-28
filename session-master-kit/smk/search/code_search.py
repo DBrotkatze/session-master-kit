@@ -54,7 +54,7 @@ from smk.base.errors import KitError
 from smk import readers as READERS
 from smk.base import platform_compat as PC
 from smk.project import folders
-from smk.search import catalog, copy_index, moved, paths, places, queries, scan_pool
+from smk.search import catalog, copy_index, ignored, moved, paths, places, queries, scan_pool
 try:
     import smk_kit_loader as _KL
 except ImportError:
@@ -270,6 +270,7 @@ def find_files(root, stats=None):
     m = data_module()
     dirs = {d.lower() for d in CFG.get("exclude_dirs", DEFAULT_EXCLUDE_DIRS)} | {".git", ".hg", ".svn", folders.TEMP} | ({".state"} if COPY else set())
     excludes = m.source_excludes(CFG) + history_excludes()
+    excludes += ignored.excludes(COPY.main if COPY else root)	# walk_sources asks with paths of the project
     selection = m.source_selection(CFG)
     roots = CFG.get("roots", ["."])
     data = CFG.get("data_files") or {}
@@ -557,7 +558,7 @@ def _index_files(c, a, root, force_root, quiet, paths, limit):
         c.execute("insert or replace into meta values('last_index', ?)", (str(time.time()),))
     a.index_metrics = {"reused": reused, "changed": nf, "removed": len(removed)}
     catalog.update(c, root, PROJECTS.current() if PROJECTS else "home", catalog.settings(CFG, False),
-                   paths, a.index_metrics, snapshot)
+                   paths, a.index_metrics, snapshot, COPY)
     snapshot.finish(paths is None)
     c.commit()
     tot = c.execute("select count(*) from sym").fetchone()[0]

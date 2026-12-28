@@ -145,14 +145,25 @@ def answers_recorded(changes, pid, read=None):
 		mark({n: [_latest(threads[n])] for n in typed if n in threads}, pid)
 
 
-def shown_block(n, printed_messages, size, threads):
+def older_unshown(n, keep, threads):
+	"""(revision, message) of the author messages of question N which hold this session's writes and are older than the last KEEP
+	messages: q-show prints them too."""
+	pid, thread = _session(), threads.get(n)
+	if not pid or not thread:
+		return []
+	first = max(0, len(thread["messages"]) - keep)
+	old = {rev for rev, i in thread.get("author_marks", ()) if i < first}
+	return [(rev, message) for rev, message in _unshown(_record(), threads, n, pid) if rev in old] if old else []
+
+
+def shown_block(n, printed_messages, size, threads, older=()):
 	"""q-show printed SIZE characters in all, with the last PRINTED_MESSAGES messages of question N (None: all of them), taken from THREADS."""
 	thread = threads.get(n)
 	if not thread or size > PRINT_MAX:
 		return
 	_record()	# the baseline covers every question; THREADS may hold this one only
 	first = 0 if printed_messages is None else len(thread["messages"]) - printed_messages
-	revisions = [rev for rev, i in thread.get("author_marks", ()) if i >= first]
+	revisions = [rev for rev, i in thread.get("author_marks", ()) if i >= first] + list(older)
 	if revisions:
 		mark({n: revisions})
 

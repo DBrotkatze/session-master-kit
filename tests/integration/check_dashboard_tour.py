@@ -1,4 +1,4 @@
-"""Headless Chrome check of the dashboard guided tour: every step forward and back, Escape, a hidden panel, two viewports, both themes.
+"""Headless Chrome check of the dashboard guided tour: every step forward and back, Escape, a hidden panel, desktop sizes, both themes.
 
 Chrome is driven over the DevTools protocol by a Node script with no npm packages. Skips without Node, Chrome or the CDN libraries.
 SMK_TOUR_SCREENSHOTS=DIR keeps one picture per step (`WIDTH-THEME-STEP.png`)."""
@@ -85,12 +85,7 @@ async function shot(w, theme, i) {
   const s = await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
   writeFileSync(join(shots, `${w}-${theme}-${String(i).padStart(2, '0')}.png`), Buffer.from(s.result.data, 'base64'));
 }
-async function openMenu(w) {
-  if (w <= 576) await js(`Alpine.$data(document.body).menuOpen || document.querySelector('.menu-toggle').click()`);
-  await sleep(200);
-}
 async function start(w) {
-  await openMenu(w);
   return js(`(() => { const b = document.querySelector('.tour-button'); if (!b || !b.getClientRects().length) return false; b.focus(); b.click(); return true; })()`);
 }
 
@@ -98,7 +93,6 @@ async function tour(w, h, theme) {
   const name = `${w}x${h} ${theme}`;
   if (!await open(w, h, theme)) { check(name + ' page loads', false); return; }
   await js(`window.scrollTo(0, 120)`);
-  await openMenu(w);
   const before = await js(STATE);
   check(name + ' button is shown', await js(`(() => { const b = document.querySelector('.tour-button'); if (!b || !b.getClientRects().length) return false; b.focus(); b.click(); return true; })()`));
   check(name + ' tour card opens', await waitFor(`!!document.querySelector('.tour-card')`, 3000));
@@ -136,7 +130,6 @@ async function tour(w, h, theme) {
 async function buttonLook(w, h, theme) {
   const name = `${w}x${h} ${theme}`;
   if (!await open(w, h, theme)) { check(name + ' page loads', false); return; }
-  await openMenu(w);
   const m = JSON.parse(await js(`(() => {
     const t = document.querySelector('.tour-button'), r = [...document.querySelectorAll('#top .btn')].find(b => b.textContent.trim() === 'Refresh');
     const tb = t.getBoundingClientRect(), rb = r.getBoundingClientRect(), l = t.querySelector('.tour-label'), lr = l.getBoundingClientRect();
@@ -197,10 +190,10 @@ try {
   for (let t = 0; t < 20000 && loads < 1; t += 100) await sleep(100);
   if (!await waitFor(`!!window.Alpine && !!window.bootstrap && !!window.echarts`, 15000)) { console.log('NOCDN libraries did not load'); }
   else {
-    for (const theme of ['dark', 'light']) { await tour(1280, 720, theme); await tour(390, 844, theme); }
-    for (const theme of ['dark', 'light']) for (const [w, h] of [[1280, 720], [800, 720], [390, 844]]) await buttonLook(w, h, theme);
+    for (const theme of ['dark', 'light']) { await tour(1280, 720, theme); }
+    for (const theme of ['dark', 'light']) for (const [w, h] of [[1280, 720], [800, 720]]) await buttonLook(w, h, theme);
     await escapeAndHidden(1280, 720, 'dark');
-    await escapeAndHidden(390, 844, 'light');
+    await escapeAndHidden(1280, 720, 'light');
   }
 } catch (e) {
   console.log('FAIL tour browser run | ' + e.message);
@@ -227,7 +220,7 @@ def _state_digest(root):
 
 
 def _c_tour():
-	"""The tour runs through all steps in both viewports and themes without changing the page state or any state file."""
+	"""The tour runs through all steps in both themes without changing the page state or any state file."""
 	node = shutil.which("node")
 	if not node:
 		return "SKIP", "node not installed"

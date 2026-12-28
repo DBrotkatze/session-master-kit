@@ -86,10 +86,8 @@ async function uiRun() {
     app.taskQuery = 'worksh'; await app.$nextTick();
     const rows = app.tasksMatching(); app.taskQuery = '';
     return rows.length === 1 && rows[0].id === 1 ? '' : rows.map(t => t.id);`);
-  await load(390, 800);
-  await expect('at 390 px the topic selector has its own line and nothing scrolls sideways', `const s = topics().getBoundingClientRect(), p = project().getBoundingClientRect();
-    if (s.top < p.bottom) return ['same line', s.top, p.bottom];
-    return document.documentElement.scrollWidth <= window.innerWidth ? '' : ['sideways', document.documentElement.scrollWidth];`);
+  await expect('nothing scrolls sideways',
+    `return document.documentElement.scrollWidth <= window.innerWidth ? '' : ['sideways', document.documentElement.scrollWidth];`);
 }
 """
 

@@ -918,8 +918,9 @@ def master_name_uses(path):
 	return moved, sorted(n for n in used if n not in known and not n.startswith("__"))
 
 
-def _name_list(items, limit=8):
-	"""Comma list of at most LIMIT items with the number of the rest."""
+def _name_list(items):
+	"""Comma list of at most 8 items with the number of the rest."""
+	limit = 8
 	return ", ".join(items[:limit]) + (" (+%d more)" % (len(items) - limit) if len(items) > limit else "")
 
 

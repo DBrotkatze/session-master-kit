@@ -271,11 +271,6 @@ def cmd_dashboard(name, args):
 	sys.exit(rc)
 
 
-def cmd_ci_timings_import(name, args):
-	"""ci-timings-import JOBS.json [JOBS.json ...]: add exported CI job durations to the dashboard."""
-	_submod("run_history").import_ci(args)
-
-
 def cmd_helper(name, args):
 	"""helper status | ask | index: the optional local helper LLM."""
 	sys.exit(_submod("helper_llm").cli(args, home.CONFIG, home.STATE, home.PROJECT))

@@ -131,12 +131,6 @@ class Restore(unittest.TestCase):
 class Panels(unittest.TestCase):
 	"""Panels of one project, failed collections, database discovery."""
 
-	def test_chats_of_other_projects_are_left_out(self):
-		rows = [dict(source="chat", kind="chat", name=n, project_id=n, devices=[]) for n in ("home", "other")]
-		with mock.patch.object(api_panels, "_chat_rows", return_value=rows):
-			shown = api_panels._panel_processes({"_project_id": "home", "procs": []}, [])["rows"]
-		self.assertEqual([r["name"] for r in shown], ["home"])
-
 	def test_failed_question_collection_is_an_error(self):
 		ledger = mock.Mock()
 		ledger.question_snapshot.side_effect = KitError("damaged")

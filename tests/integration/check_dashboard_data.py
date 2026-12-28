@@ -44,24 +44,19 @@ def check_routes():
 	tasks = D.api("/panels/tasks")
 	assert sorted(t["id"] for t in tasks["open"]) == sorted(int(re.match(r"T(\d+)", s).group(1)) for s in cli["open_tasks"]), "tasks panel differs from --json"
 	assert sorted(q["id"] for q in D.api("/panels/questions")["open"]) == sorted(int(re.match(r"Q(\d+)", s).group(1)) for s in cli["open_questions"]), "questions panel differs"
-	assert [p["name"] for p in D.api("/panels/processes")["rows"]] == [p["name"] for p in cli["procs"]], "processes panel differs from --json"
 	return "PASS", "routes ok, %s" % base
 
 
 def check_totals_recomputed():
-	"""Totals/by_provider/usage windows equal an independent sum over the stats rows; cache hit % and USD add up."""
+	"""The totals by provider and the usage windows equal an independent sum over the stats rows."""
 	snap = D.api_snapshot()
 	rows = _rows()
-	t = snap["totals"]
-	assert t["transcripts"] == len(rows), (t["transcripts"], len(rows))
-	assert t["total_in"] == sum(r["total_in"] for r in rows)
-	assert t["fresh"] == sum(r["fresh"] for r in rows)
-	assert t["cache_read"] == sum(r["cache_read"] for r in rows)
-	assert abs(t["cache_hit_pct"] - round(100.0 * t["cache_read"] / t["total_in"], 1)) <= 0.1, t
 	bp = snap["by_provider"]
-	assert sum(v["sessions"] for v in bp.values()) == t["transcripts"]
-	assert sum(v["fresh"] for v in bp.values()) == t["fresh"] and sum(v["total_in"] for v in bp.values()) == t["total_in"]
-	assert abs(sum(v["est_usd"] for v in bp.values()) - t["est_usd"]) < 0.02, (bp, t["est_usd"])
+	assert sum(v["sessions"] for v in bp.values()) == len(rows), (bp, len(rows))
+	assert sum(v["fresh"] for v in bp.values()) == sum(r["fresh"] for r in rows)
+	assert sum(v["total_in"] for v in bp.values()) == sum(r["total_in"] for r in rows)
+	usd = sum(v["est_usd"] for v in bp.values())
+	assert 0 < snap["usage_windows"]["weekly"]["est_usd"] <= usd + 0.02, (usd, snap["usage_windows"]["weekly"])
 	for name, days in (("daily", 1), ("weekly", 7)):
 		win = [r for r in rows if _age_s(r) <= days * 86400]
 		w = snap["usage_windows"][name]
@@ -69,18 +64,12 @@ def check_totals_recomputed():
 		assert w["total_in"] == sum(r["total_in"] for r in win), name
 		assert w["sessions"] == sum(1 for r in win if r["kind"] == "session"), name
 		assert w["agents"] == sum(1 for r in win if r["kind"].startswith("agent")), name
-	return "PASS", "%d rows, fresh %d" % (len(rows), t["fresh"])
+	return "PASS", "%d rows, fresh %d" % (len(rows), sum(r["fresh"] for r in rows))
 
 
 def check_panels_add_up():
-	"""Task groups, agent rows and the usage windows carry the same token totals; % shares and hour buckets are consistent."""
+	"""The hourly token series have no gaps, and the providers add up to all."""
 	snap = D.api_snapshot()
-	for name, key in (("daily", "daily_tokens"), ("weekly", "weekly_tokens")):
-		fresh = snap["usage_windows"][name]["fresh"]
-		assert sum(g[key] for g in snap["tokens_by_task_group"]) == fresh, (name, "groups vs window")
-		assert sum(a[key] for a in snap["tokens_by_agent"]) == fresh, (name, "agents vs window")
-	usd = sum(g["daily_usd"] for g in snap["tokens_by_task_group"])
-	assert abs(usd - snap["usage_windows"]["daily"]["est_usd"]) < 0.05 * max(1, len(snap["tokens_by_task_group"])), (usd, snap["usage_windows"]["daily"])
 	for key in ("all", "claude", "gemini", "gpt"):
 		series = snap["token_usage_30d_by_provider"][key]
 		assert len(series) == 720, (key, len(series))
@@ -94,9 +83,7 @@ def check_panels_add_up():
 	for field in ("input", "output", "cache_read", "fresh", "requests"):
 		parts = sum(b[field] for p in ("claude", "gemini", "gpt") for b in snap["token_usage_30d_by_provider"][p])
 		assert parts == sum(b[field] for b in allb), "all != sum of providers for " + field
-	g = {x["group"]: x for x in snap["tokens_by_task_group"]}
-	assert sum(x["open"] for x in g.values()) == len(snap["open_tasks"]), "open tasks across groups"
-	return "PASS", "groups/agents/windows agree, 720 hourly buckets"
+	return "PASS", "providers add up, 720 hourly buckets"
 
 
 def check_tasks_questions():
@@ -132,31 +119,11 @@ def check_sanity():
 		assert b["epoch"] <= now, "future bucket"
 	for row in _rows():
 		assert _age_s(row) > -120, "future stats row %s" % row["start"]
-	for panel in ("context", "efficiency", "providers", "task-groups", "agents", "tasks", "questions", "sqlite"):
+	for panel in ("context", "providers", "tasks", "questions", "sqlite"):
 		text = json.dumps(D.api("/panels/" + panel))
 		for token in ("NaN", "Infinity", "undefined", "[object Object]"):
 			assert token not in text, "panel %s shows %r" % (panel, token)
 	return "PASS", "snapshot and API panels clean"
-
-
-def _task_only_totals(project, tooling, generated_at):
-	"""Sum allocations from current revision records when the runner has no usage records."""
-	from smk.base import timefmt
-	from smk.ledger import records, revisions
-	questions = Path(os.environ.get("MASTER_QUESTIONS_FILE") or tooling.get("questions_file", "docs/open-questions.md"))
-	path = Path(project) / (os.environ.get("MASTER_LEDGER_FILE") or tooling.get("ledger_file") or questions.with_name("ledger.jsonl"))
-	now = timefmt.parse_local(generated_at)
-	totals = {"daily": 0, "weekly": 0}
-	for row in records.active(revisions.load(path)):
-		if not isinstance(row, dict) or row.get("kind") != "t" or row.get("event") != "tokens" or not str(row.get("id")).isdigit():
-			continue
-		ts = timefmt.parse_local(row.get("ts"))
-		if ts is not None and now - 7 * 86400 <= ts < now + 60:
-			tokens = int(row.get("tokens") or 0)
-			totals["weekly"] += tokens
-			if ts >= now - 86400:
-				totals["daily"] += tokens
-	return totals
 
 
 def check_live_readonly():
@@ -178,27 +145,11 @@ def check_live_readonly():
 	assert not bad, "bad numbers in live snapshot: " + "; ".join(bad[:8])
 	ids = {int(re.match(r"T(\d+)", s).group(1)) for s in snap["open_tasks"]}
 	assert ids == {t["id"] for t in snap["tasks_detail"]}, "live open tasks vs detail"
-	# A project ledger can retain task allocations even when this machine has no corresponding usage history.
-	task_only = None
-	if not snap["totals"]["transcripts"] and not any(
-			t["measured"]["runs"] or t["estimated"]["rows"] for t in snap["token_totals"].values()):
-		task_only = _task_only_totals(proj, itlib.CONFIG.get("tooling", {}), snap["generated_at"])
-	for name, key in (("daily", "daily_tokens"), ("weekly", "weekly_tokens")):
-		fresh = snap["usage_windows"][name]["fresh"]
-		totals = snap["token_totals"][name]
-		assert fresh == totals["total"] == totals["measured"]["tokens"] + totals["estimated"]["tokens"], (name, fresh, totals)
-		groups = sum(g[key] for g in snap["tokens_by_task_group"])
-		if task_only is None:
-			assert groups == fresh, "live groups %d vs %s window %d" % (groups, name, fresh)
-		else:
-			assert fresh == 0, name
-			assert groups == task_only[name], "live groups %d vs %s ledger %d" % (groups, name, task_only[name])
-		agents = sum(a[key] for a in snap["tokens_by_agent"])
-		assert abs(agents - fresh) <= 0.02 * max(fresh, 1), "live agent rows %d vs %s window %d (> 2 %%)" % (agents, name, fresh)
-	bp = snap["by_provider"]
-	counted = sum(v["sessions"] + v.get("reviews", 0) for v in bp.values())
-	assert counted == snap["totals"]["transcripts"], "live provider sessions %d vs transcripts %d" % (counted, snap["totals"]["transcripts"])
-	return "PASS", "%d open tasks, %d transcripts" % (len(ids), snap["totals"]["transcripts"])
+	day, week = snap["usage_windows"]["daily"], snap["usage_windows"]["weekly"]
+	for key in ("fresh", "total_in"):
+		assert 0 <= day[key] <= week[key], "live %s: daily %s, weekly %s" % (key, day[key], week[key])
+	runs = sum(v["sessions"] + v.get("reviews", 0) for v in snap["by_provider"].values())
+	return "PASS", "%d open tasks, %d provider sessions" % (len(ids), runs)
 
 
 def check_weekly_chart_labels():

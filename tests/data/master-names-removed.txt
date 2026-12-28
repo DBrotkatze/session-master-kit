@@ -7,6 +7,7 @@ _lazy_forwarder # the lazy functions are answered by the facade
 _s # loop variable of the UTF-8 stream setup
 _YN # yes/no flag values of the removed t-check --recheck
 _check_q_ask # q-ask is removed; author questions start in the dashboard
+cmd_ci_timings_import # the command ci-timings-import was removed
 cmd_handover_age # handover-age is removed; claim and procs print the handover lines
 cmd_q_export # q-export is removed; the dashboard writes decision exports
 cmd_q_review # q-review is removed; picture approvals are answered in the dashboard

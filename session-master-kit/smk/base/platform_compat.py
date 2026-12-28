@@ -1041,20 +1041,6 @@ def session_kwargs():
 	return {} if is_windows() else {"start_new_session": True}
 
 
-def worker_command(argv, priority):
-	"""Run a test command and its descendants at background priority in a private group."""
-	kw = group_kwargs()
-	if is_windows():
-		kw["creationflags"] |= subprocess.IDLE_PRIORITY_CLASS
-		return argv, kw
-	prefix = ["nice", "-n", str(priority if PLATFORM == "darwin" else min(priority, 19))]
-	if PLATFORM == "darwin":
-		prefix += ["/usr/sbin/taskpolicy", "-b"]
-	elif PLATFORM.startswith("linux") and shutil.which("ionice"):
-		prefix += ["ionice", "-c3"]
-	return prefix + argv, kw
-
-
 def leave_background():
 	"""macOS: end the background state this process set itself or another one gave it. False when the system refused, so the state may
 	still hold. Elsewhere nothing, True."""
@@ -1068,13 +1054,6 @@ def leave_background():
 	except (OSError, AttributeError, subprocess.SubprocessError):
 		return False
 	return own and given
-
-
-def suspend_worker(proc, freeze):
-	"""Only the target supervisor calls this, with its own unreaped group leader."""
-	if is_windows():
-		raise OSError("process group freeze unavailable, use a checkpoint")
-	os.killpg(proc.pid, signal.SIGSTOP if freeze else signal.SIGCONT)
 
 
 def kill_tree(proc, grace=0):
@@ -2123,18 +2102,6 @@ def keepawake_python_argv(seconds):
 def is_keepawake_cmd(cmd):
 	"""True when the command line CMD belongs to a keep-awake process of the kit."""
 	return any(k in cmd for k in KEEPAWAKE_NAMES)
-
-
-def pid_is_keepawake(pid, start=None):
-	"""True when process PID is running and its command line is one of the kit's keep-awake processes (a stored pid may have been
-	reused by an unrelated process). With START (the recorded start time of the process table) it must also be the same process."""
-	if not pid_running(pid):
-		return False
-	if start:
-		row = process_row(int(pid))
-		return bool(row) and row["start"] == start and is_keepawake_cmd(row["cmd"])
-	cmd = command_line_of(pid)
-	return bool(cmd) and is_keepawake_cmd(cmd)
 
 
 def pid_running(pid):

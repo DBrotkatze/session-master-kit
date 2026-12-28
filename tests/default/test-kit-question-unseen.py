@@ -109,6 +109,16 @@ class UnseenAuthorMessage(unittest.TestCase):
 		self.assertIn("Correction", self.refused(self.ledger.q_write, n, "Again"))
 		self.quiet(self.ledger.q_write, n, "Again")
 
+	def test_show_covers_older_messages(self):
+		"""An author message older than the window of q-show is printed by q-show too, so the next write is not refused."""
+		n = self.author_asks("The very first wish")
+		for i in range(4):
+			with self.dashboard():
+				self.quiet(self.ledger.q_message, n, "Line %d" % i)
+		out = self.show(n)
+		self.assertIn("The very first wish", out)
+		self.reply(n)
+
 	def test_reopen_event_under_the_lock(self):
 		"""The writer refuses a reopen over an author message, the guard for one that arrives after the command's own check."""
 		n = self.question()
@@ -293,13 +303,16 @@ class UnseenAuthorMessage(unittest.TestCase):
 		self.refused(self.reply, k)
 
 	def test_trimmed_show(self):
-		"""q-show counts only the messages it printed."""
+		"""q-show counts only the messages it printed: an older one with no room left stays held."""
 		n = self.question()
-		self.author(n, "Buried")
-		self.author(n, "Newest")
-		with patch.object(sys.modules["smk.ledger.history"], "SHOW_MESSAGES", 1):
-			self.show(n)
-		self.assertIn("Buried", self.refused(self.reply, n))
+		long = "Buried " + "x" * 3900
+		self.author(n, long)
+		self.author(n, long + "too")
+		for i in range(3):
+			self.author(n, "Newest %d" % i)
+		out = self.show(n)
+		self.assertIn("1 more earlier author message", out)
+		self.assertIn("too", self.refused(self.reply, n))
 
 	def test_reopen_done_and_edit(self):
 		"""q-reopen, and q-done when the message arrives under the lock, pass over nothing."""

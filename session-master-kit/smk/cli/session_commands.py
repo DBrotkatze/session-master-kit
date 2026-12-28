@@ -293,8 +293,10 @@ def cmd_disk_use(name, args):
 
 
 def cmd_outside(name, args):
-	"""outside: the work files that lie outside .smk, by size."""
-	disk_use.outside()
+	"""outside [--apply]: the work files that lie outside .smk, and what may go of them."""
+	if args not in ([], ["--apply"]):
+		sys.exit("usage: master.py outside [--apply]")
+	disk_use.outside(bool(args))
 
 
 def cmd_exclude_check(name, args):

@@ -689,7 +689,7 @@ class Dashboard(Base):
 		self.assertEqual(self.titles("/api/v2/tasks?project=Tool+Box"), ["tool task"])
 		self.assertEqual(self.titles("/api/v2/questions/search?q=word&project=Tool+Box", "items"), ["tool word"])
 		self.assertEqual(self.status("/api/v2/panels?ids=tasks,questions&project=Tool+Box")[0], 200)
-		for path in ("/api/v2/inbox?project=Tool+Box", "/api/v2/panels?ids=agents&project=Tool+Box", "/api/v2/panels?ids=sqlite&project=Tool+Box",
+		for path in ("/api/v2/inbox?project=Tool+Box", "/api/v2/panels?ids=sqlite&project=Tool+Box",
 		             "/api/v2/sqlite/consolidations?project=Tool+Box", "/api/v2/panels?ids=usage&project=Tool+Box"):
 			code, body = self.status(path)
 			self.assertEqual(code, 400, path)
@@ -712,12 +712,12 @@ class Dashboard(Base):
 	def test_page_names(self):
 		"""The page's project functions: choices, request parameters, tags, rows, dialog names and topic keys."""
 		out = self.node("""
-const p = page(META, {tasks: {project: 'Tool Box'}, agents: {project: 'Tool Box'}, questions: {project: 'Beta-Site'}, locks: {project: 'Beta-Site'}});
+const p = page(META, {tasks: {project: 'Tool Box'}, sqlite: {project: 'Tool Box'}, questions: {project: 'Beta-Site'}, context: {project: 'Beta-Site'}});
 print({
-  choice: ['tasks', 'agents', 'questions', 'locks'].map(id => p.projectChoice(id)),
-  param: ['tasks', 'agents', 'questions', 'locks'].map(id => p.projectParam(id)),
-  server: ['tasks', 'agents', 'questions', 'locks'].map(id => p.projectParam(id, false, true)),
-  options: [p.projectOptions('tasks').map(x => x.id), p.projectOptions('agents').map(x => x.id), p.projectOptions().length],
+  choice: ['tasks', 'sqlite', 'questions', 'context'].map(id => p.projectChoice(id)),
+  param: ['tasks', 'sqlite', 'questions', 'context'].map(id => p.projectParam(id)),
+  server: ['tasks', 'sqlite', 'questions', 'context'].map(id => p.projectParam(id, false, true)),
+  options: [p.projectOptions('tasks').map(x => x.id), p.projectOptions('sqlite').map(x => x.id), p.projectOptions().length],
   keys: [p.folderKey('Beta-Site'), p.folderKey('Tool Box'), p.folderKey('nothing')],
   display: [p.displayProject('home'), p.displayProject('beta'), p.displayProject('other')],
   tag: [p.projectTag({project_id: 'beta'}), p.projectTag({project: 'Tool Box', project_id: 'home'})],
@@ -744,7 +744,7 @@ print({
 	def test_page_keeps_saved_filters_and_saves_the_folder(self):
 		"""A filter saved by 15.0.0 (folder key, plain or as a digest) names the same project; a changed project takes its folder ID."""
 		out = self.node("""
-const saved = page(META, {tasks: {project: 'beta'}, questions: {project: 'home'}, agents: {project: 'beta'}});
+const saved = page(META, {tasks: {project: 'beta'}, questions: {project: 'home'}, sqlite: {project: 'beta'}});
 const all = page(META, {});
 const digest = page(META, {tasks: {project: {sha256: 'hash:beta'}}});
 const named = page(META, {});
@@ -757,7 +757,7 @@ PROJECT_PANELS.forEach(id => { named.layout.opts[id] = {project: 'Tool Box'}; })
     p.act = async () => ({}); await p.changeQuestionProject({value: name});
     return q.project_id;
   };
-  print({saved: ['tasks', 'questions', 'agents'].map(id => saved.projectChoice(id)), digest: digest.layout.opts.tasks.project,
+  print({saved: ['tasks', 'questions', 'sqlite'].map(id => saved.projectChoice(id)), digest: digest.layout.opts.tasks.project,
     global: [all.globalProject(), named.globalProject()], keys: [await set('Beta-Site'), await set('Tool Box')]});
 })();
 """)

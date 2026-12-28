@@ -20,10 +20,9 @@ import dashfix as F  # noqa: E402
 _D = {}
 # computation -> (module, function) that does it
 WORK = {"collect": ("snapshot", "_collect_snapshot"), "hourly": ("metrics_hourly", "_collect_hourly_tokens_24h"),
-        "events": ("metrics_usage_rows", "_store_usage_events"), "context": ("metrics_usage_rows", "_activity_ranges"),
+        "events": ("metrics_usage_rows", "_store_usage_events"),
         "settings": ("settings", "_read_general_settings"), "sqlite": ("metrics_sqlite", "_collect_sqlite_stats"), "notes": ("snapshot_parts", "_collect_improvement_notes_detail"),
         "self_test": ("snapshot_parts", "_provider_self_test"), "views": ("snapshot", "project_snapshot")}
-WORK["activities"] = WORK.pop("context")
 
 
 def mods():
@@ -146,11 +145,9 @@ def differences(a, b, path=""):
 
 
 ALLOWED = {
-	"tasks": set(), "questions": set(), "processes": set(), "locks": set(), "ledger": set(), "projects": set(), "refusals": set(),
-	"test-timings": set(), "sqlite": {"sqlite", "settings"}, "context": {"collect", "hourly", "events"},
-	"models": {"collect", "events"}, "activities": {"collect", "events", "activities"}, "usage:24h:all": {"collect", "hourly", "events"},
-	"task-groups": {"collect", "hourly", "events"}, "agents": {"collect", "hourly", "events"}, "providers:strip": {"collect", "settings"},
-	"efficiency": {"collect", "hourly", "events"}, "notes": {"collect", "notes", "settings", "self_test"},
+	"tasks": set(), "questions": set(), "ledger": set(), "projects": set(), "sqlite": {"sqlite", "settings"},
+	"context": {"collect", "hourly", "events"}, "models": {"collect", "events"}, "usage:24h:all": {"collect", "hourly", "events"},
+	"providers:strip": {"collect", "settings"}, "notes": {"collect", "notes", "settings", "self_test"},
 	"providers": {"collect", "hourly", "events", "settings", "self_test"},
 }
 
@@ -183,7 +180,7 @@ def check_the_strip_shows_the_same_providers():
 def check_a_narrow_result_is_not_served_for_a_wider_request():
 	with Ran() as ran:
 		panels("models")
-		found = panels("activities")["activities"]
+		found = panels("usage:24h:all")["usage:24h:all"]
 		assert not found.get("error") and ran.names.count("collect") == 2, ran.names
 
 

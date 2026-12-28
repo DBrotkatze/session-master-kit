@@ -6,7 +6,7 @@ from pathlib import Path
 
 from smk.dashboard import question_search, shared
 from smk.project.folders import list_excludes
-from smk.search import helper_llm
+from smk.search import helper_llm, ignored
 
 _BATCH_BUDGET = 15.0
 
@@ -40,7 +40,7 @@ def similar_questions(key, ids):
 			continue
 		messages = [m["text"] for m in thread["messages"] if not m.get("notice")] or [""]
 		passages[n] = [text for text, _ in question_search.passages(thread.get("title", ""), thread.get("topic", ""), [messages[0], messages[-1]])]
-	ids = set(ids) & passages.keys()
+	ids = {threads[n].get("merged_into", n) for n in ids if n in threads} & passages.keys()	# a merge changes the list of the question merged into
 	if not ids:
 		return
 	texts = list(dict.fromkeys(text for rows in passages.values() for text in rows))
@@ -65,10 +65,11 @@ def doc_texts(progress=None):
 	record = getattr(shared.M, "PROJECT_RECORD", None)
 	lists = list_excludes("home", record) if record else None
 	files = []
+	skipped = ignored.skipper(str(root))
 	if not docs.is_symlink() and docs.is_dir():
 		for path in docs.rglob("*.md"):
 			rel = path.relative_to(root).as_posix()
-			if not rel.startswith(exclude) and not (lists and re.search(lists, rel)) and not path.is_symlink() and path.is_file():
+			if not rel.startswith(exclude) and not (lists and re.search(lists, rel)) and not skipped(rel) and not path.is_symlink() and path.is_file():
 				files.append((path, rel))
 	if progress:
 		progress(0, len(files))

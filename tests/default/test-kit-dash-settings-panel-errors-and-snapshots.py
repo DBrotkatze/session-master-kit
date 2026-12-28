@@ -97,13 +97,13 @@ def panel_failed(entry):
 for rel, txt in (("session-stats.jsonl", '{"provider": 5, "start": 5, "fresh": "x"}\n'),
                  ("general-settings.json", '{"enabled_providers": 5}')):
 	with F.changed_files({os.path.join(F.STATE, rel): txt}):
-		status, _, raw = F.request("/api/v2/panels?ids=efficiency,providers")
+		status, _, raw = F.request("/api/v2/panels?ids=usage,providers")
 		body = json.loads(raw)
 		panels = body["data"]["panels"]
-		ok(status == 200 and body["ok"] is True and set(panels) == {"efficiency", "providers"}
+		ok(status == 200 and body["ok"] is True and set(panels) == {"usage", "providers"}
 		   and all(panel_failed(entry) for entry in panels.values()), "D6 %s: each requested panel reports the failure" % rel)
-		# a panel is computed only from what it needs: efficiency does not read the settings
-		status, _, raw = F.request("/api/v2/panels/" + ("providers" if rel == "general-settings.json" else "efficiency"))
+		# a panel is computed only from what it needs: usage does not read the settings
+		status, _, raw = F.request("/api/v2/panels/" + ("providers" if rel == "general-settings.json" else "usage"))
 		body = json.loads(raw)
 		ok(status == 500 and body["ok"] is False and body["error"]["code"] == "internal_error",
 		   "D6 %s: single panel returns HTTP 500 with a JSON error" % rel)
@@ -206,17 +206,17 @@ V2 = D.api_v2 if hasattr(D, "api_v2") else load(os.path.join(F.KIT, "dashboard_a
 if V2.D is None:
 	V2.bind(D.__dict__)
 real_live_snapshot = V2._live_snapshot
-real_panel, real_locks, real_snapshot = V2._PANEL_BY_ID["tasks"], V2._PANEL_BY_ID["locks"], V2._snapshot
+real_panel, real_locks, real_snapshot = V2._PANEL_BY_ID["tasks"], V2._PANEL_BY_ID["ledger"], V2._snapshot
 V2._live_snapshot = V2._snapshot = lambda: {"generated_at": "x"}
 V2._PANEL_BY_ID["tasks"] = lambda snap, args: 1 // 0
-V2._PANEL_BY_ID["locks"] = lambda snap, args: {"rows": []}
+V2._PANEL_BY_ID["ledger"] = lambda snap, args: {"rows": []}
 try:
-	got = V2.get_panels({}, {"ids": ["tasks,locks"]})["panels"]
-	ok(panel_failed(got["tasks"]) and got["locks"]["data"] == {"rows": []} and "error" not in got["locks"],
+	got = V2.get_panels({}, {"ids": ["tasks,ledger"]})["panels"]
+	ok(panel_failed(got["tasks"]) and got["ledger"]["data"] == {"rows": []} and "error" not in got["ledger"],
 	   "D6 a panel that raises gets an error entry, the other panel still answers")
 except Exception as ex:
 	ok(False, "D6 a panel that raises gets an error entry (%s)" % ex)
-V2._PANEL_BY_ID["tasks"], V2._PANEL_BY_ID["locks"], V2._snapshot = real_panel, real_locks, real_snapshot
+V2._PANEL_BY_ID["tasks"], V2._PANEL_BY_ID["ledger"], V2._snapshot = real_panel, real_locks, real_snapshot
 V2._live_snapshot = real_live_snapshot
 
 # ---- D24: a read that started before a write does not keep its old snapshot ----
@@ -263,9 +263,9 @@ V2._invalidate()
 V2.SNAPSHOT_MAX_AGE_S = float("inf")
 live = V2.get_panels({}, {"ids": [",".join(V2.LIVE_PANELS)]})["panels"]
 ok(calls == ["ps", "live"] and all("data" in live[p] for p in V2.LIVE_PANELS), "T274 the live panels read no transcript and record no statistics (calls: %s)" % calls)
-full = V2.get_panels({}, {"ids": [",".join(V2.LIVE_PANELS + ("efficiency", "providers"))]})["panels"]
-ok(calls.count("live") == calls.count("ps") == 1 and calls.count("stats") == 1 and "data" in full["efficiency"], "T274 the statistics request reuses the live part just read (calls: %s)" % calls)
-ok(all(full[p]["version"] == live[p]["version"] for p in ("tasks", "questions", "locks")), "T274 both requests show the same tasks, questions and file locks")
+full = V2.get_panels({}, {"ids": [",".join(V2.LIVE_PANELS + ("usage", "providers"))]})["panels"]
+ok(calls.count("live") == calls.count("ps") == 1 and calls.count("stats") == 1 and "data" in full["usage"], "T274 the statistics request reuses the live part just read (calls: %s)" % calls)
+ok(all(full[p]["version"] == live[p]["version"] for p in ("tasks", "questions")), "T274 both requests show the same tasks and questions")
 V2._invalidate()
 V2.get_panels({}, {"ids": ["tasks"]})
 ok(calls.count("live") == 2, "T274 a write drops the reused live part")

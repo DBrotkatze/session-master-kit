@@ -761,8 +761,9 @@ def _ownerless_processes():
 	return out
 
 
-def _some(items, limit=8):
-	"""Return ITEMS as a comma list with at most LIMIT entries."""
+def _some(items):
+	"""Return ITEMS as a comma list with at most 8 entries."""
+	limit = 8
 	return ", ".join(str(i) for i in items[:limit]) + (" ... (+%d)" % (len(items) - limit) if len(items) > limit else "")
 
 

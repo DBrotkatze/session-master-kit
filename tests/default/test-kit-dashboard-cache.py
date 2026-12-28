@@ -72,7 +72,7 @@ def test_snapshot_with_cache_equals_without():
 def test_changed_file_gives_new_data_same_size_new_mtime():
 	"""window_breakdowns reads session-stats.jsonl: a same-size edit with a new mtime shows on the next read; restoring it too."""
 	stats = os.path.join(F.STATE, "session-stats.jsonl")
-	before = snap(True)["tokens_by_agent"]
+	before = snap(True)["usage_windows"]
 	old = open(stats, encoding="utf-8").read()
 	st = os.stat(stats)
 	assert '"fresh": 10000,' in old
@@ -82,14 +82,14 @@ def test_changed_file_gives_new_data_same_size_new_mtime():
 		with open(stats, "w", encoding="utf-8") as f:
 			f.write(new)
 		os.utime(stats, ns=(st.st_atime_ns, st.st_mtime_ns + 7_000_000_000))
-		after = snap(True)["tokens_by_agent"]
+		after = snap(True)["usage_windows"]
 		assert after != before, "same size + new mtime was not seen"
-		assert after == snap(False)["tokens_by_agent"]
+		assert after == snap(False)["usage_windows"]
 	finally:
 		with open(stats, "w", encoding="utf-8") as f:
 			f.write(old)
 		os.utime(stats, ns=(st.st_atime_ns, st.st_mtime_ns + 9_000_000_000))
-	assert snap(True)["tokens_by_agent"] == before
+	assert snap(True)["usage_windows"] == before
 
 
 def test_deleted_file_changes_the_key():

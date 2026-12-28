@@ -17,46 +17,37 @@ from smk.upkeep import perf
 
 PANELS = (
 	("context", "Context window", api_panels._panel_context),
-	("efficiency", "Efficiency", api_panels._panel_efficiency),
 	("providers", "Providers", api_panels._panel_providers),
 	("usage", "Token usage", api_panels._usage),
-	("task-groups", "Tokens by task group", api_panels._panel_task_groups),
-	("agents", "Tokens by agent", api_panels._panel_agents),
-	("activities", "Activities", api_panels._panel_activities),
 	("tasks", "Tasks", api_panels._panel_tasks),
 	("questions", "Open questions", api_panels._panel_questions),
 	("notes", "Self-improvement notes", api_panels._panel_notes),
 	("models", "Agent results by model", lambda snap, args: {"rows": snap.get("model_feedback") or []}),
-	("processes", "Processes", api_panels._panel_processes),
-	("locks", "File locks", api_panels._panel_locks),
 	("sqlite", "SQLite", api_panels._panel_sqlite),
-	("refusals", "Safety refusals by agent", api_panels._panel_refusals),
-	("test-timings", "Test and CI durations", api_panels._panel_test_timings),
 	("ledger", "Ledger", lambda snap, args: {"files": snap.get("ledger_metrics") or []}),
 	("projects", "Projects", projects_panel.panel),
 	("speed", "Speed", lambda snap, args: perf.view(shared.M.STATE, *perf.settings(shared.M.CONFIG))),
 )
 _PANEL_BY_ID = {pid: fn for pid, _title, fn in PANELS}
-LIVE_PANELS = ("context", "tasks", "questions", "processes", "locks", "refusals", "speed", "test-timings", "ledger", "projects")
-_VIEW_PANELS = (set(_PANEL_BY_ID) - {"usage"}) | {"usage-recent", "usage-history", "task-loop", "queue"}
+LIVE_PANELS = ("context", "tasks", "questions", "speed", "ledger", "projects")
+_VIEW_PANELS = (set(_PANEL_BY_ID) - {"usage"}) | {"usage-recent", "task-loop", "queue"}
+# Panels of older versions: a saved layout may still name them; they are left out without a report.
+_RETIRED_PANELS = {"task-groups", "agents", "efficiency", "activities", "refusals", "test-timings", "processes", "locks", "usage-history"}
 _PROJECT_PANELS = _VIEW_PANELS - {"providers", "notes", "ledger", "task-loop", "projects", "speed", "queue"}
 _VIEW_OPTIONS = {
 	"height": ("small", "medium", "large", "extra_large"), "wide": bool, "limit": int,
-	"sortBy": ("weekly", "daily", "group", "agent", "provider", "est_usd", "fresh", "total_in", "sessions",
+	"sortBy": ("provider", "est_usd", "fresh", "total_in", "sessions",
 	           "bytes", "avg_ms", "queries", "rows", "name"),
 }
 _USAGE_VIEW_OPTIONS = {"range": tuple(row[0] for row in api_core.USAGE_RANGES), "provider": "providers", "mode": ("fresh", "all")}
 _PANEL_VIEW_OPTIONS = {
 	"context": {"subagentsLimit": int, "inboxLimit": int, "showSubagents": bool},
-	"efficiency": {"showDetails": bool, "showColdCache": bool},
 	"providers": {"showAll": bool, "settingsOpen": bool, "showUsage": bool},
-	"usage-recent": _USAGE_VIEW_OPTIONS, "usage-history": _USAGE_VIEW_OPTIONS,
-	"activities": {"range": ("24h", "7d", "30d", "all"), "model": "digest"},
+	"usage-recent": _USAGE_VIEW_OPTIONS,
 	"tasks": {"group": ("active", "blocked", "question", "waiting", "paused", "prerelease", "all"),
 	          "onlyProvider": "providers", "showRecent": bool, "recentOpen": bool, "recentLimit": int, "hidePaused": bool, "onlyBookmarks": bool,
 	          "onlyJoint": bool},
 	"questions": {"onlyBookmarks": bool, "topic": "digest"},
-	"processes": {"runningOnly": bool, "doneOpen": bool},
 	"speed": {"shown": bool},
 }
 
@@ -86,17 +77,19 @@ def _clean_view(settings):
 	"""Return the valid settings and the JSON Pointers of rejected entries."""
 	dropped = []
 
-	def fields(obj, path, validate):
-		"""Keep valid keys, including explicitly empty objects used to reset settings."""
+	def fields(obj, path, validate, retired=frozenset()):
+		"""Keep valid keys, including explicitly empty objects used to reset settings. Keys in RETIRED are left out without a report."""
 		if not isinstance(obj, dict):
 			dropped.append(path)
 			return None
 		result = {}
 		for key, value in obj.items():
+			if key in retired:
+				continue
 			child = validate(key, value, _view_pointer(path, key))
 			if child is not None:
 				result[key] = child
-		return result if result or not obj else None
+		return result if result or not set(obj) - retired else None
 
 	def option(rule, value, path):
 		"""Keep a typed option or record its path."""
@@ -124,16 +117,16 @@ def _clean_view(settings):
 			if isinstance(panel, str) and panel in _VIEW_PANELS and panel not in seen:
 				ids.append(panel)
 				seen.add(panel)
-			else:
+			elif not (isinstance(panel, str) and panel in _RETIRED_PANELS):
 				dropped.append(_view_pointer(path, index))
-		return ids if ids or not value else None
+		return ids if ids or all(isinstance(panel, str) and panel in _RETIRED_PANELS for panel in value) else None
 
 	def layout_field(key, value, path):
 		"""Validate one collection or setting inside a layout."""
 		if key in ("order", "hidden"):
 			return panel_ids(value, path)
 		if key == "opts":
-			return fields(value, path, panel_options)
+			return fields(value, path, panel_options, _RETIRED_PANELS)
 		return option(int if key == "refresh" else None, value, path)
 
 	def view_field(key, value, path):
@@ -190,7 +183,7 @@ def sqlite_probe(probes, project):
 
 
 # Their numbers cannot be told apart in the page: the answer carries one variant per project. The other panels' rows carry `project_id`.
-PER_PROJECT_PANELS = {"efficiency", "usage", "task-groups", "agents", "activities", "models", "sqlite"}
+PER_PROJECT_PANELS = {"usage", "models", "sqlite"}
 
 
 def project_data(snap, ids, ctx):

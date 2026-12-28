@@ -89,7 +89,6 @@ TOOLING = {
 	"build_check": None,	# 9.6.0: argv whose exit 1 = build stale, e.g. ["python3", "-I", "session-master-kit/build-stale.py", "--src", "src", "--out", "build"]
 	"build_cmd": None,	# 9.6.0: how to compile, shown in the "compile now" hint
 	"pitfalls": [
-		"PITFALL: source edits go through the Edit tool (keeps line endings and exact bytes); scripted rewrites (python/sed) only for byte-safe data files: an inline rewrite can silently damage source code.",
 		"PITFALL: never wait for a process with `pgrep -f PATTERN` inside a `bash -c`/zsh command line: the waiting shell matches itself. Wait on a PID, or ask the master for `master.py after-demo`.",
 		"Never open a visible window or demo; only the master shows things to the user.",
 		"Never build into the shared output folder; only into your own.",

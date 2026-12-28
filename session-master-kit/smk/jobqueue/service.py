@@ -666,6 +666,8 @@ def serve():
 	stop = threading.Event()
 	for name in ("SIGTERM", "SIGINT"):
 		signal.signal(getattr(signal, name), lambda *a: stop.set())
+	if hasattr(signal, "SIGHUP"):
+		signal.signal(signal.SIGHUP, signal.SIG_IGN)	# the end of the program which hosted the master is no stop order
 	try:
 		owner = json.loads(os.environ.get("SESSION_MASTER_SERVICE_OWNER") or "null")
 	except ValueError:
@@ -708,6 +710,7 @@ def serve():
 				dispatch(workers, cfg, _agents(starter, agents))
 				store.write("machines.json", {"at": time.time(), "machines": {n: w.look for n, w in workers.items() if n != starts.PLACE}})
 				agent_job.deliver()
+				starts.seen_master()	# how long a master has been away counts from here
 			except (OSError, KitError, ValueError) as ex:	# a busy, unwritable or damaged file: the next look tries again
 				print("%s %s" % (timefmt.format_local(), ex), flush=True)
 			for w in workers.values():

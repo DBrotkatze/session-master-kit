@@ -259,16 +259,37 @@ class Services(unittest.TestCase):
 		self.assertIn("service fake: running pid %d" % pid, out)
 		self.assertIn("= this master", out)
 
-	def test_former_master_restarted(self):
-		"""A program started under a former master is restarted from the new master session."""
+	def former(self):
+		"""The started program, now recorded for a former master; -> its pid."""
 		self.claim()
-		old_pid = self.fake_rec()["pid"]
 		rec = self.fake_rec()
 		rec["owner"] = {"name": "OLD", "fence": 1, "pid": self.old.pid, "lstart": self.lstart(self.old.pid)}
 		self.put_fake(**rec)
+		return rec["pid"]
+
+	def test_former_master_adopted(self):
+		"""A program of this kit version goes on under the new master."""
+		pid = self.former()
+		line = self.claim("M2")
+		self.assertIn("running (pid %d), adopted for this session" % pid, line)
+		self.assertEqual(self.fake_rec()["pid"], pid)
+		self.assertEqual(self.fake_rec()["starts"], 1)
+		self.assertTrue(self.alive(pid))
+		self.assertIn("owned by this session", self.claim("M2"))
+		code, out = self.run_k("procs")
+		self.assertIn("= this master", out)
+
+	def test_other_version_restarted(self):
+		"""A program started by another kit version is restarted from the new master session."""
+		old_pid = self.former()
+		path = os.path.join(self.state, "services.json")
+		with open(path) as f:
+			recs = json.load(f)
+		recs["fake"]["kit"] = "0.0.1"
+		with open(path, "w") as f:
+			json.dump(recs, f)
 		line = self.claim("M2")
 		self.assertIn("restarted for this session (pid %d ->" % old_pid, line)
-		self.assertIn("was OLD (fence #1)", line)
 		rec = self.fake_rec()
 		self.assertNotEqual(rec["pid"], old_pid)
 		self.assertEqual((rec["owner"]["name"], rec["owner"]["pid"]), ("M2", self.master_pid()))

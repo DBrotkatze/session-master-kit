@@ -218,7 +218,7 @@ rc, out, err = run("brief", "plugjob", "--model", "sonnet", "--no-register")
 bp = os.path.join(P, "session-master-kit", "briefs", "plugjob.md")
 bt = open(bp, encoding="utf-8").read() if os.path.exists(bp) else ""
 ok("- PLUGIN PITFALL for plugjob (sonnet)" in bt, "brief_pitfalls lines appended to the brief PITFALLS")
-ok("Edit tool" in bt, "built-in pitfalls kept")
+ok("PITFALL: never wait for a process" in bt and "Edit tool" not in bt, "built-in pitfalls kept")
 # ---- hook decisions
 def hook(tool, inp):
 	"""Pipe a PreToolUse payload for TOOL and INP into `master.py hook`; return the result."""

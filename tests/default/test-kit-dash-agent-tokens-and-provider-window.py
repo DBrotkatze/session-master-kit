@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline test: tokens-by-agent rows (other row, model alias merge, job names, no <synthetic>) and the provider 7d window."""
+"""Offline test: the provider 7d window of the quota."""
 
 import atexit
 import shutil
@@ -10,7 +10,6 @@ import sys
 import tempfile
 import time
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-import ledger_fixture as lf
 import kit as tkit  # noqa: E402  (shared test helper)
 sys.path.pop(0)
 
@@ -41,31 +40,6 @@ if hasattr(M, "bind_reporting"):
 PQ = _load("dashfixb_pq", "session-master-kit/provider_quota.py")
 
 NOW = time.time()
-TS = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(NOW - 600))
-LEDGER = [{"time": TS, "agent": "t1-job-a-20261214", "tokens": 100, "model": "opus", "kind": "?", "seconds": 5},
-          {"time": TS, "agent": "t2-job-b-20261214", "tokens": 200, "model": "claude-opus-5-5", "kind": "?", "seconds": 5}]
-LEDGER += [{"time": TS, "agent": f"x{i}", "tokens": 10 + i, "model": "sonnet", "kind": f"k{i}", "seconds": 1} for i in range(55)]
-lf.add_runs(os.environ["MASTER_LEDGER_FILE"], LEDGER)
-START = time.strftime("%Y-%m-%dT%H:%M", time.gmtime(NOW - 300))
-STATS = [{"file": "agent-a.jsonl", "provider": "claude", "kind": "agent:Do thing:opus", "model": "claude-opus-5-5", "start": START, "fresh": 500},
-         {"file": "s.jsonl", "provider": "claude", "kind": "session", "model": "<synthetic>", "start": START, "fresh": 999}]
-ROWS = DM._collect_window_breakdowns(STATS)["by_agent"]
-
-
-def test_other_row_and_job_names():
-	"""Rows beyond the top 50 are summed in an "other" row; kind "?" is replaced by the job name."""
-	assert len(ROWS) == 51 and ROWS[-1]["agent"].startswith("other"), ROWS[-1]
-	assert not any(r["agent"] == "?" for r in ROWS), ROWS
-	assert any(r["agent"] == "t1-job-a-20261214" for r in ROWS) or ROWS[-1]["weekly_tokens"] > 0
-	total = sum(r["weekly_tokens"] for r in ROWS)
-	assert total == sum(r["tokens"] for r in LEDGER) + 500, total
-
-
-def test_model_alias_merged_and_synthetic_skipped():
-	"""One model id per agent row (alias opus folded into claude-opus-5-5); <synthetic> and the model suffix of the label are gone."""
-	assert not any(r["model"] == "<synthetic>" for r in ROWS), ROWS
-	assert not any(r["model"] == "opus" for r in ROWS), ROWS
-	assert any(r["agent"] == "claude (agent:Do thing)" for r in ROWS), [r["agent"] for r in ROWS][:5]
 
 
 def test_provider_window_uses_row_start():

@@ -410,6 +410,20 @@ def _done_evidence(a):
 		               "--force; for a job that did not deliver, --result bad or partial." % (a.name, "; ".join(missing)))
 
 
+def _done_patch(a):
+	"""Refuse to close a job whose patch hand-over is not in order (before its work folder goes). Skipped like the evidence check."""
+	entry = a.reg[-1] if a.reg else {}
+	if a.handoff or a.force or a.result in ("bad", "partial") or not entry.get("work_dir"):
+		return
+	if entry.get("status") and re.match(r"STATUS: (FAILED|HANDOFF|BLOCKED)\b",
+	                                    PC.latest_agent_status(status_files.status_abspath(entry), decorated=True) or ""):
+		return
+	why = signals.patch_problem(entry.get("agent") or a.name, entry["work_dir"])
+	if why:
+		raise KitError("agent-done %s: patch refused: %s. Then repeat agent-done; after your own check --force closes it, "
+		               "--result bad or partial for a job that did not deliver." % (a.name, why))
+
+
 def agent_done(name, tokens=None, model=None, kind=None, task=None, seconds=None, duration_ms=None, files=None, plus=None, minus=None, assets=None, result=None, rework=None, note=None, *, stats=True, run_id=None, force=False):
 	"""task (10.2.0): "N[,N]" task numbers; explicit wins, else the tasks of the registry entry (agent-add/brief --task). With known
 	tokens or time, every linked task gets a "tokens" event in the tasks ledger (task_tokens_add). Time (10.2.0): --seconds /
@@ -419,6 +433,7 @@ def agent_done(name, tokens=None, model=None, kind=None, task=None, seconds=None
 	_done_parse(a)
 	_done_registry(a)
 	_done_evidence(a)
+	_done_patch(a)
 	_done_tokens(a)
 	if not a.run_id and a.reg:	# an unregistered name is recorded under the guard, after the registry is checked
 		_done_record(a)

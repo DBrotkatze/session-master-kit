@@ -25,10 +25,10 @@ def _edit(path, old, new):
 
 
 def _slow_fixture():
-	"""A fixture of its own whose File locks panel takes 1.5 s, with a 2 s "minute", a warning after 8 s and a limit of 1 s."""
+	"""A fixture of its own whose Questions panel takes 1.5 s, with a 2 s "minute", a warning after 8 s and a limit of 1 s."""
 	D.stop()
 	f = D.fixture()
-	_edit(os.path.join(f.KIT, "smk", "dashboard", "api_panels.py"), "def _panel_locks(snap, _args):\n", "def _panel_locks(snap, _args):\n\ttime.sleep(1.5)\n")
+	_edit(os.path.join(f.KIT, "smk", "dashboard", "api_panels.py"), "def _panel_questions(snap, _args):\n", "def _panel_questions(snap, _args):\n\ttime.sleep(1.5)\n")
 	perf = os.path.join(f.KIT, "smk", "upkeep", "perf.py")
 	_edit(perf, "MINUTE = 60.0", "MINUTE = 2.0")
 	_edit(perf, "WARN_AFTER = 600", "WARN_AFTER = 8")
@@ -65,21 +65,21 @@ def _server():
 		server = D.api("/meta")["server_id"]
 		end = time.time() + 45
 		while time.time() < end and not _posts(f):
-			D.api("/panels?ids=locks,tasks")
-			assert _post({"server_id": server, "page": "0123abcd", "refresh": [1600], "timeouts": {"locks": 1}}) == 200
+			D.api("/panels?ids=questions,tasks")
+			assert _post({"server_id": server, "page": "0123abcd", "refresh": [1600], "timeouts": {"questions": 1}}) == 200
 		posts = _posts(f)
-		assert len(posts) == 1 and "Dashboard slow" in posts[0] and "locks (95th percentile 1.5 s)" in posts[0], "warning: %s" % posts
+		assert len(posts) == 1 and "Dashboard slow" in posts[0] and "questions (95th percentile 1.5 s)" in posts[0], "warning: %s" % posts
 		time.sleep(3)
-		rows = [r for r in _rows(f) if "locks" in r["s"]]
-		assert rows and max(r["s"]["locks"][4] for r in rows) >= 1500, "log: no slow locks line"
+		rows = [r for r in _rows(f) if "questions" in r["s"]]
+		assert rows and max(r["s"]["questions"][4] for r in rows) >= 1500, "log: no slow questions line"
 		code, out = f.cli("perf")
-		line = next((ln for ln in out.splitlines() if ln.startswith("locks ")), "")
+		line = next((ln for ln in out.splitlines() if ln.startswith("questions ")), "")
 		assert code == 0 and "1.5" in line and "Time-outs:" in out, "report: %s" % out[-900:]
 		got = json.loads(f.cli("perf", "--json", check=True)[1])["period"]
-		assert got["panels"][0]["name"] == "locks" and got["timeouts"] >= 1 and got["server"]["rss_mb"], got["panels"][:2]
+		assert got["panels"][0]["name"] == "questions" and got["timeouts"] >= 1 and got["server"]["rss_mb"], got["panels"][:2]
 		time.sleep(2)
 		speed = D.api("/panels?ids=speed")["panels"]["speed"]["data"]
-		assert speed["rows"][0]["name"] == "locks" and speed["timeouts"] >= 1, speed
+		assert speed["rows"][0]["name"] == "questions" and speed["timeouts"] >= 1, speed
 		return "warned: " + posts[0]
 	finally:
 		D.stop()
@@ -99,8 +99,8 @@ async function uiRun() {
   check('speed the first load is measured', await js(`measured.on && measured.gotData && measured.first.length === 1`) === true, JSON.stringify(await js(`measured`)));
   await waitFor(`measured.all.length === 1`, 15000);
   check('speed all panels filled is measured', await js(`measured.all.length === 1`) === true, JSON.stringify(await js(`[measured, ${page}.seq, ${page}.online, ${page}.timedOut, performance.now()]`)));
-  await js(`${page}.load(['locks'], 'probe', 1)`);
-  check('speed a time-out of the page is counted', await js(`measured.timeouts.locks >= 1`) === true, JSON.stringify(await js(`measured.timeouts`)));
+  await js(`${page}.load(['questions'], 'probe', 1)`);
+  check('speed a time-out of the page is counted', await js(`measured.timeouts.questions >= 1`) === true, JSON.stringify(await js(`measured.timeouts`)));
   await js(`setTimeout(() => { throw new TypeError('private words'); })`);
   await sleep(300);
   const errorRows = await js(`measured.errors`);
@@ -109,10 +109,10 @@ async function uiRun() {
   check('speed the bundle is taken and emptied', await js(`measured.errors.length === 0 && Object.keys(measured.timeouts).length === 0`) === true);
   await sleep(3000);	// a "minute" of the server
   await js(`${page}.refresh()`);
-  check('speed the slow panel stands first', await waitFor(`${panel}.querySelector('tbody tr td')?.textContent === 'locks'`, 20000),
+  check('speed the slow panel stands first', await waitFor(`${panel}.querySelector('tbody tr td')?.textContent === 'questions'`, 20000),
     JSON.stringify(await js(`${panel}.textContent.replace(/\\s+/g, ' ')`)));
   const shots = process.env.SMK_PERF_SCREENSHOTS;
-  for (const [w, h] of [[1280, 900], [390, 800]]) {
+  for (const [w, h] of [[1280, 900]]) {
     await send('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 1, mobile: false });
     for (const theme of ['dark', 'light']) {
       await js(`(() => { const d = ${page}; if (d.theme !== '${theme}') d.toggleTheme(); ${panel}.scrollIntoView(); })()`);
@@ -147,7 +147,7 @@ def _browser():
 		bad = [r for r in rows if r.startswith("FAIL")]
 		assert not err and not bad, "%s %s" % (err, "; ".join(bad)[:900])
 		sent = [r["p"] for r in _rows(f) if "p" in r]
-		assert any(p.get("to", {}).get("locks") for p in sent), "no time-out of the page in the log"
+		assert any(p.get("to", {}).get("questions") for p in sent), "no time-out of the page in the log"
 		assert any(p.get("err") for p in sent) and "private" not in json.dumps(sent), "page error"
 		return "%d browser results" % len(rows)
 	finally:

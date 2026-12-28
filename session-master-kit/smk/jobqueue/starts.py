@@ -168,19 +168,10 @@ def _task(ref, facts):
 	return ("ok", "") if outcome in (None, "done") else ("never", "%s was closed as %s" % (ref, outcome))
 
 
-def _question(ref, row, facts):
-	number, _, want = ref.partition("=")
-	values = facts.values()
-	question = values.get(number)
-	if not question:
-		return "never", "%s is not in the ledger" % number
-	if question.get("turn") == "closed":
-		submod("ledger")
-		from smk.ledger import item_facts
-		if item_facts.unanswered(facts.threads(), int(number[1:])):
-			return "never", "%s was closed without an answer" % number
+def _answer(values, number):
+	"""(the present answer to question NUMBER or None, the text which asked for it)."""
 	answer, prompt = None, ""
-	for i in range(question.get("last", 0), 0, -1):
+	for i in range((values.get(number) or {}).get("last", 0), 0, -1):
 		turn = values.get("%s/%d" % (number, i)) or {}
 		kind = turn.get("turn")
 		if answer is not None:
@@ -191,6 +182,29 @@ def _question(ref, row, facts):
 			answer = str(turn.get("text") or "")
 		elif kind != "reply" or turn.get("ask"):
 			break	# asked again, or the author wrote more
+	return answer, prompt
+
+
+def _question(ref, row, facts):
+	number, _, want = ref.partition("=")
+	values = facts.values()
+	submod("ledger")
+	from smk.ledger import merge
+	links = merge.recorded(values)
+	if int(number[1:]) in links and not _answer(values, number)[0]:	# merged without an answer of its own: the open one counts
+		open_one = "Q%d" % merge.root(links, int(number[1:]))
+		if want:	# its letters are not those of the open question
+			return "never", "%s was merged into %s: give the condition again" % (number, open_one)
+		number = ref = open_one
+	question = values.get(number)
+	if not question:
+		return "never", "%s is not in the ledger" % number
+	if question.get("turn") == "closed":
+		submod("ledger")
+		from smk.ledger import item_facts
+		if item_facts.unanswered(facts.threads(), int(number[1:])):
+			return "never", "%s was closed without an answer" % number
+	answer, prompt = _answer(values, number)
 	if answer is None:
 		if question.get("turn") == "closed":
 			return ("never", "%s was closed without an answer" % number) if want else ("ok", "")
@@ -527,6 +541,65 @@ def held_all():
 	done = PC.state_files().read_json(store.path(_released_name()), {}, dict)
 	name = next((n for n, stamp in holds_seen().items() if done.get(n) != stamp), None)
 	return (PC.state_files().read_json(store.path(name), {}, dict) or {"why": "held"}) if name else {}
+
+
+RESUME_SECONDS = 1800	# a master of the same name back within this time keeps the jobs free which were free before
+LOST_CODES = (129, 137, 143)	# 128 + SIGHUP, SIGKILL, SIGTERM
+_ENDED_STATUS = re.compile(r": STATUS: (?:DONE|FAILED|HANDOFF|PARTIAL|BLOCKED|CANCELLED|STOPPED)\b")
+
+
+def _master_name():
+	"""The record of this installation's last named master."""
+	return _hold_name().replace("hold", "master", 1)
+
+
+def _open_rows(state):
+	"""The agent rows of this installation which are not over."""
+	return [j for j in state["jobs"] if j["kind"] == "agent" and "start" in j and j["state_dir"] == home.STATE and j["state"] not in store.FINAL]
+
+
+def seen_master(lock=None, now=None):
+	"""Note that the named master of LOCK (default: the live one) is there. -> {"name", "fence", "at"} of the one before it, or None.
+	An elected session without a name is no master here, and without open agent rows there is nothing to remember: both leave the record."""
+	lock = lock or live_lock()
+	if not (lock and lock.get("name")) or not _open_rows(store.load()):
+		return None
+	rec = store.read(_master_name())
+	before = rec.get("prev") if rec.get("fence") == lock["fence_token"] else {k: rec.get(k) for k in ("name", "fence", "at")} if rec else None
+	store.write(_master_name(), {"name": lock["name"], "fence": lock["fence_token"], "at": now or time.time(), "prev": before})
+	return before
+
+
+def resume(now=None):
+	"""At a claim: when the same name is back within RESUME_SECONDS, the agent rows which were free for it before stay free (rows held on
+	their own, the hold of all rows and stop orders stay). -> the numbers of the waiting rows which need a release for this master."""
+	lock, now = live_lock(), now or time.time()
+	if not lock:
+		return []
+	before = seen_master(lock, now)
+	same = bool(before and before["name"] == lock["name"] and now - (before["at"] or 0) <= RESUME_SECONDS)
+
+	def keep(state):
+		for j in _open_rows(state):
+			if same and j["start"]["fence"] == before["fence"] and not j["start"]["held"]:
+				j["start"]["fence"] = lock["fence_token"]
+		return [j["id"] for j in _open_rows(state) if j["state"] == "waiting" and not j["start"]["held"] and j["start"]["fence"] != lock["fence_token"]]
+
+	if not _open_rows(store.load()):
+		return []
+	return store.update(keep)
+
+
+def lost_to_signal(row, code, why, gone, entry):
+	"""True when the run of ROW was ended by a signal or vanished without a result, not by its agent, and was not put back before."""
+	if row["start"].get("again") or _ENDED_STATUS.search(why or ""):
+		return False
+	rc = (entry or {}).get("worker_rc")
+	if entry:
+		silent = not entry.get("worker_exit")
+	else:	# never registered; a run which was seen and whose record is another's now is not restarted
+		silent = not (row["start"].get("begun") or {}).get("seen")
+	return code in LOST_CODES or rc in LOST_CODES or bool(gone and code is None and silent)
 
 
 def mark_since(state, newest):

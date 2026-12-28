@@ -2,6 +2,7 @@
 import io
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -18,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[2]
 D = tkit.load_path("dashboard", Path(tkit.kit_path("dashboard", root=ROOT)))
 M, DM = D.M, D._metrics
 P = D.P
-from smk.dashboard import api_panels, shared, snapshot_parts, task_tokens  # noqa: E402
+from smk.dashboard import api_panels, shared, task_tokens  # noqa: E402
 from smk.usage import provider_quota  # noqa: E402
 
 SESSION, AGENT, LEDGER = "claude-opus-5-7", "claude-opus-5-8", "claude-opus-5-9"
@@ -61,10 +62,8 @@ print({text: [fmt(1.2, ['a', 'b']), fmt(0, ['a']), fmt(0, []), fmt(2)], both: ti
     def test_page_passes_the_names(self):
         """The page hands the names of unpriced models to the money formatter for every amount."""
         page = (ASSETS / "index.html").read_text(encoding="utf-8")
-        for call in ("fmtUsd(t().est_usd, t().unpriced)", "fmtUsd((w()[k]||{}).est_usd, (w()[k]||{}).unpriced)",
-                     "fmtUsd(u.est_usd, u.unpriced)", "fmtUsd(r.daily_usd, r.daily_unpriced)",
-                     "fmtUsd(r.weekly_usd, r.weekly_unpriced)"):
-            self.assertIn(call, page)
+        self.assertIn("fmtUsd(u.est_usd, u.unpriced)", page)
+        self.assertEqual(re.findall(r"fmtUsd\([^,()]*(?:\([^()]*\))?[^,()]*\)", page), [], "an amount without the names of unpriced models")
 
 
 class Snapshot(unittest.TestCase):
@@ -77,22 +76,12 @@ class Snapshot(unittest.TestCase):
         cls.snap = fx.fresh_snapshot()
 
     def test_totals_and_windows(self):
-        """Totals, providers and usage windows name the models without a price."""
+        """Providers and usage windows name the models without a price."""
         both = [SESSION, AGENT]
-        self.assertEqual(self.snap["totals"]["unpriced"], both)
         self.assertEqual(self.snap["by_provider"]["claude"]["unpriced"], both)
         for window in ("daily", "weekly"):
             self.assertEqual(set(self.snap["usage_windows"][window]["unpriced"]) & set(both), set(both), window)
             self.assertGreater(self.snap["usage_windows"][window]["est_usd"], 0)
-
-    def test_task_groups(self):
-        """The task group rows name the unpriced models of each period."""
-        for prefix in ("daily", "weekly"):
-            named = {n for row in self.snap["tokens_by_task_group"] for n in row.get(prefix + "_unpriced", [])}
-            self.assertEqual(named, {SESSION, AGENT, LEDGER}, prefix)
-        rows = {row["group"]: row for row in self.snap["tokens_by_task_group"]}
-        self.assertIn(LEDGER, rows["docs"]["weekly_unpriced"])
-        self.assertIn(SESSION, rows["master"]["daily_unpriced"])
 
     def test_quota(self):
         """The provider quota names the unpriced models of the last day and week."""
@@ -144,7 +133,7 @@ class Sums(unittest.TestCase):
 
     def windows(self, stats=(), ledger=()):
         """Return the window breakdowns for the given usage rows and ledger rows."""
-        out = DM._collect_window_breakdowns(list(stats), ledger_rows=list(ledger), events=[], now=time.time())
+        out = DM._collect_window_breakdowns(list(stats), ledger_rows=list(ledger), now=time.time())
         found = []
 
         def walk(value):
@@ -166,31 +155,17 @@ class Sums(unittest.TestCase):
         """Return the provider row of claude from a breakdown."""
         return next(v for k, v in out.items() if "provider" in k and isinstance(v, dict) and "claude" in v)["claude"]
 
-    def groups(self, out):
-        """Return the task group rows of a breakdown by group name."""
-        key = next(k for k, v in out.items() if isinstance(v, list) and v and isinstance(v[0], dict) and "group" in v[0])
-        return {r["group"]: r for r in out[key]}
-
     def test_measured_part(self):
-        """A measured window part carries its unpriced model to the windows, provider and group."""
+        """A measured window part carries its unpriced model to the windows and provider."""
         out = self.windows([native(U)])
         self.check(out)
         for window in ("24h", "7d"):
             self.assertEqual(self.providers(out)["unpriced_" + window], [U])
-        self.assertEqual(self.groups(out)["unattributed"]["daily_unpriced"], [U])
 
     def test_transcript_rows(self):
         """A transcript row of an unpriced model is named in its provider's totals."""
         out = self.windows([fx.session_row("a", "agent", U, -60, 10)])
         self.assertEqual(self.providers(out)["unpriced_7d"], [U])
-
-    def test_master_session(self):
-        """Unpriced use of a master session is booked to the master group only."""
-        parent = fx.session_row("n", "agent", "claude-opus-5-6", -60, 0)	# makes "n" a parent, so the native row is a master
-        for rows in ([fx.session_row("a", "session", U, -60, 10)], [native(U, "session"), parent]):
-            groups = self.groups(self.windows(rows))
-            self.assertEqual(groups["master"]["daily_unpriced"], [U])
-            self.assertNotIn("daily_unpriced", groups.get("unattributed", {}))
 
     def test_ledger_fallback(self):
         """A ledger token row of an unpriced model is named in the windows and provider."""
@@ -225,11 +200,6 @@ class Sums(unittest.TestCase):
              patch("sys.stdout", new_callable=io.StringIO) as out:
             module.report()
         self.assertIn("est. spend no price: " + U, out.getvalue())
-
-    def test_totals_from_providers(self):
-        """Usage totals taken from the providers keep the unpriced names."""
-        row = dict(sessions=1, total_in=5, cache_read=0, fresh=5, est_usd=0.0, unpriced=[U])
-        self.assertEqual(snapshot_parts._usage_totals([], {"claude": row}, None)["unpriced"], [U])
 
     def test_session_estimate_of_a_done_task(self):
         """The estimate of a done task from its session usage names the unpriced model."""

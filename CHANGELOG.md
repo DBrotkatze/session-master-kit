@@ -8,6 +8,56 @@ All notable changes to Session Master Kit. The format follows [Keep a Changelog]
 
 Versions 1.0.0 to 9.0.0 are the numbers given retroactively to the releases before the `VERSION` file existed (9.1.0); they have no date.
 
+## 15.11.0 - 2026-12-28
+
+Upgrade: install, restart the services and the dashboard, reload open pages. Records of 15.10.0 are read, settings and saved layouts stay, no state format changes. A script or plugin of yours which runs `master.py ci-timings-import`, reads a removed dashboard field or calls `platform_compat.worker_command`, `suspend_worker` or `pid_is_keepawake` must drop that use.
+
+### Added
+
+- `job-patch base|make|check`: a job's `base/` and `tree/` are made with a recorded fingerprint, and its patch is written and checked by the kit. The brief template ends with these steps.
+- `master.py outside` shows for each folder what may be deleted of a closed job; `outside --apply` (claimed master) deletes it.
+- `.smk-ignore` in the top folder of a project (written like a `.gitignore`) names folders and files which searches skip: the kit's code and documentation indexes, and `rg` of started agents and of Claude sessions.
+
+### Changed
+
+- Queue: a job which needs a whole machine holds it as soon as it is first in line for it, without waiting `starve_minutes` or for fewer waiting jobs. A shorter job fills the gap only when it ends, by its `--minutes`, before the running jobs do. `queue status` names the machine that runs empty.
+- `claim` adopts the services of the master before when the same kit version started them; they are no longer restarted.
+- A master name which claims again within 30 minutes keeps its queued agent jobs free. Otherwise `claim` prints one command which releases the jobs it holds. `queue release` takes several job numbers.
+- `agent-done` also deletes the copy of a closed job below its work folder when every file is as it was at the start. An added, changed or deleted file, a link, a running process, an open question or a waiting status keeps it, and the line says why.
+- `agent-done` keeps a temporary folder that holds a patch, a report (`*.md`, `report*`) or a link that leads outside.
+- The tests check the dashboard at desktop width only (1280 px); a test refuses a phone width.
+- The usage and help of `report --by` name every section the command accepts, `provider` included.
+- The dashboard builds the common options of a new task (title, category, provider limit) in one place for `t-reg` and `t-add`.
+- Briefs no longer prescribe which tool edits source files.
+- "Token Usage 1" is now "Token Usage", the only token chart; its range choice is unchanged (24 h, 7 d, 14 d, 30 d).
+- Panel ids of older versions in a saved layout are left out without a message.
+- The dashboard no longer computes the figures only the removed panels showed, so `dashboard.py --json` no longer has `totals`, `by_activity`, `activity_ranges`, `tokens_by_task_group`, `tokens_by_agent`, `tokens_by_agent_over_window`, `token_totals` and `file_locks`.
+- Similar questions: questions last updated more than 7 days before the oldest of the open question and its merged ones are not suggested, nor are pairs compared by embeddings scoring below the new setting `questions.similar_min_score` (default 0.85).
+
+### Removed
+
+- The command `ci-timings-import`. Records already imported stay in the state folder; the panel which showed them is removed too.
+- The plugin helpers `platform_compat.worker_command`, `suspend_worker` and `pid_is_keepawake`.
+- Dashboard API fields which the page did not read: `avg_probe_ms`, `total_indexes`, `total_size_bytes`, `total_wasted_bytes` and `dbs[].mtime_epoch` of the SQLite panel; `providers[].hooks_file` of the providers panel.
+- Optional arguments of seven internal functions which no caller passed.
+- Dashboard panels Token Usage 2, Tokens by task group, Tokens by agent, Efficiency, Activities, Safety refusals by agent, Test and CI durations, Processes and File locks, with their `GET /panels` ids. Refusal records, file locks, the process register, token records, limits, costs, timing records and the `master.py` commands for them stay.
+
+### Fixed
+
+- The daily check reads the `faults.md` files of the work folders of every project, not only of the home project, and takes the place of a `file:line | failure | severity | proof` line from its first cell.
+- `agent-done` and `merge-copies` refuse a patch hand-over that is empty or missing although `tree/` has changes, does not apply to `base/` or does not give `tree/`, or whose `base/` changed after the copy. A job with hand-made `base/`, `tree/` and a patch file has no fingerprint and is refused: check it and use `--force`.
+- Queue: a review with `--context-limit max` or `max-window` reaches the launcher without `--context-reason`, so a launcher which does not know that option no longer refuses it.
+- An agent job of the queue whose run was ended from outside (a signal, or no result) is put back once, with a post to the master, instead of ending as failed.
+- The queue service and detached agents ignore SIGHUP.
+- A merged question with an unread plain message is no longer listed among the open questions or shown as "Answered": it shows only under closed questions and as a tab of the question it was merged into.
+- A merged question never shows as news and has no bookmark button; its bookmark is one of the question it was merged into.
+- The note after a merge says "still asks the author for a choice" only for a question which is open and was never answered, or whose last request offers a choice.
+- `q-show N` also prints older author messages which the session was not shown yet, so the next write into the question is not refused for them.
+- A queue job which waits for a merged question (`--when Qn`) waits for the question it was merged into; a choice condition (`Qn=a`) of a question merged unanswered is reported, not carried over.
+- A merge no longer blocks a task again whose wait for the merged question was already over.
+- The keep-awake test waits for its stand-in program to write its arguments.
+- `dashboard.py --json` no longer ends with `TypeError` in a kit with registered projects: internal keys of the snapshot are not printed.
+
 ## 15.10.0 - 2026-12-28
 
 Upgrade: let the queue run empty, install, restart the services and run `master.py next reset` once; records of 15.9.1 are read, no state format changes. New jobs get `.smk/agents/JOB`: to use it, remove `tooling.agent_cache_dir` and name that folder in `tooling.old_agent_dirs`. The write check is on for agents started by `agent-run` and for the claimed master: name places the master needs in `work_zone.master_write`. Files in `.smk/tmp` are no longer deleted by age. A `queue add` of kind `test` needs `--background` or `--why-main TEXT`; a script which needs a machine alone uses `--alone`. The Review context limit is `max` by default, and a role without a chosen prompt cache lifetime gets 1 hour. `agent-done` refuses a finished job without what its brief asks for, and `batch passed` needs planted faults in every change. Up to three suggestion questions a day can appear; `"daily_check": {"enabled": false}` switches them off.

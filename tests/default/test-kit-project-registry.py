@@ -1247,7 +1247,7 @@ class Projects(unittest.TestCase):
 			self.assertEqual(task["linked_questions"], [{"id": n, "state": "open"}])
 
 	def test_project_reports(self):
-		"""Filter before computing groups, model outcomes and both charts, including child transcripts."""
+		"""Filter before computing model outcomes and both charts, including child transcripts."""
 		d, m = self.d, self.m
 		api = d._load("dashboard_api_v2")
 		api.bind(vars(d))
@@ -1276,22 +1276,16 @@ class Projects(unittest.TestCase):
 			Path(path).touch()
 			self.addCleanup(Path(path).unlink)
 			for key, expected, quality in (("extra", 36, 1), ("home", 11, 0)):
-				view = d.project_snapshot(snap, key, {"usage", "task-groups", "models", "activities"})
-				activities = api._panel_activities(view, [])["data"]["all"]["24h"]
-				self.assertEqual({a["name"]: a["weight"] for a in activities},
-				                 {"reading docs": 7, "reading code": 9} if key == "extra" else {"task tracking": 4, "git": 2})
+				view = d.project_snapshot(snap, key, {"usage", "models"})
 				for window in ("24h", "7d"):
 					self.assertEqual(api._usage(view, [window, "all"])["totals"]["fresh"], expected)
 					self.assertEqual(api._usage(view, [window, "absent"])["totals"]["fresh"], 0)
 				self.assertEqual([(r["runs"], r["quality"]) for r in view["model_feedback"]], [(1, quality)])
-				groups = {r["group"]: r["daily_tokens"] for r in view["tokens_by_task_group"]}
-				self.assertEqual(sum(groups.values()), expected)
-				self.assertEqual(groups.get("code"), 33 if key == "extra" else None)
 			self.assertEqual(parsed.call_count, 1)
 			self.assertIs(d.project_snapshot(snap, "all"), snap)
-			parts, tasks, _ = d._metrics._project_usage(stats, native)
-			total = d._metrics._project_windows(parts, tasks, m.CONFIG.get("pricing"))
-			self.assertEqual(sum(r["daily_tokens"] for r in total["by_task_group"]), 36 + 11 + 99 + 51)
+			parts, _, _ = d._metrics._project_usage(stats, native)
+			total = d._metrics._project_windows(parts, m.CONFIG.get("pricing"))
+			self.assertEqual(total["windows"]["daily"]["fresh"], 36 + 11 + 99 + 51)
 			self.assertIsNone(parts[None]["stats"][0]["project_id"])
 
 	def test_custom_database_files(self):
@@ -1330,22 +1324,22 @@ class Projects(unittest.TestCase):
 			return json.loads(json.dumps(dict(answer), default=str))["panels"]
 
 		def counts_of_extra():
-			"""Return the transcript count over all projects and of one project."""
-			every = get("efficiency", projects="all")["efficiency"]["data"]
-			return (dict(every, **every["by_project"]["extra"])["totals"]["transcripts"],
-			        get("efficiency", project="extra")["efficiency"]["data"]["totals"]["transcripts"])
+			"""Return the fresh tokens of one project, read over all projects and alone."""
+			every = get("usage:7d:all", projects="all")["usage:7d:all"]["data"]
+			return (dict(every, **every["by_project"]["extra"])["totals"]["fresh"],
+			        get("usage:7d:all", project="extra")["usage:7d:all"]["data"]["totals"]["fresh"])
 
 		ledger = Path(self.m.STATE) / "session-stats.jsonl"
 		old = ledger.read_bytes() if ledger.exists() else None
 		self.addCleanup(lambda: ledger.unlink(missing_ok=True) if old is None else ledger.write_bytes(old))
 		for count in (1, 5):
 			ledger.write_text("".join(json.dumps({"ts": time.time(), "kind": "session", "file": "/t/%d.jsonl" % i, "project_id": "extra",
-			                                      "input": 1, "output": 1}) + "\n" for i in range(count)))
+			                                      "fresh": 1, "start": time.strftime("%Y-%m-%dT%H:%M", time.gmtime(time.time() - 120))}) + "\n" for i in range(count)))
 			self.assertEqual(counts_of_extra(), (count, count))
-		ids = "locks,efficiency,context,usage:24h:*,sqlite"
+		ids = "ledger,usage:7d:all,context,usage:24h:*,sqlite"
 		real = snapshot.project_snapshot
 		for name, target, fail in (("view", "project_snapshot", lambda snap, key, *a: key == "extra"),
-		                           ("panel", "panel_data", lambda view, spec: view.get("_project_id") == "extra" and spec == "efficiency")):
+		                           ("panel", "panel_data", lambda view, spec: view.get("_project_id") == "extra" and spec == "usage:7d:all")):
 			with self.subTest(failing=name):
 				owner = snapshot if name == "view" else api_views
 				original = getattr(owner, target)
@@ -1360,7 +1354,7 @@ class Projects(unittest.TestCase):
 				with mock.patch.object(owner, target, broken):
 					panels = get(ids, projects="all")
 				self.assertEqual([k for k, v in panels.items() if "error" in v], [])
-				self.assertEqual(sorted(panels["efficiency"]["data"]["by_project"]), ["home"])
+				self.assertEqual(sorted(panels["usage:7d:all"]["data"]["by_project"]), ["home"])
 				after = get(ids, projects="all")	# the failure was not remembered
 				for spec in ids.split(",")[1:]:
 					self.assertEqual(sorted(after[spec]["data"]["by_project"]), ["extra", "home"], spec)
@@ -1371,11 +1365,11 @@ class Projects(unittest.TestCase):
 			counts = []
 			for later in (0, 0, 61):
 				now[0] += later
-				get("efficiency", projects="all")
+				get("usage:7d:all", projects="all")
 				counts.append(seen.call_count)
 		self.assertEqual((counts[1] - counts[0], counts[2] > counts[1]), (0, True))	# kept within a minute, then computed again
-		self.assertNotIn("by_project", get("efficiency", projects="all", project="extra")["efficiency"]["data"])
-		self.assertIn("projects_version", api_reads.get_panels({"server_id": "x"}, {"ids": ["locks"]}))
+		self.assertNotIn("by_project", get("usage:7d:all", projects="all", project="extra")["usage:7d:all"]["data"])
+		self.assertIn("projects_version", api_reads.get_panels({"server_id": "x"}, {"ids": ["ledger"]}))
 		series = get("usage:24h:*", projects="all")["usage:24h:*"]["data"]["by_provider"]["all"]["series"]
 		self.assertEqual(type(series["fresh"]), list)	# every provider at once: by column
 		self.assertEqual(api_views.by_project({"x": {"k": {"a": 1, "b": 2, "c": 4}}}, "x", {"a": 1, "c": 3}), {"a": 1, "c": 3, "by_project": {"k": {"b": 2, "c": 4}}})
@@ -1454,20 +1448,16 @@ class Projects(unittest.TestCase):
 		events = (("local", ("m", 1, "s", str(self.code), "model", 3, 2, 1, 0, 0.0)),)
 		snap = {"_stats_rows": stats, "_usage_events": events}
 		with mock.patch.object(d, "_collect_hourly_tokens_24h", return_value=([], {})) as chart:
-			scoped = d.project_snapshot(snap, "extra")
+			d.project_snapshot(snap, "extra")
 			self.assertEqual(chart.call_args[0][0], stats[:1])
 			self.assertEqual(chart.call_args[1]["usage_events"], events)
-			self.assertEqual(scoped["totals"]["fresh"], 19)
-			self.assertEqual(scoped["totals"]["total_in"], 16)
-			self.assertNotIn("totals", snap)
 
 	def test_legacy(self):
 		"""An old label matching a new key still means home. Filtering never edits shared data."""
 		events = [{"kind": "t", "id": 3, "project": "extra"}]
 		self.assertEqual(self.m._submod("ledger").project_ids(events)[("t", "3")], "home")
-		snap = {"procs": [{}, {"project_id": "extra"}], "file_locks": {"a": {}}, "tokens_by_agent": [{"project_id": "extra"}]}
+		snap = {"procs": [{}, {"project_id": "extra"}]}
 		self.assertEqual(self.d.project_snapshot(snap, "home")["procs"], [{}])
-		self.assertFalse(self.d.project_snapshot(snap, "extra")["file_locks"])
 		self.assertEqual(len(snap["procs"]), 2)
 
 

@@ -122,9 +122,6 @@ a.question-project.question-done { color: var(--tblr-secondary); }
   .modal-body table, .panel-body table:not(:has(> thead.sticky-top)) { display: block; overflow-x: auto; }
   .card-table tr th, .card-table tr td { overflow-wrap: anywhere; padding-left: .4rem; padding-right: .4rem; }
 }
-/* Token totals line under the task-group table: same left edge as the first table column, room below. */
-.token-totals { padding: .5rem var(--tblr-card-spacer-x, 1.25rem) .75rem; }
-@media (max-width: 576px) { .token-totals { padding-left: 1rem; padding-right: 1rem; } }
 /* Number columns: right-aligned, tabular figures (desktop; phones stack the cells). */
 @media (min-width: 577px) {
   .nums-from-2 :is(th, td):nth-child(n+2), .nums-from-3 :is(th, td):nth-child(n+3) { text-align: end; font-variant-numeric: tabular-nums; }

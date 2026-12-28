@@ -59,7 +59,6 @@
   "test-kit-dash-providers.py": 0.64,
   "test-kit-dash-settings-panel-errors-and-snapshots.py": 5.32,
   "test-kit-dash-task-costs-and-agent-matching.py": 0.64,
-  "test-kit-dash-task-groups.py": 0.53,
   "test-kit-dash-task-progress-sqlite-and-processes.py": 1.27,
   "test-kit-dash-usage-windows-and-hourly-cache.py": 0.47,
   "test-kit-dashboard-accounting.py": 1.0,

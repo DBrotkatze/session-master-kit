@@ -42,7 +42,7 @@ from smk.base.errors import KitError
 from smk import readers as READERS
 from smk.base import platform_compat as PC
 from smk.project import folders
-from smk.search import catalog, copy_index, moved, paths, queries
+from smk.search import catalog, copy_index, ignored, moved, paths, queries
 try:
     import smk_kit_loader as _KL
 except ImportError:
@@ -169,10 +169,11 @@ def find_files(root, globs):
     """Relative paths of the files under ROOT matching GLOBS, minus the excluded folders and files, sorted."""
     seen = set()
     lead = COPY.lead if COPY else ""
+    skipped = ignored.skipper(root, COPY)
     for g in (COPY.rebase(globs) if COPY else globs):
         for p in glob.glob(os.path.join(glob.escape(root), g), recursive=True):
             rel = os.path.relpath(p, root).replace(os.sep, "/")
-            if os.path.isfile(p) and not (lead + rel).startswith(EXCLUDE) and not (LISTS and re.search(LISTS, lead + rel)) and folders.TEMP not in rel.split("/"):
+            if os.path.isfile(p) and not (lead + rel).startswith(EXCLUDE) and not (LISTS and re.search(LISTS, lead + rel)) and folders.TEMP not in rel.split("/") and not skipped(rel):
                 seen.add(rel)
     return sorted(seen)
 
@@ -270,7 +271,8 @@ def _index_files(c, a, root, force_root, quiet, paths):
     if paths is not None:
         removed.intersection_update(paths)
     if custom:	# a narrower --glob must not drop the other indexed files: remove only files that are gone from disk
-        removed = {rel for rel in removed if rel != rel.replace(os.sep, "/")
+        skipped = ignored.skipper(root, COPY)	# .smk-ignore counts for every choice of files
+        removed = {rel for rel in removed if rel != rel.replace(os.sep, "/") or skipped(rel)
                    or not os.path.exists(os.path.join(root, rel))}
     for rel in removed:
         drop(c, rel)
@@ -286,7 +288,7 @@ def _index_files(c, a, root, force_root, quiet, paths):
         c.execute("delete from meta where k='globs'")
     a.index_metrics = {"reused": reused, "changed": n_new, "removed": len(removed)}
     catalog.update(c, root, PROJECTS.current() if PROJECTS else "home", catalog.settings(CFG, True),
-                   paths, a.index_metrics, snapshot)
+                   paths, a.index_metrics, snapshot, COPY)
     snapshot.finish(paths is None)
     c.commit()
     tot = c.execute("select count(*) from chunks").fetchone()[0]

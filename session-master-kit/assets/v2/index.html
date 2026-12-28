@@ -395,30 +395,6 @@ const viewSettings = JSON.parse(document.getElementById('view-settings').textCon
   </div></div>
 </div>
 
-<div data-panel="efficiency" :class="panelClass('efficiency')" x-show="!isHidden('efficiency')">
-  <div class="card"><div class="card-header"><h3 class="card-title">Efficiency</h3>
-    <div class="card-actions d-flex gap-2 align-items-center">
-      <select class="form-select form-select-sm project-select" aria-label="Filter by project" x-show="projectPanels().includes('efficiency')" x-effect="syncProjectSelect($el, 'efficiency')" @change="setOpt('efficiency','project',$event.target.value)"></select>
-      <button class="btn btn-sm btn-ghost-secondary gear" @click="openModal('panel', { pid: 'efficiency' })" aria-label="Panel options" title="Panel options">⚙</button></div></div>
-  <div class="card-body panel-body">
-    <template x-if="d('efficiency')"><div x-data="{ t: () => d('efficiency').totals, w: () => d('efficiency').usage_windows }">
-      <div class="small text-secondary mb-1" title="Every session in the statistics file of this project">All time</div>
-      <div class="row g-2">
-        <div class="col-6 col-md-3"><div class="kpi-label">Est. cost</div><div class="h2 m-0" x-text="fmtUsd(t().est_usd, t().unpriced)"></div></div>
-        <div class="col-6 col-md-3"><div class="kpi-label">Cache hit</div><div class="h2 m-0" x-text="(t().cache_hit_pct || 0) + '%'"></div></div>
-        <div class="col-6 col-md-3" x-show="opt('efficiency','showDetails',true)"><div class="kpi-label">Fresh tokens</div><div class="h2 m-0" x-text="fmtK(t().fresh)"></div></div>
-        <div class="col-6 col-md-3" x-show="opt('efficiency','showDetails',true)"><div class="kpi-label">Rereads</div><div class="h2 m-0" x-text="t().rereads || 0"></div></div>
-      </div>
-      <div role="progressbar" aria-label="Cache hit share" aria-valuemin="0" aria-valuemax="100" :aria-valuenow="t().cache_hit_pct || 0" class="progress progress-sm mt-2" title="Cache hit share"><div class="progress-bar bg-teal" :style="'width:' + (t().cache_hit_pct || 0) + '%'"></div></div>
-      <div class="small text-secondary mt-2" x-text="(t().transcripts || 0) + ' transcripts · ' + fmtK(t().total_in) + ' input incl. cache'"></div>
-      <div class="small text-secondary" x-show="opt('efficiency','showColdCache',true)" title="Cold-cache spikes: requests that sent a large context in full because none of it was in the cache, for example after a long break" x-text="'Large requests without cache: ' + (t().cold_cache_spikes || 0) + ' (' + fmtK(t().cold_cache_tokens) + ' tokens)'"></div>
-      <table class="table table-sm mt-2 mb-0 nums-from-2"><thead x-sorting="'windows'"><tr><th title="Last 24 h / 7 d; a session counts with all its tokens when its run overlaps the window">Window</th><th>Fresh</th><th>All input</th><th>Cost</th><th>Sessions</th></tr></thead>
-        <tbody><template x-for="k in sorted(['daily','weekly'], 'windows', w())" :key="k"><tr x-show="w()[k]"><td x-text="cap(k)"></td><td x-text="fmtK((w()[k]||{}).fresh)"></td>
-          <td x-text="fmtK((w()[k]||{}).total_in)"></td><td x-text="fmtUsd((w()[k]||{}).est_usd, (w()[k]||{}).unpriced)"></td><td x-text="(w()[k]||{}).sessions"></td></tr></template></tbody></table>
-    </div></template>
-  </div></div>
-</div>
-
 <div data-panel="providers" :class="panelClass('providers')" x-show="!isHidden('providers')">
   <div class="card"><div class="card-header"><h3 class="card-title">Providers</h3>
     <div class="card-actions d-flex gap-2 align-items-center">
@@ -515,57 +491,6 @@ const viewSettings = JSON.parse(document.getElementById('view-settings').textCon
   </div></div>
 </div>
 </template>
-
-<div data-panel="task-groups" :class="panelClass('task-groups')" x-show="!isHidden('task-groups')">
-  <div class="card"><div class="card-header"><h3 class="card-title">Tokens by task group</h3>
-    <div class="card-actions d-flex gap-2 align-items-center">
-      <select class="form-select form-select-sm project-select" aria-label="Filter by project" x-show="projectPanels().includes('task-groups')" x-effect="syncProjectSelect($el, 'task-groups')" @change="setOpt('task-groups','project',$event.target.value)"></select>
-      <button class="btn btn-sm btn-ghost-secondary gear" @click="openModal('panel', { pid: 'task-groups' })" aria-label="Panel options" title="Panel options">⚙</button></div></div>
-  <div class="card-body panel-body p-0">
-    <div class="small text-secondary px-3 py-2" x-show="d('task-groups') && !d('task-groups').rows.length">No data.</div>
-    <table class="table table-sm table-striped card-table mb-0 nums-from-2" x-show="d('task-groups')?.rows.length !== 0"><thead x-sorting="'task-groups'" class="sticky-top"><tr><th>Group</th><th>Open</th><th>Done</th><th title="Tokens of runs that overlap the last 24 h; a run counts with all its tokens">24 h</th><th title="Tokens of runs that overlap the last 7 d; a run counts with all its tokens">7 d</th><th>24 h $</th><th>7 d $</th></tr></thead>
-      <tbody><template x-for="r in limited(sorted(d('task-groups') ? d('task-groups').rows : [], 'task-groups'), 'task-groups')" :key="r.group"><tr>
-        <td x-text="r.group"></td><td x-text="r.open"></td><td x-text="r.done"></td><td x-text="fmtK(r.daily_tokens)"></td><td x-text="fmtK(r.weekly_tokens)"></td><td x-text="fmtUsd(r.daily_usd, r.daily_unpriced)"></td><td x-text="fmtUsd(r.weekly_usd, r.weekly_unpriced)"></td></tr></template></tbody></table>
-    <div class="small text-secondary token-totals"><template x-for="l in tokenTotals()" :key="l.label"><div x-text="l.text" :title="l.title"></div></template></div>
-    <div class="small text-secondary px-3 py-2" x-show="limitText((d('task-groups') ? d('task-groups').rows : []), 'task-groups', 'groups')"><span x-text="limitText((d('task-groups') ? d('task-groups').rows : []), 'task-groups', 'groups')"></span> · <a href="#" @click.prevent="openModal('panel', { pid: 'task-groups' })">⚙ settings</a></div>
-  </div></div>
-</div>
-
-<div data-panel="agents" :class="panelClass('agents')" x-show="!isHidden('agents')">
-  <div class="card"><div class="card-header"><h3 class="card-title">Tokens by agent</h3>
-    <div class="card-actions d-flex gap-2 align-items-center">
-      <select class="form-select form-select-sm project-select" aria-label="Filter by project" x-show="projectPanels().includes('agents')" x-effect="syncProjectSelect($el, 'agents')" @change="setOpt('agents','project',$event.target.value)"></select>
-      <button class="btn btn-sm btn-ghost-secondary gear" @click="openModal('panel', { pid: 'agents' })" aria-label="Panel options" title="Panel options">⚙</button></div></div>
-  <div class="card-body panel-body p-0">
-    <div class="small text-secondary px-3 py-2" x-show="d('agents') && !d('agents').rows.length">No data.</div>
-    <table class="table table-sm table-striped card-table mb-0 nums-from-3" x-show="d('agents')?.rows.length !== 0"><thead x-sorting="'agents'" class="sticky-top"><tr><th>Agent</th><th>Model</th><th title="Tokens of runs that overlap the last 24 h; a run counts with all its tokens">24 h</th><th title="Tokens of runs that overlap the last 7 d; a run counts with all its tokens">7 d</th><th>Runs 24 h / 7 d</th></tr></thead>
-      <tbody><template x-for="(r, i) in limited(sorted(d('agents') ? d('agents').rows : [], 'agents'), 'agents')" :key="i"><tr>
-        <td x-text="projectTag(r) + r.agent"></td><td><span x-text="r.model"></span><small class="d-block text-secondary" x-show.important="r.efforts" x-text="r.efforts && ('Effort ' + r.efforts.join(', '))"></small></td><td x-text="fmtK(r.daily_tokens)"></td><td x-text="fmtK(r.weekly_tokens)"></td><td x-text="r.daily_runs + ' / ' + r.weekly_runs"></td></tr></template></tbody></table>
-    <div class="small text-secondary px-3 py-2" x-show="limitText((d('agents') ? d('agents').rows : []), 'agents', 'agents')"><span x-text="limitText((d('agents') ? d('agents').rows : []), 'agents', 'agents')"></span> · <a href="#" @click.prevent="openModal('panel', { pid: 'agents' })">⚙ settings</a></div>
-    <div class="small text-secondary px-3 py-2" x-show="d('agents')?.rows.length" x-text="d('agents') && ('All agents: ' + fmtK(total(d('agents').rows, 'daily_tokens')) + ' in 24 h, ' + fmtK(total(d('agents').rows, 'weekly_tokens')) + ' in 7 d')"></div>
-  </div></div>
-</div>
-
-<div data-panel="activities" :class="panelClass('activities')" x-show="!isHidden('activities')">
-  <div class="card"><div class="card-header"><h3 class="card-title">Activities</h3>
-    <div class="card-actions d-flex gap-2">
-      <select class="form-select form-select-sm project-select" aria-label="Filter by project" x-show="projectPanels().includes('activities')" x-effect="syncProjectSelect($el, 'activities')" @change="setOpt('activities','project',$event.target.value)"></select>
-      <select class="form-select form-select-sm w-auto" aria-label="Model" @change="setOpt('activities','model',$event.target.value)">
-        <template x-for="m in (d('activities') ? d('activities').models : ['all'])" :key="m"><option :value="m" :selected="m === opt('activities','model','all')" x-text="m === 'all' ? 'All models' : m"></option></template></select>
-      <select class="form-select form-select-sm w-auto" aria-label="Range" @change="setOpt('activities','range',$event.target.value)">
-        <template x-for="r in ['24h','7d','30d','all']" :key="r"><option :value="r" :selected="r === opt('activities','range','all')" x-text="r === 'all' ? 'All time' : ((meta.usage_ranges.find(x => x.id === r) || {}).label || r)"></option></template></select>
-      <button class="btn btn-sm btn-ghost-secondary gear" @click="openModal('panel', { pid: 'activities' })" aria-label="Panel options" title="Panel options">⚙</button></div></div>
-  <div class="card-body panel-body">
-    <template x-if="d('activities')"><div x-data="{ rows: () => ((d('activities').data[opt('activities','model','all')] || d('activities').data.all || {})[opt('activities','range','all')] || []) }">
-      <template x-for="r in limited(rows(), 'activities')" :key="r.name"><div class="mb-2">
-        <div class="d-flex small"><span x-text="r.name"></span><span class="ms-auto text-secondary" title="Tokens of the tool results, counted again for every later request that read them" x-text="fmtK(r.weight) + ' tokens'"></span></div>
-        <div role="progressbar" :aria-label="'Share of ' + r.name" aria-valuemin="0" aria-valuemax="100" :aria-valuenow="Math.round(100 * r.weight / Math.max(1, ...rows().map(x => x.weight)))" class="progress progress-sm"><div class="progress-bar bg-indigo" :style="'width:' + (100 * r.weight / Math.max(1, ...rows().map(x => x.weight))) + '%'"></div></div>
-      </div></template>
-      <div class="text-secondary small" x-show="!rows().length">No activity in this range.</div>
-      <div class="small text-secondary px-2 py-1" x-show="limitText(rows(), 'activities', 'activities')"><span x-text="limitText(rows(), 'activities', 'activities')"></span> · <a href="#" @click.prevent="openModal('panel', { pid: 'activities' })">⚙ settings</a></div>
-    </div></template>
-  </div></div>
-</div>
 
 <div data-panel="tasks" :class="panelClass('tasks')" x-show="!isHidden('tasks')">
   <div class="card"><div class="card-header"><h3 class="card-title">
@@ -800,92 +725,6 @@ const viewSettings = JSON.parse(document.getElementById('view-settings').textCon
       <td :title="r.median_tokens == null ? '' : Number(r.median_tokens).toLocaleString()" x-text="r.median_tokens == null ? '–' : fmtAxisK(r.median_tokens)"></td><td x-text="fmtSeconds(r.median_seconds, false)"></td><td x-text="r.notes.join(' · ')"></td>
     </tr></template></tbody></table>
     <div class="small text-secondary px-3 py-2">Record a verdict with <code>master.py agent-done JOB --result good|fixed|partial|bad</code>.</div>
-  </div></div>
-</div>
-
-<div data-panel="processes" :class="panelClass('processes')" x-show="!isHidden('processes')">
-  <div class="card"><div class="card-header"><h3 class="card-title">Processes</h3>
-    <div class="card-actions d-flex gap-2 align-items-center">
-      <select class="form-select form-select-sm project-select" aria-label="Filter by project" x-show="projectPanels().includes('processes')" x-effect="syncProjectSelect($el, 'processes')" @change="setOpt('processes','project',$event.target.value)"></select>
-      <label class="form-check m-0"><input type="checkbox" class="form-check-input" :checked="runningOnly()" @change="setOpt('processes','runningOnly',$event.target.checked)"><span class="form-check-label">Running only</span></label>
-      <button class="btn btn-sm btn-ghost-secondary gear" @click="openModal('panel', { pid: 'processes' })" aria-label="Panel options" title="Panel options">⚙</button></div></div>
-  <div class="card-body panel-body p-0">
-    <template x-for="item in (d('processes')?.busy_devices || [])" :key="item.device"><div class="d-flex flex-wrap align-items-center gap-2 px-3 py-1">
-      <span class="badge device-chip" title="Device in use" x-text="'Busy: ' + item.device"></span><span class="small text-break" x-text="item.agents.join(', ')"></span>
-    </div></template>
-    <table class="table table-sm table-striped card-table mb-0"><thead x-sorting="'processes'" class="sticky-top"><tr><th>Kind</th><th>Name</th><th>State</th><th>What</th></tr></thead>
-      <tbody><template x-for="(r, i) in limited(sorted(processesShown(), 'processes'), 'processes')" :key="i"><tr>
-        <td x-text="r.kind"></td><td><span x-text="projectTag(r) + r.name"></span>
-          <div class="small text-break" x-text="r.native_id ? nativeMeta(r) : ''"></div>
-          <div class="small text-break" x-show="r.run_id" x-text="[(r.tasks || []).map(n => 'T' + n).join(', '), r.run_id].filter(Boolean).join(' · ')"></div>
-          <template x-for="device in (r.devices || [])" :key="device"><span class="badge device-chip" title="Device in use" x-text="'Device: ' + device"></span></template></td>
-        <td><span class="badge" :class="({RUNNING: 'bg-blue-lt', WAITING: 'bg-blue-lt', FINISHING: 'bg-blue-lt', FAILED: 'bg-red-lt', BLOCKED: 'bg-orange-lt', HANDOFF: 'bg-yellow-lt', PARTIAL: 'bg-yellow-lt'})[r.state] || 'bg-secondary-lt'" :title="hint('process', r.state)" x-text="cap(r.state)"></span>
-          <div class="small" x-show="r.reason" x-text="r.reason"></div>
-          <div class="small" :class="r.heartbeat_age >= HEARTBEAT_STALE_SECONDS && 'text-warning'" x-show="r.heartbeat_age != null" x-text="'Heartbeat ' + r.heartbeat_age + ' s ago' + (r.heartbeat_age >= HEARTBEAT_STALE_SECONDS ? ' (stale)' : '')"></div>
-          <template x-for="code in (r.drift || [])" :key="code"><div class="small text-warning" x-text="DRIFT_TEXT[code] || code"></div></template>
-          <span class="badge bg-orange-lt" x-show="r.unassigned" title="No task linked">Unassigned</span></td><td><span x-text="r.what"></span><span class="small text-secondary" x-show="r.effort" x-text="' · effort ' + r.effort"></span></td></tr></template></tbody></table>
-    <div class="small text-secondary px-3 py-2" x-show="d('processes') && !processesShown().length" x-text="processesHidden() ? 'No running processes. ' + processesHidden() + ' hidden by the filter.' : processesDone().length ? 'No running processes.' : 'No processes.'"></div>
-    <div class="small text-secondary px-3 py-2" x-show="limitText(processesShown(), 'processes', 'processes')"><span x-text="limitText(processesShown(), 'processes', 'processes')"></span> · <a href="#" @click.prevent="openModal('panel', { pid: 'processes' })">⚙ settings</a></div>
-    <details x-show="processesDone().length" :open="opt('processes','doneOpen',false)" @toggle="setOpt('processes','doneOpen',$event.target.open)">
-      <summary class="text-secondary px-3 py-2" x-text="'Finished (' + processesDone().length + ')'"></summary>
-      <table class="table table-sm table-striped card-table mb-0"><thead x-sorting="'processes-done'" class="sticky-top"><tr><th>Kind</th><th>Name</th><th>State</th><th>What</th></tr></thead>
-        <tbody><template x-for="(r, i) in limited(sorted(processesDone(), 'processes-done'), 'processes')" :key="i"><tr>
-          <td x-text="r.kind"></td><td><span x-text="projectTag(r) + r.name"></span>
-            <div class="small text-break" x-text="r.native_id ? nativeMeta(r) : ''"></div></td><td><span class="badge bg-secondary-lt" :title="hint('process', r.state)" x-text="cap(r.state)"></span></td><td><span x-text="r.what"></span><span class="small text-secondary" x-show="r.effort" x-text="' · effort ' + r.effort"></span></td></tr></template></tbody></table>
-      <div class="small text-secondary px-3 py-2" x-show="limitText(processesDone(), 'processes', 'finished processes')"><span x-text="limitText(processesDone(), 'processes', 'finished processes')"></span> · <a href="#" @click.prevent="openModal('panel', { pid: 'processes' })">⚙ settings</a></div>
-    </details>
-  </div></div>
-</div>
-
-<div data-panel="locks" :class="panelClass('locks')" x-show="!isHidden('locks')">
-  <div class="card"><div class="card-header"><h3 class="card-title">File locks</h3>
-    <div class="card-actions d-flex gap-2 align-items-center">
-      <select class="form-select form-select-sm project-select" aria-label="Filter by project" x-show="projectPanels().includes('locks')" x-effect="syncProjectSelect($el, 'locks')" @change="setOpt('locks','project',$event.target.value)"></select>
-      <button class="btn btn-sm btn-ghost-secondary gear" @click="openModal('panel', { pid: 'locks' })" aria-label="Panel options" title="Panel options">⚙</button></div></div>
-  <div class="card-body panel-body p-0">
-    <table class="table table-sm card-table mb-0" x-show="!d('locks') || d('locks').rows.length"><thead x-sorting="'locks'"><tr><th>Path</th><th>Owner</th><th>PID</th></tr></thead>
-      <tbody><template x-for="r in limited(sorted(d('locks') ? d('locks').rows : [], 'locks'), 'locks')" :key="r.path"><tr><td x-text="projectTag(r) + r.path"></td><td x-text="r.owner"></td><td x-text="r.pid"></td></tr></template></tbody></table>
-    <div class="text-center px-3 py-4" role="status" x-show="d('locks') && !d('locks').rows.length"><div class="fw-bold">No file locks.</div>
-      <div class="small text-secondary">A lock appears here while a session holds a file.</div></div>
-    <div class="small text-secondary px-3 py-2" x-show="limitText((d('locks') ? d('locks').rows : []), 'locks', 'locks')"><span x-text="limitText((d('locks') ? d('locks').rows : []), 'locks', 'locks')"></span> · <a href="#" @click.prevent="openModal('panel', { pid: 'locks' })">⚙ settings</a></div>
-  </div></div>
-</div>
-
-<div data-panel="refusals" :class="panelClass('refusals')" x-show="!isHidden('refusals')">
-  <div class="card"><div class="card-header"><h3 class="card-title">Safety refusals by agent</h3>
-    <div class="card-actions d-flex gap-2 align-items-center">
-      <select class="form-select form-select-sm project-select" aria-label="Filter by project" x-show="projectPanels().includes('refusals')" x-effect="syncProjectSelect($el, 'refusals')" @change="setOpt('refusals','project',$event.target.value)"></select>
-      <button class="btn btn-sm btn-ghost-secondary gear" @click="openModal('panel', { pid: 'refusals' })" aria-label="Panel options" title="Panel options">⚙</button></div></div>
-  <div class="card-body panel-body">
-    <template x-if="d('refusals')"><div>
-      <p class="text-secondary mb-0" x-show="!d('refusals').groups.length">No safety refusals recorded.</p>
-      <template x-for="(g, i) in d('refusals').groups" :key="i"><details class="mb-2">
-        <summary class="text-break"><strong x-text="projectTag(g) + g.agent"></strong> <span class="text-secondary" x-text="'(' + g.events.length + ')'"></span></summary>
-        <ul class="mb-0">
-          <template x-for="(e, j) in g.events" :key="j"><li class="text-break"><code x-text="e.tool"></code> <span x-text="e.gate"></span> <span class="text-secondary" x-text="fmtStart(e.time)"></span></li></template>
-        </ul>
-      </details></template>
-    </div></template>
-  </div></div>
-</div>
-
-<div data-panel="test-timings" :class="panelClass('test-timings')" x-show="!isHidden('test-timings')">
-  <div class="card"><div class="card-header"><h3 class="card-title">Test and CI durations</h3>
-    <div class="card-actions d-flex gap-2 align-items-center">
-      <select class="form-select form-select-sm project-select" aria-label="Filter by project" x-show="projectPanels().includes('test-timings')" x-effect="syncProjectSelect($el, 'test-timings')" @change="setOpt('test-timings','project',$event.target.value)"></select>
-      <button class="btn btn-sm btn-ghost-secondary gear" @click="openModal('panel', { pid: 'test-timings' })" aria-label="Panel options" title="Panel options">⚙</button></div></div>
-  <div class="card-body panel-body">
-    <template x-if="d('test-timings')"><div>
-      <p class="text-secondary mb-0" x-show="!d('test-timings').rows.length">No test or CI timings recorded.</p>
-      <table class="table table-sm" x-show="d('test-timings').rows.length"><thead x-sorting="'test-timings'"><tr><th>Started</th><th>Source</th><th>Pack or job</th><th class="text-end">Duration</th><th>Result</th></tr></thead>
-        <tbody><template x-for="(r, i) in sorted(d('test-timings').rows, 'test-timings')" :key="i"><tr>
-          <td class="text-nowrap" x-text="fmtStart(r.time)"></td>
-          <td x-text="({local_pack: 'Local pack', ci_pack: 'CI pack', ci_job: 'CI job'})[r.source]"></td>
-          <td class="text-break"><span x-text="projectTag(r) + r.name"></span><span class="small text-secondary ms-1" x-text="r.workflow || [r.platform, r.python && 'Python ' + r.python].filter(Boolean).join(' · ')"></span></td>
-          <td class="text-nowrap text-end" x-text="fmtSeconds(r.duration_s)"></td>
-          <td><span x-text="r.result"></span><span class="small text-secondary ms-1" x-show="r.counts" x-text="r.counts ? r.counts.pass + ' pass · ' + r.counts.fail + ' fail · ' + r.counts.skip + ' skip' : ''"></span></td>
-        </tr></template></tbody></table>
-    </div></template>
   </div></div>
 </div>
 
@@ -1230,10 +1069,6 @@ const viewSettings = JSON.parse(document.getElementById('view-settings').textCon
         <template x-for="n in [3, 5, 10, 25, 0]" :key="n"><option :value="n" :selected="opt('tasks','recentLimit',5) === n" x-text="n || 'All'"></option></template></select></div>
       <div class="col-12" x-show="modal.pid === 'tasks'"><label class="form-check form-switch"><input type="checkbox" class="form-check-input" :checked="opt('tasks','showRecent',true)"
         @change="setOpt('tasks','showRecent',$event.target.checked)"><span class="form-check-label">Show recently completed</span></label></div>
-      <div class="col-12" x-show="modal.pid === 'efficiency'"><label class="form-check form-switch"><input type="checkbox" class="form-check-input" :checked="opt('efficiency','showDetails',true)"
-        @change="setOpt('efficiency','showDetails',$event.target.checked)"><span class="form-check-label">Show fresh tokens and rereads</span></label></div>
-      <div class="col-12" x-show="modal.pid === 'efficiency'"><label class="form-check form-switch"><input type="checkbox" class="form-check-input" :checked="opt('efficiency','showColdCache',true)"
-        @change="setOpt('efficiency','showColdCache',$event.target.checked)"><span class="form-check-label">Show large requests without cache</span></label></div>
       <div class="col-12" x-show="modal.pid === 'context'"><label class="form-check form-switch"><input type="checkbox" class="form-check-input" :checked="opt('context','showSubagents',true)"
         @change="setOpt('context','showSubagents',$event.target.checked)"><span class="form-check-label">Show sub-agents</span></label></div>
       <div class="col-12" x-show="modal.pid === 'providers'"><label class="form-check form-switch"><input type="checkbox" class="form-check-input" :checked="opt('providers','showUsage',true)"

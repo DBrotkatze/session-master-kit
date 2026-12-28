@@ -176,7 +176,7 @@ class CompactionTests(unittest.TestCase):
 	def test_panel_markup(self):
 		"""Bind the text, tooltip and unknown-state visibility to both gauges in the wrapping layout."""
 		assets = ROOT / 'session-master-kit' / 'assets' / 'v2'
-		panel = (assets / 'index.html').read_text(encoding='utf-8').split('data-panel="context"')[1].split('data-panel="efficiency"')[0]
+		panel = (assets / 'index.html').read_text(encoding='utf-8').split('data-panel="context"')[1].split('data-panel="providers"')[0]
 		self.assertIn('d-flex flex-wrap align-items-baseline', panel)
 		for row in ('c()', 'a'):
 			self.assertIn('x-show="%s.compaction_count != null && !(%s.compaction_count > 0 && %s.compaction_key)"' % (row, row, row), panel)

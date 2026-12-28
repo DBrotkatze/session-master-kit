@@ -788,9 +788,10 @@ def _copy_kit(dest, dry=False, prune=False, retire=None):
 			      % (M.KIT_FOLDER, " Files that name providers.py: " + ", ".join(users) if users else ""))
 
 
-def _providers_py_users(target, limit=10, max_size=200000, max_files=2000):
-	"""Relative paths (at most LIMIT) of the *.py and *.sh files in the kit's plugins/ folder and in tools/ and scripts/ of TARGET that name providers.py.
-	Hidden folders, `node_modules` and files above MAX_SIZE bytes are skipped; at most MAX_FILES files are read."""
+def _providers_py_users(target):
+	"""Relative paths (at most 10) of the *.py and *.sh files in the kit's plugins/ folder and in tools/ and scripts/ of TARGET that name providers.py.
+	Hidden folders, `node_modules` and files above 200000 bytes are skipped; at most 2000 files are read."""
+	limit, max_size, max_files = 10, 200000, 2000
 	found, seen = [], 0
 	for top in (os.path.join(M.KIT_FOLDER, "plugins"), "tools", "scripts"):
 		for root, dirs, files in os.walk(os.path.join(target, top)):

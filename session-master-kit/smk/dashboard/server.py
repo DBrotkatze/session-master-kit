@@ -478,7 +478,8 @@ def main(argv=None):
 		serve(args=a)
 		return 0
 	if "--json" in a or "--once" in a:	# --once: the startup check a server of kit 10.10.0 or older runs on this file before it restarts
-		print(json.dumps(snapshot.collect_snapshot()))
+		found = snapshot.collect_snapshot()
+		print(json.dumps({k: v for k, v in found.items() if not k.startswith("_")}))	# "_..." keys are for the server, some hold bytes
 		return 0
 	port = None
 	if "--port" in a:

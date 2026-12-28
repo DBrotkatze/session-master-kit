@@ -58,33 +58,32 @@ class Page(unittest.TestCase):
 		"""First view as before; numbers by value, empty last both ways, equal rows stay; options and headers show one setting."""
 		out = self.node("""
 const p = page(META, {});
-const rows = [{agent: 'b10', daily_tokens: 9, weekly_tokens: 1}, {agent: 'other (2 more)', daily_tokens: 500, weekly_tokens: 500},
-  {agent: 'b9', daily_tokens: 100, weekly_tokens: 3}, {agent: 'a', daily_tokens: null, weekly_tokens: 2}, {agent: 'c', daily_tokens: 9, weekly_tokens: 0}];
+const rows = [{label: 'b10', fresh: 9, sessions: 1}, {label: 'zed', fresh: 500, sessions: 500}, {label: 'b9', fresh: 100, sessions: 3},
+  {label: 'a', fresh: null, sessions: 2}, {label: 'c', fresh: 9, sessions: 0}];
 p.$nextTick = () => {};
-const names = () => p.sorted(rows, 'agents').map(r => r.agent);
-const out = {first: names(), state: p.sortState('agents'), option: p.sortOption('agents'), history: p.sorted([{time: 'x'}], 'history').length, plain: p.sortState('history')};
-p.headerSort('agents', 2); out.up = names(); out.upState = p.sortState('agents'); out.custom = p.sortOption('agents');
-p.headerSort('agents', 2); out.down = names(); out.asOption = p.sortOption('agents');
-p.headerSort('agents', 0); out.byName = names(); out.nameOption = p.sortOption('agents');
-p.setSortOption('agents', 'weekly'); out.back = names(); out.backState = p.sortState('agents');
-p.headerSort('agents', 3); out.flip = p.sortState('agents');
-out.partial = [p.partialNote('locks'), p.partialNote('db-tables')];
+const names = () => p.sorted(rows, 'providers').map(r => r.label);
+const out = {first: names(), state: p.sortState('providers'), option: p.sortOption('providers'), history: p.sorted([{time: 'x'}], 'history').length, plain: p.sortState('history')};
+p.headerSort('providers', 2); out.up = names(); out.upState = p.sortState('providers'); out.custom = p.sortOption('providers');
+p.headerSort('providers', 2); out.down = names(); out.asOption = p.sortOption('providers');
+p.headerSort('providers', 0); out.byName = names(); out.nameOption = p.sortOption('providers');
+p.setSortOption('providers', 'sessions'); out.back = names(); out.backState = p.sortState('providers');
+p.headerSort('providers', 1); out.flip = p.sortState('providers');
+out.partial = [p.partialNote('providers'), p.partialNote('db-tables')];
 print(out);
 """)
-		rest = "other (2 more)"
-		self.assertEqual(out["first"], ["b9", "a", "b10", "c", rest])
-		self.assertEqual((out["state"], out["option"], out["plain"]), (None, "weekly", None))
-		self.assertEqual(out["up"], ["b10", "c", "b9", "a", rest])
-		self.assertEqual(out["down"], ["b9", "b10", "c", "a", rest])
-		self.assertEqual((out["upState"], out["custom"], out["asOption"]), ([2, 1], "", "daily"))
-		self.assertEqual((out["byName"], out["nameOption"]), (["a", "b9", "b10", "c", rest], "agent"))
-		self.assertEqual((out["back"], out["backState"], out["flip"]), (out["first"], [3, -1], [3, 1]))
+		self.assertEqual(out["first"], ["a", "b10", "b9", "c", "zed"])
+		self.assertEqual((out["state"], out["option"], out["plain"]), (None, "provider", None))
+		self.assertEqual(out["up"], ["b10", "c", "b9", "zed", "a"])
+		self.assertEqual(out["down"], ["zed", "b9", "b10", "c", "a"])
+		self.assertEqual((out["upState"], out["custom"], out["asOption"]), ([2, 1], "", "fresh"))
+		self.assertEqual((out["byName"], out["nameOption"]), (["a", "b9", "b10", "c", "zed"], "provider"))
+		self.assertEqual((out["back"], out["backState"], out["flip"]), (["zed", "b9", "a", "b10", "c"], [1, -1], [1, 1]))
 		self.assertEqual(out["partial"], ["", ""])
 
 	def test_new_project_while_open(self):
 		"""A project added, then renamed, then removed: the selectors follow, the chosen filter and an open form keep their values."""
 		out = self.node("""
-const p = page(META, {tasks: {project: 'Beta-Site'}, agents: {project: 'Beta-Site'}});
+const p = page(META, {tasks: {project: 'Beta-Site'}, context: {project: 'Beta-Site'}});
 p.$nextTick = () => {};
 p.modal = {projects: p.projectNames('Alpha App', true), adding: true, form: {project: 'Alpha App', title: 'half written'}};
 const list = () => p.projectOptions('tasks').map(x => x.id);
@@ -93,7 +92,7 @@ const added = [...META.project_names, {name: 'New One', key: 'new', folder: true
 p.applyProjects(next('1', added, {...META.projects, new: 'New One'}));
 const out = {added: list(), form: p.modal.projects.includes('New One'), title: p.modal.form.title, chosen: p.projectChoice('tasks')};
 p.applyProjects(next('2', added.map(x => x.key === 'beta' ? {...x, name: 'Gamma', aliases: []} : x), {...META.projects, beta: 'Gamma'}));
-out.renamed = [p.projectChoice('tasks'), p.projectChoice('agents'), list().includes('Beta-Site')];
+out.renamed = [p.projectChoice('tasks'), p.projectChoice('context'), list().includes('Beta-Site')];
 p.applyProjects(next('3', META.project_names.slice(0, 2), {home: 'x'}));
 out.removed = [p.projectChoice('tasks'), list()];
 print(out);

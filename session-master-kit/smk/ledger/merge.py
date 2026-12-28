@@ -24,11 +24,11 @@ def direct(events):
 	links = {}
 	for ev in events:
 		if ev.get("event") == "merge" and ev.get("kind") == "q":
-			_link(links, int(ev["id"]), int(ev["into"]))
+			link(links, int(ev["id"]), int(ev["into"]))
 	return links
 
 
-def _link(links, source, into):
+def link(links, source, into):
 	if source not in links and root(links, into) != source:
 		links[source] = into
 
@@ -52,13 +52,18 @@ def stored():
 	state = revisions.load(path)
 	hit = _INDEX.get(path)
 	if hit is None or hit[0] is not state:
-		found = [(value.get("order", [0, 0]), int(match[1]), int(value["into"]))
-		         for key, value in state.values.items() for match in [re.match(r"Q(\d+)/merge/", key)] if match]
-		links = {}
-		for _, source, into in sorted(found):
-			_link(links, source, into)
-		hit = _INDEX[path] = (state, links)
+		hit = _INDEX[path] = (state, recorded(state.values))
 	return hit[1]
+
+
+def recorded(values):
+	"""The links of the merge records among the ledger values VALUES."""
+	found = [(value.get("order", [0, 0]), int(match[1]), int(value["into"]))
+	         for key, value in values.items() for match in [re.match(r"Q(\d+)/merge/", key)] if match]
+	links = {}
+	for _, source, into in sorted(found):
+		link(links, source, into)
+	return links
 
 
 def component(n):
@@ -147,9 +152,21 @@ def _moved_waits(ev, events, links, target):
 	        for t in tasks for action, q in (("end", other), ("start", open_n))]
 
 
-def waiting_choice(thread):
-	"""What of a merged question still asks for somebody: "" when nothing does."""
-	if thread["turn"] == "author":
+def _asks_choice(events, n, thread):
+	"""True when the open question N asks the author for something: it was never answered, or the message which asked last offers
+	a choice. A later message which only reports (q-write into an answered question reopens it) asks nothing."""
+	last = None
+	for ev in events:
+		if ev.get("kind") == "q" and str(ev.get("id")) == str(n) and (ev["event"] in ("add", "reopen") or ev.get("ask")):
+			last = ev
+	if not thread["author_wrote"] or thread["approval"] or last is None or last.get("ask") or last.get("default") or not last.get("text"):
+		return True
+	return bool(re.search(r"\([a-z]\)\s*[^()\n;]", re.split(r"\n[ \t]*\n", last["text"].rstrip())[-1]))
+
+
+def waiting_choice(thread, asks):
+	"""What of a merged question still asks for somebody: "" when nothing does. ASKS: it is open and asks a choice."""
+	if thread["turn"] == "author" and asks:
 		return "still asks the author for a choice: repeat it in"
 	if thread["turn"] == "master" or thread.get("answer_handled") is False:
 		return "has a message of the author which is not dealt with: act on it in"
@@ -163,12 +180,13 @@ def merge(open_n, other, revisions=None, *, dashboard=False):
 		raise KitError("Merging needs the ledger. Run master.py ledger-import first.")
 	seen.refuse([other])	# the master does not put away a message it was not shown
 	events = store.ledger_events(False)
-	threads = chat.question_snapshot()[3]
+	opened, _, _, threads = chat.question_snapshot()
 	why = refusal(direct(events), threads, open_n, other)
 	if why:
 		raise KitError(why)
 	target, source = threads[open_n], threads[other]
-	pending = waiting_choice(source)
+	asks = any(replay.q_num(block) == other for block in opened) and _asks_choice(events, other, source)
+	pending = waiting_choice(source, asks)
 	changes = [{"kind": "q", "id": other, "event": "merge", "into": open_n, "date": timefmt.format_local(fmt="%Y-%m-%d"),
 	            "_revisions": dict(revisions or {other: source["revision"]})}]
 	for n, mine, theirs in ((open_n, target, source), (other, source, target)):

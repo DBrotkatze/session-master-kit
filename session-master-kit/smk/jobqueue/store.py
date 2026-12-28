@@ -730,6 +730,10 @@ def view():
 	state, seen = load(), read("machines.json")
 	rows = plan.machines(runners, state, seen.get("machines") or {}, cfg)
 	orders = plan.plan(state, rows, cfg, history=history())
+	for m in rows:
+		if m["name"] in orders["drain"]:
+			note = "runs empty for job %d" % orders["drain"][m["name"]]
+			m["reason"] = note if m["reason"] == "free" else "%s; %s" % (note, m["reason"])
 	waiting = sorted((j for j in state["jobs"] if j["state"] == "waiting" and "start" not in j), key=plan.order)
 	running = [j for j in state["jobs"] if j["state"] in ACTIVE]
 	ended = sorted((j for j in state["jobs"] if j["state"] in FINAL), key=lambda j: j["ended_ts"] or 0, reverse=True)

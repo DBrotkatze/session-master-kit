@@ -8,7 +8,6 @@ import time
 from types import SimpleNamespace
 
 from smk.base import reuse
-from smk.base.errors import KitError
 from smk.agents import native as native_jobs
 from smk.base import facts_cache
 from smk.base import once
@@ -70,7 +69,7 @@ def _match_native_jobs(registry, lock, jobs):
 
 
 def _collect_live():
-	"""Master lock, processes, tasks, questions and file locks as snapshot keys, plus the raw "_lock", "_agents" (name -> registry
+	"""Master lock, processes, tasks and questions as snapshot keys, plus the raw "_lock", "_agents" (name -> registry
 	entry), "_inbox" (posts, cursor), "_stats_rows" and "_stats_sig" (its file signature) the other parts are built from."""
 	lock = shared.M.read_lock() or {}
 	from smk.agents.devices import devices_for_agent
@@ -222,27 +221,14 @@ def _collect_live():
 		"open_questions": open_questions,
 		"questions_detail": questions_detail,
 		"other_questions": other_questions,
-		"file_locks": _live_file_locks(),
 		"ledger_metrics": [ledger_metrics],
 		"task_loop": loop,
 		"_lock": lock, "_agents": active_agents, "_inbox": (inbox_posts, inbox_cur), "_stats_rows": stats_rows, "_stats_sig": stats_sig,
 	}
 
 
-def _live_file_locks():
-	"""Filter expired claims in memory without pruning the shared registry on GET."""
-	if not hasattr(shared.M, "read_file_locks"):
-		return {}
-	try:
-		locks = shared.M.read_file_locks(prune=False)
-	except (OSError, KitError) as ex:	# the panel says so instead of showing no claims
-		return {"not known: %s" % ex: {"owner": "?"}}
-	dead = {pid for pid in {v.get("pid") for v in locks.values()} if pid and shared.M.owner_state({"pid": pid}) == "dead"}
-	return {k: v for k, v in locks.items() if v.get("pid") not in dead}
-
-
 def _observe_agents(entries):
-	"""Resolve each agent entry once for the Processes, Tasks and task-loop passes of this snapshot. The plugin's projections keep the
+	"""Resolve each agent entry once for the process, Tasks and task-loop passes of this snapshot. The plugin's projections keep the
 	raw facts apart from the entries; without them (no or an older plugin) the entries come back unchanged and each pass resolves its own."""
 	observe = getattr(shared.TP, "_observe", None)
 	return observe(entries, shared.M.REPO, shared.M) if callable(observe) else entries

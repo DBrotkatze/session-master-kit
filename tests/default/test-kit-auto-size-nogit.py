@@ -21,7 +21,7 @@ ENV = {k: v for k, v in os.environ.items() if not k.startswith(("MASTER_", "SESS
 ENV["PATH"] = "/nonexistent"	# no git (or any tool) on PATH: the auto-size path must not need it
 ENV.update(CLAUDE_SESSION_PID=str(os.getpid()), CLAUDE_PROJECT_DIR=PROJ, CLAUDE_MASTER_DIR=STATE, SESSION_MASTER_SERVER="off", MASTER_NO_CAFFEINE="1", MASTER_NO_STATS="1", MASTER_NO_PLUGINS="1",
            MASTER_LEDGER_FILE=os.path.join(PROJ, "l.jsonl"), MASTER_TASKS_FILE=os.path.join(PROJ, "t.md"))
-MASTER = tkit.kit_path("master", root=ROOT)
+MASTER = tkit.kit_path("master", folder=tkit.copy_kit(os.path.join(PROJ, "session-master-kit"), str(ROOT / "session-master-kit")))	# a copy: the kit takes its own checkout for the project, which would be written
 LOG = os.path.join(STATE, "write-log.jsonl")
 
 
