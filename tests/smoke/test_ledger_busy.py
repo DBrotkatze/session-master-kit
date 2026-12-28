@@ -72,10 +72,24 @@ class LedgerBusy(unittest.TestCase):
 
     def test_reader_releases_in_time(self):
         holder = self.connect("BEGIN", "SELECT * FROM events")
-        timer = threading.Timer(0.2, holder.close)
-        timer.start()
-        self.addCleanup(timer.join)
-        self.assertEqual(self.publish("second")["n"], 2)
+        probe = self.connect("PRAGMA busy_timeout=0")
+        stop, seen = threading.Event(), []
+
+        def release():	# a waiting writer lets no new reader in
+            while not stop.wait(0.005):
+                try:
+                    probe.execute("SELECT * FROM events").fetchall()
+                except sqlite3.OperationalError as ex:
+                    seen.append(str(ex))
+                    break
+            holder.close()
+        thread = threading.Thread(target=release)
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(stop.set)
+        with patch.object(self.D, "BUSY_MS", 60000):
+            self.assertEqual(self.publish("second")["n"], 2)
+        self.assertEqual(seen, ["database is locked"])
         self.assertEqual(self.saved(), [1, 2])
 
     def test_other_database_errors_stay(self):
@@ -84,14 +98,59 @@ class LedgerBusy(unittest.TestCase):
             self.publish("second")
         self.assertEqual(len(Path(self.path).read_bytes().splitlines()), 2)	# the file keeps it, the next write imports it
 
-    def test_file_that_cannot_be_cut_back(self):
-        holder = self.connect("BEGIN", "SELECT * FROM events")
-        with patch.object(self.D, "BUSY_MS", 50), patch.object(os, "truncate", side_effect=OSError("read only")), \
-                self.assertRaises(self.KitError) as raised:
+    def busy_after_append(self):
+        """A write whose line is in the file when SQLite answers busy; returns the message."""
+        other = os.path.join(os.path.dirname(self.db), "other.sqlite")
+        holder, asker = sqlite3.connect(other, autocommit=True), sqlite3.connect(other, autocommit=True, timeout=0)
+        self.addCleanup(holder.close)
+        self.addCleanup(asker.close)
+        holder.execute("BEGIN EXCLUSIVE")
+        appended = []
+
+        def busy(*args):
+            appended.append(Path(self.path).read_bytes())
+            asker.execute("BEGIN EXCLUSIVE")
+        with patch.object(self.D, "_apply", busy), self.assertRaises(self.KitError) as raised:
             self.publish("second")
-        holder.close()
-        self.assertIn("do not repeat", str(raised.exception))
-        self.assertNotIn("nothing was saved", str(raised.exception))
+        self.assertIn(b'"second"', appended[0])
+        return str(raised.exception)
+
+    def cut_back(self, events):
+        before = Path(self.path).read_bytes()
+        self.assertIn("nothing was saved", self.busy_after_append())
+        self.assertEqual(Path(self.path).read_bytes(), before)
+        self.assertEqual(self.saved(), events)
+        self.assertEqual(self.publish("second")["n"], len(events) + 1)
+
+    def test_cut_back_of_a_filled_file(self):
+        self.assertTrue(Path(self.path).read_bytes())
+        self.cut_back([1])
+
+    def test_cut_back_of_an_empty_file(self):
+        self.assertTrue(self.D.create_snapshot(self.path, self.db))
+        self.assertEqual(Path(self.path).read_bytes(), b"")
+        self.cut_back([1])
+
+    def test_cut_back_of_a_new_ledger(self):
+        os.remove(self.path)
+        os.remove(self.db)
+        self.D.ensure(self.path, self.db)
+        self.assertIn("nothing was saved", self.busy_after_append())
+        text = Path(self.path)
+        self.assertEqual(text.read_bytes() if text.exists() else b"", b"")
+        self.assertEqual(self.saved(), [])
+        self.assertEqual(self.publish("second")["n"], 1)
+
+    def test_file_that_cannot_be_cut_back(self):
+        with patch.object(os, "truncate", side_effect=OSError("read only")):
+            message = self.busy_after_append()
+        self.assertIn("do not repeat", message)
+        self.assertNotIn("nothing was saved", message)
+
+    def test_refusal_before_the_append_cuts_nothing(self):
+        with patch.object(os, "truncate", side_effect=OSError("read only")) as truncate:
+            self.locked_at_append()
+        truncate.assert_not_called()
 
     def test_failed_commit_ends_the_transaction(self):
         self.connect("BEGIN", "SELECT * FROM events")
@@ -101,19 +160,38 @@ class LedgerBusy(unittest.TestCase):
             self.assertFalse(con.in_transaction)
 
     def locked_at_append(self):
-        """A write while a reader takes its lock just before the line is appended."""
-        append = self.D._append
+        """A write while a reader takes its lock just before the exclusive transaction of the append begins."""
+        transaction = self.D._transaction
 
-        def held(*args):
-            self.holder = self.connect("BEGIN", "SELECT * FROM events")
-            append(*args)
-        with patch.object(self.D, "BUSY_MS", 50), patch.object(self.D, "_append", held), self.assertRaises(self.KitError):
+        def held(con, lock="IMMEDIATE"):
+            if lock == "EXCLUSIVE":
+                self.holder = self.connect("BEGIN", "SELECT * FROM events")
+            return transaction(con, lock)
+        with patch.object(self.D, "BUSY_MS", 50), patch.object(self.D, "_transaction", held), \
+                self.assertRaises(self.KitError) as raised:
             self.publish("second")
         self.holder.close()
+        self.assertIn("nothing was saved", str(raised.exception))
+
+    def test_reader_during_the_append(self):
+        append, refused = self.D._append, []
+
+        def read_then_append(*args):
+            try:
+                with closing(sqlite3.connect(self.db, autocommit=True, timeout=0)) as reader:
+                    reader.execute("SELECT * FROM events").fetchall()
+            except sqlite3.OperationalError as ex:
+                refused.append(str(ex))
+            append(*args)
+        with patch.object(self.D, "_append", read_then_append):
+            self.assertEqual(self.publish("second")["n"], 2)
+        self.assertEqual(refused, ["database is locked"])
+        self.assertEqual(self.saved(), [1, 2])
 
     def empty_after_refusal(self, events):
         self.locked_at_append()
-        self.assertEqual(Path(self.path).read_bytes(), b"")
+        text = Path(self.path)
+        self.assertEqual(text.read_bytes() if text.exists() else b"", b"")	# a new ledger has no file before its first line
         self.assertEqual(self.saved(), events)
 
     def test_first_write_of_a_ledger(self):

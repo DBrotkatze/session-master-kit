@@ -8,6 +8,15 @@ All notable changes to Session Master Kit. The format follows [Keep a Changelog]
 
 Versions 1.0.0 to 9.0.0 are the numbers given retroactively to the releases before the `VERSION` file existed (9.1.0); they have no date.
 
+## 15.9.1 - 2026-12-28
+
+Upgrade: install and restart the services. No state format changes.
+
+### Fixed
+
+- A write which is refused before its line is appended because the database stays busy says that nothing was saved, also on the first write of a new ledger. It could report that the text file could not be cut back and that the command must not be repeated.
+- Smoke tests of a write beside a reader follow the order of the write: the database is locked before the line is appended.
+
 ## 15.9.0 - 2026-12-28
 
 Upgrade: install and restart the services. No state format changes; records of 15.8.0 are read. An inbox alarm can appear once after the upgrade. A project with `master_orchestrate` `investigate` set to `refuse` also sets `inline` to `refuse`. Read access for other people is off until a person is added. Write waiting continuation briefs of 15.8.0 again with `brief JOB --continue`.

@@ -26,8 +26,7 @@ Python 3.12+: connections use `autocommit=True` and explicit `BEGIN IMMEDIATE` .
 readers open the database read-only and so never create or change a file (a read-only WAL reader leaves `-wal` and `-shm`
 behind); read commands and dry runs write nothing. `synchronous=FULL` (the SQLite default for a rollback journal;
 NORMAL measured no faster): a commit lost to a power cut only leaves the database older than the file, and the next writer
-imports the missing events.
-"""
+imports the missing events."""
 from contextlib import closing, contextmanager, suppress
 import json
 import os
@@ -527,9 +526,10 @@ def publish(path, db, row=None, **fields):
 				_reorder(con, path)
 				_record(con, path, top)
 		raw = R.encode(row)
-		write.size = os.path.getsize(path) if os.path.exists(path) else 0
 		with _transaction(con, "EXCLUSIVE"):	# no reader inside once the line shows: a failed commit cuts it again
+			size = os.path.getsize(path) if os.path.exists(path) else 0
 			_append(path, data, raw)
+			write.size = size	# only a line that is in the file is cut back
 			_apply(con, [(row, raw)])
 			_record(con, path, row["n"])
 	return row

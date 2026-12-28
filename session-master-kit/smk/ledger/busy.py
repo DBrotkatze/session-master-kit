@@ -44,7 +44,7 @@ def transaction(con, lock="IMMEDIATE"):
 @contextmanager
 def refusal(path, db, seconds, outcome="nothing was saved, run the command again"):
 	"""Around one write of the ledger PATH, under the ledger lock: a database DB that stayed busy for SECONDS becomes a KitError.
-	OUTCOME ends the message. A caller that appends a line sets `size`, the length of PATH before it; PATH is then cut back to it."""
+	OUTCOME ends the message. A caller that has appended a line sets `size`, the length of PATH before it; PATH is then cut back to it."""
 	write = SimpleNamespace(size=None)
 	try:
 		yield write
