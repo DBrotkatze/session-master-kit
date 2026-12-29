@@ -45,7 +45,13 @@ def side_folder(folder):
 			real, name = real.lower(), name.lower()
 		name = "%s+%s" % (name[-40:], hashlib.sha256(os.fsencode(real)).hexdigest()[:16])
 	root = os.environ.get("SESSION_MASTER_STATE_ROOT") or os.path.join("~", ".cache", "claude-master")
-	return os.path.join(os.path.abspath(os.path.expanduser(root)), "machine", "files", name or "root")
+	base = os.path.join(os.path.abspath(os.path.expanduser(root)), "machine", "files")
+	full = os.path.join(base, name or "root")
+	# Windows opens no file behind 260 characters: room is left for a file and its temp name. A folder made before stays in use.
+	if os.name == "nt" and len(full) > 170 and "+" not in real and len(os.fsencode(name)) <= 200 and not os.path.isdir(full):
+		import hashlib
+		full = os.path.join(base, "%s+%s" % (name[-40:], hashlib.sha256(os.fsencode(real.lower())).hexdigest()[:16]))
+	return full
 
 
 def kit_state(kit_dir=KIT_DIR):
@@ -239,9 +245,21 @@ class PackageFinder:
 		return spec(name, base + ".py") if os.path.isfile(base + ".py") else None
 
 
+def _guard():
+	"""A test runs: watch what this process changes (smk/base/sandbox.py)."""
+	path = os.path.join(KIT_DIR, "smk", "base", "sandbox.py")
+	if os.path.isfile(path) and not getattr(sys, "kit_test_sandbox", False):
+		with open(path, encoding="utf-8") as f:
+			space = {"__name__": "kit_test_sandbox"}
+			exec(compile(f.read(), path, "exec"), space)
+		space["guard"]()
+
+
 def install():
 	"""Make `import smk...` work in this process with the package of this folder. A process holds one package: when the finder of another
 	folder is in place and that folder still has its package, it stays."""
+	if os.environ.get("KIT_TEST_SANDBOX"):
+		_guard()
 	for finder in sys.meta_path:
 		if type(finder).__name__ == "PackageFinder":	# another copy of this file has its own class
 			if finder.kit == KIT_DIR or "smk" in sys.modules or os.path.isfile(os.path.join(finder.kit, "smk", "__init__.py")):

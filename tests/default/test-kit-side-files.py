@@ -309,7 +309,7 @@ class SideFiles(unittest.TestCase):
 		def settle(name):
 			"""Settle the side files of the project NAME -> its settings and its kept settings."""
 			file = os.path.join(self.tmp, name, "docs", "ledger.jsonl")
-			self.S.settle(file, lambda n: tkit.read(n) if os.path.exists(n) else "", (".exports.json",))
+			self.S.settle(file, lambda n: hashlib.sha256(tkit.read(n).encode()).hexdigest() if os.path.exists(n) else "", (".exports.json",))
 			place = self.S.path(file, ".exports.json")
 			return tkit.read(place) if os.path.exists(place) else None
 		tkit.write(self.S.path(self.file, ".exports.json"), "mine")
@@ -319,6 +319,8 @@ class SideFiles(unittest.TestCase):
 		os.rename(os.path.join(self.tmp, "proj"), os.path.join(self.tmp, "moved"))
 		tkit.write(self.file, "another project")
 		self.assertIsNone(settle("proj"), "a new project at the old place starts without settings")
+		waiting = glob.glob(glob.escape(self.S.path(self.file, ".origin.json")) + ".*")
+		self.assertEqual([len(n.rsplit(".", 1)[1]) for n in waiting if not n.endswith("lock")], [16], "short names for Windows paths")
 		self.assertEqual(settle("moved"), "mine")
 		self.assertEqual(settle("proj"), None)
 		os.rename(os.path.join(self.tmp, "moved"), os.path.join(self.tmp, "again"))
@@ -372,6 +374,18 @@ class SideFiles(unittest.TestCase):
 			folders = [os.path.join(self.tmp, unicodedata.normalize(form, name)) for form in ("NFC", "NFD")]
 			with patch.object(sys, "platform", "darwin"):
 				self.assertEqual(*map(kit_loader.side_folder, folders))
+
+	def test_long_side_folder_on_windows(self):
+		"""A side folder that leaves no room below 260 characters gets the short name; one that exists stays in use."""
+		windows = SimpleNamespace(name="nt", path=os.path, environ=os.environ, fsencode=os.fsencode)
+		deep = os.path.join(os.path.abspath(os.sep), *["folder" * 5] * 5)	# 155 characters wherever the test runs
+		with patch.dict(os.environ, SESSION_MASTER_STATE_ROOT=os.path.join(self.tmp, "s")), patch.object(kit_loader, "os", windows):
+			short = kit_loader.side_folder(deep)
+			self.assertLess(len(os.path.basename(short)), 60)
+			made = os.path.join(os.path.dirname(short), os.path.realpath(deep).replace("\\", "/").replace(":", "").strip("/").replace("/", "+"))
+			if os.name != "nt":
+				os.makedirs(made)
+				self.assertEqual(kit_loader.side_folder(deep), made)
 
 	def test_adopt(self):
 		"""An old side file moves; when both exist, the newer one counts and the other one is kept as a backup."""
@@ -531,7 +545,8 @@ class SideFiles(unittest.TestCase):
 		self.assertEqual(self.S.clean_side_folders(), [])
 		with patch.object(self.S.os, "lstat", side_effect=PermissionError(13, "Permission denied")):
 			self.assertEqual(self.S.clean_side_folders(now=later), [])
-		self.assertEqual(self.S.clean_side_folders(now=later), [os.path.dirname(self.S.path(os.path.join(made["gone"], "x")))])
+		gone = [os.path.dirname(self.S.path(os.path.join(made["gone"], "x")))] if POSIX else []	# Windows: a name does not give back its path
+		self.assertEqual(self.S.clean_side_folders(now=later), gone)
 
 
 class Project(unittest.TestCase):
@@ -565,7 +580,10 @@ class Project(unittest.TestCase):
 		found = []
 		for folder, _, names in os.walk(self.root):
 			for name in names:
-				rel = os.path.relpath(os.path.join(folder, name), self.root)
+				full = os.path.join(folder, name)
+				rel = os.path.relpath(full, self.root).replace(os.sep, "/")
+				if not POSIX and name == "install.pending" and not os.path.getsize(full):	# see test_4_upgrade
+					continue
 				if re.search(r"\.(lock|flock|guard|bak|pid|log|db)\b|\.views\.json|\.decision-exports|\.tmp\.|(^|/)\.state/", rel):
 					found.append(rel)
 		return found
@@ -631,7 +649,10 @@ class Project(unittest.TestCase):
 		tkit.write(os.path.join(self.root, ".claude", "skills", "handover-session-master", "SKILL.md.tmp.%d.%d.0" % (pid, time.time_ns() // 1000 - 10 ** 8)), "half")
 		self.assertRegex(self.install(), r"moved \d+ side file\(s\) of an older kit out of the project")
 		self.assertEqual(self.leftovers(), [])
-		self.assertFalse(os.path.exists(old))
+		if POSIX:
+			self.assertFalse(os.path.exists(old))
+		else:	# Windows cannot remove the marker of the install under its lock: it stays, empty, which means nothing
+			self.assertEqual({n: os.path.getsize(os.path.join(old, n)) for n in os.listdir(old)}, {"install.pending": 0})
 		self.assertIn("an old edit", [tkit.read(n) for n in tkit.kept(view, env=self.env)])
 		self.assertEqual(tkit.read(tkit.side(os.path.join(docs, "ledger.jsonl"), ".decision-exports.json", self.env)), '{"docs/x.md": "1"}')
 		self.assertEqual(tkit.read(os.path.join(tkit.kit_state(self.kit, self.env), "server.log")), "log\n")
@@ -655,8 +676,11 @@ class Project(unittest.TestCase):
 		self.assertEqual(tkit.read(os.path.join(tkit.kit_state(self.kit, self.env), "ledger-upgrade", "note")), "recovery")
 		self.assertIn("upgrade", tkit.read(marker) + tkit.read(os.path.join(tkit.kit_state(self.kit, self.env), "install.pending")))
 		self.install()
-		self.assertFalse(os.path.exists(marker))
-		self.assertFalse(os.path.exists(os.path.join(tkit.kit_state(self.kit, self.env), "install.pending")))
+		for name in (marker, os.path.join(tkit.kit_state(self.kit, self.env), "install.pending")):
+			if POSIX:
+				self.assertFalse(os.path.exists(name))
+			else:	# Windows: an install marker stays, empty
+				self.assertEqual(os.path.getsize(name), 0, name)
 		self.assertEqual(self.leftovers(), [])
 
 	def test_6_state_folder_in_the_kit(self):

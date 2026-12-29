@@ -35,6 +35,7 @@ from smk.base import flat, platform_compat as PC  # noqa: E402
 from smk.cli import item_commands, mail_commands  # noqa: E402
 from smk.install import kit_files  # noqa: E402
 from smk.jobqueue import agent as queue_agent  # noqa: E402
+from smk.jobqueue import agent_care as queue_care  # noqa: E402
 from smk.session import agent_asks, detach, identity, inbox, running  # noqa: E402
 from smk.upkeep import perf, side_cleanup  # noqa: E402
 
@@ -350,10 +351,12 @@ class Queue(unittest.TestCase):
 		blob = machine.blob_path("a" * 64)
 		Path(blob).write_text("x")
 		os.utime(blob, (1, 1))
-		for days in (0, 7):
-			machine.op_prune({"days": days})
+		# what the bootstrap sends before this module
+		with mock.patch.object(queue_agent, "prune_cache", queue_care.prune_cache):
+			for days in (0, 7):
+				machine.op_prune({"days": days})
 		self.assertFalse(os.path.exists(blob))
-		# what the bootstrap sends before this module; no supervisor is started
+		# the same for this one; no supervisor is started
 		with mock.patch.object(queue_agent, "clean", lambda env: (dict(env), [])), mock.patch.object(queue_agent.subprocess, "Popen"), \
 				self.assertRaises(FileExistsError):
 			machine.op_start({"run": run, "files": [], "links": [], "argv": ["true"], "env": {}, "minutes": 1})

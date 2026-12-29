@@ -2,15 +2,16 @@
 
 `job-patch base` makes base/ and tree/ and records a fingerprint of base/ outside the work folder; `job-patch make` writes the patch.
 merge-copies and agent-done refuse a hand-over whose base/ changed after the copy, or whose patch is missing, empty, does not apply
-to base/ or does not give tree/ (problem()). Where a fingerprint is recorded, the patch of the last `make` is the only hand-over."""
+to base/, does not give tree/ or is not the one that `make` checked (problem()). Where a fingerprint is recorded, the patch of the last
+`make` is the only hand-over."""
 import argparse
+import contextlib
 import difflib
 import hashlib
 import json
 import os
 from pathlib import Path
 import shutil
-import tempfile
 
 from smk.base import flat
 from smk.base import platform_compat as PC
@@ -32,7 +33,8 @@ def _skip(folder, names):
 
 
 def snapshot(top):
-	"""{relative path: sha256, or "link:TARGET"} of the files below TOP; OSError when TOP or a folder in it cannot be read."""
+	"""{relative path: sha256, or "link:TARGET"} of the files below TOP; OSError when TOP or a folder in it cannot be read. An executable
+	file has its bits behind the sha256: "SHA+111" (not on Windows)."""
 	def stop(error):
 		raise error
 
@@ -49,11 +51,23 @@ def snapshot(top):
 			else:
 				with open(path, "rb") as stream:
 					found[rel] = hashlib.file_digest(stream, "sha256").hexdigest()
+					bits = 0 if PC.is_windows() else os.fstat(stream.fileno()).st_mode & 0o111
+					if bits:
+						found[rel] += "+%o" % bits
 	return found
 
 
 def _differing(one, two):
 	return sorted(rel for rel in one.keys() | two.keys() if one.get(rel) != two.get(rel))
+
+
+def _bits(value):
+	"""The executable bits in a value of snapshot()."""
+	return 0 if value.startswith("link:") else int(value.partition("+")[2] or "0", 8)
+
+
+def _content(value):
+	return value if value.startswith("link:") else value.partition("+")[0]
 
 
 def _named(paths):
@@ -65,31 +79,54 @@ def _record_path(job):
 
 
 def record(job, work):
-	"""The fingerprint recorded for the base/ of JOB in the folder WORK, or None; ValueError when the record cannot be read."""
+	"""The fingerprint recorded for the base/ of JOB in the folder WORK, or None; ValueError when the record cannot be read. A run that ended
+	while it replaced the patch left "next": it counts when that patch is in its place, else the former one does."""
 	path = _record_path(job)
 	try:
 		with open(path, encoding="utf-8") as stream:
 			data = json.load(stream)
-		if not (isinstance(data, dict) and isinstance(data.get("files"), dict)):
+		if not (isinstance(data, dict) and isinstance(data.get("files"), dict) and all(isinstance(v, str) for v in data["files"].values())
+		        and all(isinstance(data.get(k), str) for k in ("work", "source"))
+		        and all(isinstance(data.get(k, ""), str) for k in ("patch", "sha"))
+		        and ("next" not in data or isinstance(data["next"], dict) and all(isinstance(data["next"].get(k), str) for k in ("patch", "sha")))):
 			raise ValueError("not a fingerprint record")
 	except FileNotFoundError:
 		return None
 	except (OSError, ValueError) as ex:
 		raise ValueError("the recorded fingerprint %s cannot be read (%s)" % (path, ex))
-	return data if data.get("work") == os.path.realpath(work) else None
+	if data["work"] != os.path.realpath(work):
+		return None
+	coming = data.pop("next", None)
+	if coming and _sha_of(os.path.join(work, coming["patch"])) == coming["sha"]:
+		data.update(coming)
+	return data
 
 
-def work_of(job):
-	"""The work folder of JOB: of its latest registry entry, else by its name."""
-	master = flat.submod("copies").M
-	entry = next((e for e in reversed(master.read_procs()) if e.get("kind") == "agent" and e.get("agent") == job and e.get("work_dir")), None)
-	return entry["work_dir"] if entry else master.job_folder(job)
+def _sha_of(path):
+	"""The checksum of the file PATH, None when it cannot be read."""
+	try:
+		return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+	except OSError:
+		return None
+
+
+def _latest(job, field, rows=None):
+	"""The latest registry entry of JOB that has FIELD, or None; ROWS: the registry, when the caller has read it."""
+	rows = flat.submod("copies").M.read_procs() if rows is None else rows
+	return next((e for e in reversed(rows) if e.get("kind") == "agent" and e.get("agent") == job and e.get(field)), None)
+
+
+def work_of(job, rows=None):
+	"""The work folder of JOB: of its latest registry entry, else by its name. ROWS as in _latest()."""
+	entry = _latest(job, "work_dir", rows)
+	return entry["work_dir"] if entry else flat.submod("copies").M.job_folder(job)
 
 
 def applied(patch, base):
-	"""{relative path: bytes, None for a deleted file} of the files that PATCH changes in the folder BASE; PatchError when it does not apply."""
-	result = {}
-	for old, new, _, hunks in P._file_patches(Path(patch).read_bytes()):
+	"""{relative path: (bytes, mode of the header or None), None for a deleted file} of the files that PATCH (its bytes) changes in the folder BASE;
+	PatchError when it does not apply."""
+	result, modes = {}, {}
+	for old, new, mode, hunks in P._file_patches(patch):
 		rel = old or new
 		path = P._target_file(Path(base), rel)
 		if rel not in result:
@@ -105,32 +142,37 @@ def applied(patch, base):
 		if new is None and data:
 			raise P.PatchError("%s: deleted by the patch but lines are left" % rel)
 		result[rel] = data if new is not None else None
-	return result
+		if mode is not None:
+			modes[rel] = mode
+	return {rel: None if data is None else (data, modes.get(rel)) for rel, data in result.items()}
 
 
 def _fault(patch, base, start, goal):
-	"""Why PATCH on base/ (fingerprint START) does not give the fingerprint GOAL of tree/; None when it does."""
-	if not Path(patch).stat().st_size:
+	"""Why PATCH (its bytes) on base/ (fingerprint START) does not give the fingerprint GOAL of tree/; None when it does."""
+	if not patch:
 		return "is empty"
 	try:
 		changed = applied(patch, base)
 	except (OSError, UnicodeError, P.PatchError) as ex:
 		return "does not apply to base/ (%s)" % ex
-	got = dict(start)
-	for rel, data in changed.items():
-		got.pop(rel, None)
-		if data is not None:
-			got[rel] = hashlib.sha256(data).hexdigest()
-	left = _differing(got, goal)
+	def state(value):
+		"""Content, and whether the owner may run it: what a patch can say about a file."""
+		return _content(value), bool(_bits(value) & 0o100)
+
+	got = {rel: state(value) for rel, value in start.items()}
+	for rel, change in changed.items():
+		before = got.pop(rel, None)
+		if change is not None:
+			data, mode = change
+			runs = bool(mode & 0o100) if mode is not None else bool(before and before[1])
+			got[rel] = hashlib.sha256(data).hexdigest(), runs and not PC.is_windows()
+	left = _differing(got, {rel: state(value) for rel, value in goal.items()})
 	return "applied to base/ does not give tree/: %s" % _named(left) if left else None
 
 
-def _mode_fault(base, tree, start, goal):
+def _mode_fault(start, goal):
 	"""Why the executable bits of tree/ cannot be handed over, or None. A new file carries its bit in the patch, a changed one cannot."""
-	if PC.is_windows():
-		return None
-	changed = sorted(rel for rel in start.keys() & goal.keys() if not (start[rel] + goal[rel]).count("link:")
-	                 and (os.stat(os.path.join(base, rel)).st_mode ^ os.stat(os.path.join(tree, rel)).st_mode) & 0o100)
+	changed = sorted(rel for rel in start.keys() & goal.keys() if _bits(start[rel]) != _bits(goal[rel]))
 	if changed:
 		return ("the executable bit changed: %s. A patch cannot carry it: set it in tree/ as in base/ and report the chmod beside "
 		        "the patch" % _named(changed))
@@ -160,21 +202,31 @@ def _problem(job, work):
 		return ("no fingerprint of %s was recorded, so a change of base/ after the copy cannot be seen. Jobs make their folders "
 		        "with `master.py job-patch base %s SOURCE`; here compare the patch with the source yourself" % (base, job))
 	start, goal = snapshot(base), snapshot(tree)
-	moved = _differing(known["files"], start)
+	moved = _moved(known, start)
 	if moved:
 		return ("base/ changed after the copy: %s. Restore these files from %s (nothing may run or write inside base/), "
 		        "then `master.py job-patch make %s`" % (_named(moved), known["source"], job))
-	why = _mode_fault(base, tree, start, goal)
+	why = _mode_fault(start, goal)
 	if why:
 		return why
 	patch = os.path.join(work, known.get("patch") or "")
 	if not os.path.isfile(patch):
 		return "tree/ has changes (%s) but there is no patch of `job-patch make`. Run `master.py job-patch make %s`" % (
 			_named(_differing(start, goal)), job) if start != goal else None
-	if start == goal and not os.path.getsize(patch):
+	data = Path(patch).read_bytes()
+	if start == goal and not data:
 		return None
-	why = _fault(patch, base, start, goal)
+	why = _fault(data, base, start, goal)
+	if not why and known.get("sha") and known["sha"] != hashlib.sha256(data).hexdigest():
+		why = "is not the file that `job-patch make` checked"
 	return "%s %s. Run `master.py job-patch make %s`" % (os.path.basename(patch), why, job) if why else None
+
+
+def _moved(known, start):
+	"""The files of base/ (fingerprint START) that differ from the record KNOWN. A record of an older version holds no executable bits."""
+	if not known.get("modes"):
+		start = {rel: _content(value) for rel, value in start.items()}
+	return _differing(known["files"], start)
 
 
 def _diff(base, tree):
@@ -218,14 +270,14 @@ def make_base(job, source, work):
 	shutil.copytree(source, base, ignore=skip, symlinks=True)
 	shutil.copytree(base, tree, symlinks=True)
 	os.makedirs(os.path.dirname(_record_path(job)), exist_ok=True)
-	PC.state_files().write_file(_record_path(job), json.dumps({"work": work, "source": source, "files": snapshot(base)}))
+	PC.state_files().write_file(_record_path(job), json.dumps({"work": work, "source": source, "modes": True, "files": snapshot(base)}))
 
 
 def make_patch(job, work, name):
 	"""Write the checked patch NAME into WORK and return (path, number of files); an existing file is replaced only by a good patch."""
 	if os.path.basename(name) != name or not name.endswith(".patch"):
 		raise ValueError("FILE.patch is a file name in the work folder, ending in .patch")
-	if name == RESERVED:
+	if name.lower() == RESERVED:
 		raise ValueError("%s is a name of the kit; choose another" % RESERVED)
 	known = record(job, work)
 	if not known:
@@ -234,29 +286,38 @@ def make_patch(job, work, name):
 	if not (os.path.isdir(base) and os.path.isdir(tree)):
 		raise ValueError("base/ or tree/ of %s is gone; no file was changed" % work)
 	start, goal = snapshot(base), snapshot(tree)
-	moved = _differing(known["files"], start)
+	moved = _moved(known, start)
 	if moved:
 		raise ValueError("base/ changed after the copy: %s. Restore these files from %s, then run this again" % (_named(moved), known["source"]))
-	why = _mode_fault(base, tree, start, goal)
+	why = _mode_fault(start, goal)
 	if why:
 		raise ValueError(why)
 	if start == goal:
 		raise ValueError("tree/ equals base/: there is nothing to write, no file was changed")
 	target = os.path.join(work, name)
 	data = _diff(base, tree)
-	handle, new = tempfile.mkstemp(dir=work, prefix=name + ".", suffix=".new")	# never a file that is there
+	why = _fault(data, base, start, goal)
+	if why:
+		raise ValueError("the patch %s; no file was changed" % why)
+	new = os.path.join(work, ".job-patch-%s.new" % os.urandom(6).hex())	# short for any NAME; its mode follows the umask
+	coming = {"patch": name, "sha": hashlib.sha256(data).hexdigest()}
+	save = PC.state_files().write_file
 	try:
-		with os.fdopen(handle, "wb") as stream:
+		with open(new, "xb") as stream:	# never a file that is there
 			stream.write(data)
-		os.chmod(new, 0o644)
-		why = _fault(new, base, start, goal)
-		if why:
-			raise ValueError("the patch %s; no file was changed" % why)
-		PC.replace_atomic(new, target)
+		# the record names both patches until the new one is in its place: record() tells which counts, whenever this program ends
+		save(_record_path(job), json.dumps(dict(known, next=coming)))
+		try:
+			PC.replace_atomic(new, target)
+		except BaseException:
+			if os.path.lexists(new):	# not placed
+				save(_record_path(job), json.dumps(known))
+			raise
+		with contextlib.suppress(OSError):	# the patch is in its place, and the record says so already
+			save(_record_path(job), json.dumps(dict(known, **coming)))
 	finally:
 		if os.path.lexists(new):
 			os.remove(new)
-	PC.state_files().write_file(_record_path(job), json.dumps(dict(known, patch=name)))
 	return target, len(_differing(start, goal))
 
 
@@ -271,7 +332,11 @@ def cli(_name, args):
 	from smk.session import agent_commands
 	if verb != "check" and job != os.environ.get("SMK_AGENT_JOB") and agent_commands.started_agent():
 		parser.exit(1, "job-patch: BLOCKED (agent): `job-patch %s` only for your own job, not %s\n" % (verb, job))
-	work = work_of(job)
+	rows = copies.M.read_procs()	# one look: the run that is checked is the one whose folder is used
+	run, newest = os.environ.get("SMK_AGENT_RUN"), _latest(job, "run_id", rows)
+	if verb != "check" and job == os.environ.get("SMK_AGENT_JOB") and run and newest and newest["run_id"] != run:
+		parser.exit(1, "job-patch: BLOCKED (agent): a newer run of %s has the work folder now; this run changes nothing there\n" % job)
+	work = work_of(job, rows)
 	try:
 		if verb == "base":
 			make_base(job, rest[1], work)

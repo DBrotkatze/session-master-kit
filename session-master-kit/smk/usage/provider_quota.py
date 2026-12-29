@@ -16,6 +16,8 @@ CLI usage:
   python3 -I session-master-kit/provider_quota.py clear <provider>
   python3 -I session-master-kit/provider_quota.py retire-probe <provider>
 """
+import contextlib
+import contextvars
 import copy
 import hashlib
 import json
@@ -23,7 +25,9 @@ import marshal
 import math
 import os
 import re
+import stat
 import sys
+import tempfile
 import time
 
 from smk.base import reuse
@@ -78,8 +82,19 @@ _QUOTA = _QuotaView()
 # CACHE_ONLY_MAX_AGE seconds old are used instead. Live probes run from the dashboard and the `status`/`check` CLI, which refresh
 # the caches. Set by set_cache_only(True) or $SMK_QUOTA_CACHE_ONLY=1.
 CACHE_ONLY = [False]
+_CACHE_ONLY_HERE = contextvars.ContextVar("smk_quota_cache_only", default=False)	# one call's override, not the process's
 BACKGROUND = [False]	# a server that shows the last value: a slow live read runs beside the request
 CACHE_ONLY_MAX_AGE = 1800.0
+
+
+@contextlib.contextmanager
+def cache_only_here():
+	"""Cached results only for this thread's call; overlapping calls do not undo each other."""
+	token = _CACHE_ONLY_HERE.set(True)
+	try:
+		yield
+	finally:
+		_CACHE_ONLY_HERE.reset(token)
 
 
 def set_cache_only(on=True):
@@ -89,7 +104,7 @@ def set_cache_only(on=True):
 
 def cache_only():
 	"""Return True when quota probes must use cached results only (set in this process or by SMK_QUOTA_CACHE_ONLY=1)."""
-	return CACHE_ONLY[0] or os.environ.get("SMK_QUOTA_CACHE_ONLY") == "1"
+	return CACHE_ONLY[0] or _CACHE_ONLY_HERE.get() or os.environ.get("SMK_QUOTA_CACHE_ONLY") == "1"
 
 
 def _cache_limit(ttl):
@@ -104,18 +119,22 @@ def _resolve_project_and_config():
 	return proj, P.state_dir(proj, cfg), cfg
 
 
+_NUMBER = re.compile(r"\d+(\.\d+)?([eE][+-]?\d+)?")
+
+
 def _parse_iso_epoch(val):
-	"""Parse an ISO-8601 timestamp (or an epoch number) to epoch seconds; None when invalid."""
+	"""Parse an ISO-8601 timestamp (or an epoch number) to epoch seconds; None when invalid, also for a number behind the year 9999."""
 	if val is None or val == "":
 		return None
-	if isinstance(val, (int, float)):
-		return float(val)
 	s = str(val).strip()
-	if not s:
-		return None
-	if re.fullmatch(r"\d+(\.\d+)?", s):
-		return float(s)
-	return timefmt.parse_local(s)
+	if isinstance(val, (int, float)) or _NUMBER.fullmatch(s):
+		try:
+			number = float(val)
+		except OverflowError:
+			return None
+		return number if abs(number) <= EPOCH_MAX else None
+	moment = timefmt.parse_local(s) if s else None
+	return moment if moment is not None and moment <= EPOCH_MAX else None	# with its offset a time of 9999 can lie behind it
 
 
 def _fmt_epoch_iso(ts):
@@ -142,7 +161,9 @@ def _usable(entry):
 	"""False for a saved quota record whose percentage or reset time is no number in range."""
 	if not isinstance(entry, dict):
 		return True
-	pct, reset = entry.get("remaining_pct"), entry.get("resets_epoch")
+	pct, reset, stated = entry.get("remaining_pct"), entry.get("resets_epoch"), str(entry.get("resets_at") or "").strip()
+	if reset is None and _parse_iso_epoch(stated) is None and (_NUMBER.fullmatch(stated) or timefmt.parse_local(stated) is not None):
+		return False
 	return all(v is None or type(v) in (int, float) and 0 <= v <= high for v, high in ((pct, 100), (reset, EPOCH_MAX)))
 
 
@@ -459,6 +480,8 @@ def _latest_stats_from_disk(state_dir, stats_path):
 	try:
 		with open(cache, "rb") as f:
 			seen, hashed, latest = marshal.loads(f.read())
+		if not all(len(k) == 4 and len(v) == 3 and isinstance(v[2], dict) for k, v in latest.items()):
+			raise ValueError("not a cache of latest rows")
 	except Exception:	# no cache yet, or one that cannot be read: the whole file is parsed
 		seen, latest = 0, {}
 	tail = []	# a line still being written is parsed for this answer and again next time
@@ -485,13 +508,15 @@ def _latest_stats_from_disk(state_dir, stats_path):
 
 		_latest_stats(_json_rows(complete()), latest)
 	if end > seen:
-		temp = "%s.%d" % (cache, os.getpid())
+		temp = ""
 		try:
-			with open(temp, "wb") as f:
+			fd, temp = tempfile.mkstemp(dir=state_dir, prefix=STATS_CACHE + ".")	# two writers never share a file
+			with os.fdopen(fd, "wb") as f:
 				f.write(marshal.dumps((end, digest.digest(), latest)))
 			PC.replace_atomic(temp, cache)
 		except (OSError, ValueError):	# the cache only saves time
-			pass
+			with contextlib.suppress(OSError):
+				os.remove(temp)
 	return _latest_stats(_json_rows(tail), latest)
 
 
@@ -517,8 +542,13 @@ def _collect_local_stats_usage(state_dir, config=None, now=None):
 	if not state_dir:
 		return per
 	stats_path = os.path.join(state_dir, "session-stats.jsonl")
-	if not os.path.isfile(stats_path):
+	try:
+		if not stat.S_ISREG(os.stat(stats_path).st_mode):
+			return _UnreadableStats(per)	# a folder or a pipe in its place is not "no usage"
+	except FileNotFoundError:
 		return per
+	except OSError:
+		return _UnreadableStats(per)
 	try:
 		if reuse.active():	# a long-lived process: the rows are kept in memory
 			latest_by_session = _latest_stats(reuse.jsonl_rows(stats_path), {})
@@ -961,7 +991,8 @@ def probe_all_providers(state_dir=None, config=None, general_settings=None, now=
 	for pid, usage in (usage_stats or {}).items():
 		if pid in stats:
 			for key in stats[pid]:
-				stats[pid][key] += usage.get(key, 0)
+				if not key.startswith("unpriced"):
+					stats[pid][key] += usage.get(key, 0)
 			for key in ("unpriced_24h", "unpriced_7d"):
 				P.mark_unpriced(stats[pid], usage.get(key), key)
 	overrides = load_quota_overrides(state_dir)
@@ -1024,12 +1055,8 @@ def cached_order(state, config, settings, master=None, backends=None, now=None, 
 		pool = [p for p in settings.get("enabled_providers") or [] if p in P.PROVIDERS]
 		if settings.get("follow_master_only", True) or not pool:
 			pool = [master]
-	prev = CACHE_ONLY[0]
-	try:
-		set_cache_only()
+	with cache_only_here():
 		quotas = probe_all_providers(state, config or {}, settings, now=now, providers=pool)
-	finally:
-		set_cache_only(prev)
 	usable = []
 	for pid in dict.fromkeys(pool):
 		q = quotas.get(pid, {})
@@ -1111,17 +1138,14 @@ def provider_usable(provider, state_dir=None, config=None, general_settings=None
 	if not P.detect_provider_available(prov):
 		return False, f"{prov} is not installed on this machine"
 	if quota is None:
-		prev = CACHE_ONLY[0]
-		CACHE_ONLY[0] = True
 		try:
-			quota = probe_provider_quota(prov, state_dir=state_dir, config=config, general_settings=settings, now=now)
+			with cache_only_here():
+				quota = probe_provider_quota(prov, state_dir=state_dir, config=config, general_settings=settings, now=now)
 		except Exception:
 			quota = None
 			warning = login_warning(state_dir, prov)	# a saved sign-in or probe block needs no usage figures
 			if warning:
 				return False, f"{prov}: {warning}"
-		finally:
-			CACHE_ONLY[0] = prev
 	if isinstance(quota, dict) and quota.get("status") == "login_required":
 		return False, f"{prov}: {quota['detail']}"
 	if isinstance(quota, dict) and quota.get("status") == "exhausted" and (quota.get("thresholds") or DEFAULT_THRESHOLDS).get("skip_exhausted", True):

@@ -56,6 +56,16 @@ def _literal(paths):
 	return [":(literal)" + p for p in paths]
 
 
+def git_program():
+	"""The path of git, or None."""
+	return shutil.which("git")
+
+
+def git(argv, cwd, seconds, program="git", **kw):
+	"""Run PROGRAM with the safe options and ARGV in CWD, output captured. For reads outside this module."""
+	return subprocess.run([program, *PC.GIT_SAFE, *argv], cwd=cwd, capture_output=True, timeout=seconds, **kw)
+
+
 class _Repository:
 	"""Git in one folder, without a shell and without a terminal to prompt on."""
 

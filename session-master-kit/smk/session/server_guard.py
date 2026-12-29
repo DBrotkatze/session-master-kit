@@ -304,12 +304,12 @@ class _Adopted:
 
 	def wait(self):
 		"""Wait for its end; 0 when it recorded a normal end, else None."""
-		polls = 0
+		polls, ends = 0, PC.EndWatch()
 		while not _gone(self.pid):
 			polls += 1
 			if not polls % 5 and self._ownership.state_of(self._rec, self.port, self._spec["project"], self._spec["argv"][2]) == "dead":
 				break	# another process has the pid now
-			time.sleep(POLL)
+			ends.wait([self.pid], POLL)
 		return 0 if _pid_in(_ended_path(self._spec["state"])) == self.pid else None
 
 	def terminate(self):

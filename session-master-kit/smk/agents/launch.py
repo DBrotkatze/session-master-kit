@@ -37,13 +37,36 @@ def check_model(provider, kind, model):
 			raise ValueError(f"light models are disabled for {provider} {kind} jobs")
 
 
-def kind_effort(provider, kind, config):
-	"""The effort of agent_kind_efforts.<provider>.<kind> ("" = none set)."""
+def weekly_left(provider):
+	"""Percent left of the weekly allowance of PROVIDER, the smallest of its weekly windows; None = unknown."""
+	try:
+		quota = submod("provider_quota").probe_provider_quota(provider, home.STATE, home.CONFIG)
+		rows = [w["remaining_pct"] for w in quota.get("windows") or [] if w.get("window") == "weekly" and w.get("remaining_pct") is not None]
+		if rows:
+			return min(rows)
+		return quota.get("remaining_pct") if quota.get("window") == "weekly" else None
+	except (OSError, ValueError, KeyError, TypeError, AttributeError):
+		return None
+
+
+def kind_effort(provider, kind, config, notes=None):
+	"""The effort of agent_kind_efforts.<provider>.<kind> ("" = none set): a text, or {"effort": A, "below": PERCENT, "then": B}, which
+	is B while less than PERCENT of the weekly allowance is left and A otherwise, also when that is unknown. Adds the reason to NOTES."""
 	setting = config.get("agent_kind_efforts", {})
 	kinds = setting.get(provider, {}) if isinstance(setting, dict) else None
-	if not isinstance(kinds, dict) or not isinstance(kinds.get(kind, ""), str):
-		raise ValueError("agent_kind_efforts must map providers to {job kind: effort}")
-	return kinds.get(kind, "")
+	value = kinds.get(kind, "") if isinstance(kinds, dict) else None
+	if isinstance(value, str):
+		return value
+	if not (isinstance(value, dict) and set(value) == {"effort", "below", "then"} and isinstance(value["effort"], str)
+	        and isinstance(value["then"], str) and type(value["below"]) in (int, float)):
+		raise ValueError('agent_kind_efforts must map providers to {job kind: effort or {"effort": E, "below": PERCENT, "then": E}}')
+	left, below = weekly_left(provider), value["below"]
+	low = left is not None and left < below
+	effort = value["then" if low else "effort"]
+	if notes is not None:
+		share = "unknown share" if left is None else f"{left:g}%"
+		notes.append(f"{kind} effort {effort} ({provider}: {share} of the weekly allowance left, limit {below:g}%)")
+	return effort
 
 
 BRIEF_REASON = re.compile(r"\(reason: (.+)\)\s*$")
@@ -141,22 +164,6 @@ def quota_snapshot(provider):
 	"""Probe the quota, anew for a provider with a short window, respecting cache-only mode."""
 	refresh = home.P.get_provider(provider).QUOTA_ALWAYS_REFRESH
 	return submod("provider_quota").probe_provider_quota(provider, home.STATE, home.CONFIG, force_refresh=refresh)
-
-
-def review_provider():
-	"""-> the provider reviews go to (`reviews.prefer_codex`), while it can run and has allowance left; else None."""
-	reviews = home.CONFIG.get("reviews")
-	if not isinstance(reviews, dict) or reviews.get("prefer_codex") is not True:
-		return None
-	provider = home.P.get_provider("gpt")
-	if not provider.agent_executable("codex"):
-		return None
-	try:
-		check_quota(provider.NAME)
-	except ValueError as ex:
-		print("# review: Codex not preferred: %s" % ex, file=sys.stderr)
-		return None
-	return provider.NAME
 
 
 def check_quota(provider):

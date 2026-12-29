@@ -80,7 +80,7 @@ class Consistency(unittest.TestCase):
 		self.ledger.q_add("Ready?")
 		self.ledger.t_add("Check", "Check", after="Q1")
 		self.ledger.chat_write("ask", text="Details?")
-		read = store.ledger_events
+		read, early = store.ledger_events, store.shared_facts
 
 		held = []
 
@@ -89,8 +89,15 @@ class Consistency(unittest.TestCase):
 			held.append(store._LEDGER_LOCK_HELD[0])
 			return read(*args)
 
+		def noted_early():
+			"""The read before the lock; the same function serves other readers under it."""
+			if not store._LEDGER_LOCK_HELD[0]:
+				held.append(False)
+			return early()
+
 		for request, order in [(("q",), "qt"), (("t", "q", "t"), "tq")]:
 			with self._writes() as writes, patch.object(store, "ledger_events", side_effect=noted_read), \
+			     patch.object(store, "shared_facts", side_effect=noted_early), \
 			     patch.object(replay, "_replay", wraps=replay._replay) as passes, \
 			     patch.object(store, "_with_ledger_lock", wraps=store._with_ledger_lock) as locks:
 				views._write_views(request)

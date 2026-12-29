@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from smk.agents import reviewers
 from smk.agents import job_temps, mailbox, review_run
 from smk.base import signals, timefmt
 from smk.project import agent_env
@@ -139,6 +140,11 @@ def _publish(entry, mirror=None, recovering=False):
 		if mirror and mirror.resolve() != history.resolve():
 			M.PC.state_files().append_jsonl(mirror, [row], fsync=True)
 	test_changes.report(current, row)
+	try:	# also for a run whose launcher died before this step: a change which is on the list already is not added twice
+		from smk.upkeep import batch
+		batch.job_ended(row, current.get("status") and os.path.join(current.get("status_base") or M.PROJECT, current["status"]))
+	except Exception as ex:	# the run is recorded; only the list misses it
+		print("batch: %s is not on the list: %s (`master.py batch add %s`)" % (row.get("job"), ex, row.get("job")), file=sys.stderr)
 	if saved.get("tokens"):
 		from smk.ledger import field_cmds
 		charge = saved["tokens"][0]
@@ -253,15 +259,27 @@ def _launch_selection(opts, provider, brief, registered, kind):
 				hint = M.BRIEF_EFFORT_LINE.match(text, line.end() + 1)
 				brief_model, brief_effort = model, hint[1] if hint else ""
 	requested = opts.model or launch.kind_tier(kind, M.CONFIG)
+	notes = []	# why the effort of a job kind is what it is
 	model = brief_model if brief_model and not opts.model else M.P.resolve_model_tier(requested, pid, M.CONFIG, settings)
 	if opts.effort is not None or model == brief_model:
 		effort = M.P.validate_effort(pid, model, opts.effort if opts.effort is not None else brief_effort)
 	else:
-		effort = launch.kind_effort(pid, kind or "code", M.CONFIG)
+		effort = launch.kind_effort(pid, kind or "code", M.CONFIG, notes)
 		if effort:
 			effort = M.P.validate_effort(pid, model, effort)
 		else:
 			effort = M.P.model_tier_efforts(M.CONFIG, settings).get(pid, {}).get(requested.strip().lower(), "")
+	if opts.effort is None and M._submod("agent_context").is_review(kind):
+		about = []
+		reviews = launch.kind_effort(pid, "review", M.CONFIG, about)	# the setting of reviews beats the tier's effort, also of a brief
+		tiers = M.P.model_tier_efforts(M.CONFIG, settings).get(pid, {})
+		usual = {effort for tier, effort in tiers.items()
+		         if tier == requested.strip().lower() or M.P.resolve_model_tier(tier, pid, M.CONFIG, settings) == model}
+		if reviews and (not brief_effort or brief_effort in usual):
+			effort = M.P.validate_effort(pid, model, reviews)
+			notes = about
+	if notes:
+		print(f"agent-run: {opts.job}: {notes[-1]}", file=sys.stderr)
 	return (model if opts.model or brief_model or effort or kind or provider.AGENT_REQUIRES_STATUS else None), effort
 
 
@@ -279,12 +297,16 @@ def _runtime_seconds(opts, provider):
 	return opts.limit * 60
 
 
-def _review_provider(opts, entry):
-	"""-> the preferred provider of a review without --provider whose --model, if any, it can run; else None."""
-	if not M._submod("agent_context").is_review(opts.kind or entry.get("job_kind")):
+def _review_provider(opts, entry, asked):
+	"""-> the provider of a review without --provider while only some providers are ticked for reviews (that of --model, else one with
+	allowance left); else None."""
+	is_review = M._submod("agent_context").is_review
+	kind = opts.kind or entry.get("job_kind")
+	if not is_review(kind) and not opts.kind:
+		kind = briefs._launch_kinds(asked.decode("utf-8-sig", errors="replace"))
+	if not is_review(kind) or reviewers.reviewers() is None:
 		return None
-	name = launch.review_provider()
-	return name if name and M.P.infer_provider_from_model(opts.model or "") in (None, name) else None
+	return M.P.infer_provider_from_model(opts.model or "") or reviewers.pick()
 
 
 def _context_option(opts, provider, model):
@@ -305,7 +327,10 @@ def _run(opts, queued=(), dry=False):
 	if source_run and (source_run != entry.get("run_id") or entry.get("launcher_pid") != os.getpid() or entry.get("archived")):
 		raise ValueError(f"agent record for {opts.job} changed before the follow-up")
 	previous = entry.get("agent_run") if follow_up else None
-	name = previous["provider"] if previous else opts.provider or _review_provider(opts, entry) or next(
+	# the brief file is read once; a resume with queued messages needs it only to judge a review, so it may be gone
+	source = opts.brief.expanduser()
+	held = source.read_bytes() if source.is_file() else None	# a missing file is reported after the other checks
+	name = previous["provider"] if previous else opts.provider or _review_provider(opts, entry, held or b"") or next(
 		(p.NAME for p in M.P.iter_providers() if p.AGENT_DEFAULT), None)
 	provider = M.P.get_provider(M.P.canonical_provider(name))
 	if not provider:
@@ -358,8 +383,7 @@ def _run(opts, queued=(), dry=False):
 		raise ValueError("working directory conflicts with registered status file")
 	if not root.is_dir():
 		raise ValueError(f"no working directory: {root}")
-	# the brief file is read once; a resume with queued messages needs it only to judge a review, so it may be gone
-	asked = opts.brief.expanduser().read_bytes() if not queued or opts.brief.expanduser().is_file() else b""
+	asked = held if held is not None else b"" if queued else opts.brief.expanduser().read_bytes()
 	brief = "\n\n".join(row["text"] for row in queued).encode("utf-8") if queued else asked
 	assignment = brief	# without the project's instructions and the rules line that are put before it
 	if not queued and not getattr(opts, "follow_up", False):	# before anything is spent; the file as written, without the added lines
@@ -441,6 +465,9 @@ def _run(opts, queued=(), dry=False):
 		model, effort = _launch_selection(opts, provider, brief, entry, kind)
 		chosen = _context_option(opts, provider, model)
 		if context_of.is_review(kind):
+			refused = review_run.single_refusal(key, brief_text)
+			if refused:
+				raise ValueError(refused)
 			held = M.P.brief_context_limit(brief_text) or entry.get("context_limit")
 			chosen = context_of.review_limit(provider.NAME, model, chosen and (chosen["tokens"], chosen["reason"]), held,
 			                                 opts.context_reason) or None
@@ -470,6 +497,9 @@ def _run(opts, queued=(), dry=False):
 		length, why = launch_modes.job_length(opts.length or entry.get("length"), named)
 		if not opts.length and entry.get("length"):
 			why = "registered for this job"
+	reviewers.check(kind, provider.NAME, model)
+	if not follow_up:
+		reviewers.name_warning(opts.job, kind)
 	launch.check_model(provider.NAME, kind, model)
 	config = {"agent_sandbox": {provider.NAME: previous["sandbox"]}} if previous else M.CONFIG
 	sandbox = provider.agent_sandbox(config, opts.workspace)
@@ -695,6 +725,9 @@ def _run(opts, queued=(), dry=False):
 	row = dict(stats, ended=timefmt.format_utc(exit_time), run_id=run, owner=owner, tasks=tasks, project_id=key, job=opts.job, kind=kind, provider=provider.NAME,
 	           model=observed.get("observed_model", model), effort=observed.get("observed_effort", effort),
 	           seconds=seconds, exit=rc, follow_up=follow_up, session=observed.get("agent_id", session))
+	if M._submod("agent_context").is_review(kind) and not follow_up:
+		found = review_run.joint(brief.decode("utf-8-sig", errors="replace"))
+		row["changes"] = len(found[1]) if found else 1
 	ended = _record(opts.job, dict(worker_exit=exit_time, worker_rc=rc, worker_seconds=seconds, worker_tokens=tokens,
 	                               pending_history=row), expected_run=run)
 	if reviewing:

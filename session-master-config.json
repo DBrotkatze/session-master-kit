@@ -59,10 +59,10 @@
 	// Reviews. A review agent gets the Review limit (context_cap.review, default "max"); another --context-limit wins, a smaller one needs
 	// --context-reason. A joint review that overran (compacted, or ended at its limit) never passes and is queued again in two parts;
 	// repeat_on_overrun: false switches the repeat off.
-	// prefer_codex: true sends a review without --provider to Codex while its allowance lasts (default: false).
+	// Which providers review is set in the dashboard: Model Limits, "Use for reviews" per provider.
 	// Added projects switch joint reviews with projects.KEY.batch.review; batch.review_group (8), batch.review_max_kb (300) and
 	// batch.review_max_files (100) bound one joint review.
-	reviews: { prefer_codex: false, repeat_on_overrun: true },
+	reviews: { repeat_on_overrun: true },
 
 	// Model names per provider and tier: top (master, complex coding), mid (default coding), light (scans, mechanical work), deep (architecture, design).
 	// Partial overrides are merged tier by tier over the built-in table; models are preferences, not guarantees.
@@ -74,6 +74,10 @@
 		// Kimi Code: "default" uses its configured model; other values are CLI model aliases.
 		kimi: { top: "default", mid: "default", light: "default", deep: "default" },
 	},
+
+	// Joint reviews (batch.review on): waiting changes start every batch.review_every_minutes (60: full hour; 0: at once; a
+	// divisor of a day). The effort of reviews per provider: agent_kind_efforts, e.g. { gpt: { review: "xhigh" } }
+	// or, by the weekly allowance left in percent, { gpt: { review: { effort: "xhigh", below: 30, then: "high" } } }.
 
 	// Foreground jobs only (master.py agent-run). To disable the sandbox in a trusted project use agent_sandbox: { gpt: "off" }.
 	// With off the agent can write everywhere and use the internet. The git guard only prevents accidents.
@@ -98,6 +102,11 @@
 		semantic_docs: false,
 		semantic_questions: true,
 		suggest_doc_consolidations: true, // Shared by SQLite and Task Loop
+		// Safety-net compaction (Claude Code, with self-compaction on): the master session with a one-hour prompt cache
+		// compacts itself after this many quiet minutes (5 to 55), from this context size (100000 to the hard limit).
+		// safety_net_compaction: true,
+		// safety_net_compaction_minutes: 50,
+		// safety_net_compaction_tokens: 150000,
 		// The master session may compact itself where its provider can (dashboard, Context window panel).
 		// Omit the key for on; false switches it off.
 		// self_compaction: false,
@@ -192,6 +201,16 @@
 		globs: ["AGENTS.md", "CLAUDE.md", "README.md", "docs/**/*.md"], exclude: ["docs/agent-status/"],
 		// db: ".smk/indexes/docs.sqlite",  // default: .smk/db/docs.sqlite of the project
 	},
+
+	// Search of the session logs (log-search.py). Excluded projects and topics are left out.
+	//   exclude_projects: project keys or folders which are left out; exclude_topics: regular expressions, case ignored.
+	//   all_folders: also sessions outside the registered projects. groups_file: related words (templates/log-words.example.jsonl).
+	//   embedding: a model on this machine, off unless enabled.
+	// log_search: {
+	// 	exclude_projects: [], exclude_topics: [], all_folders: false,
+	// 	// groups_file: "docs/keywords.jsonl", db: ".smk/db/logs.sqlite", max_load: 16,
+	// 	embedding: { enabled: false, model: "all-minilm", host: "http://127.0.0.1:11434" },
+	// },
 
 	// Feedback ledger (feedback-ledger.py): one JSON file per reviewed item.
 	//   dir/glob: where the items are; target_field/saved_field: dotted paths of the item's target and save time;
@@ -290,10 +309,10 @@
 
 	// ---- Clean-up of finished agents' folders (`sweep-work`) -----------------------------------------------------------
 
-	// enabled: false switches off the removal at agent-done and the periodic sweep of the task loop (the command still works).
+	// enabled: true switches on the removal at agent-done and the periodic sweep of the task loop (default false; the command always works).
 	// interval_hours: pause between two periodic sweeps (default 24). grace_hours: a folder changed after its agent finished
 	// stays that long (default 24). per_round: the most folders one round removes, the others wait (default 25).
-	work_sweep: { enabled: true, interval_hours: 24, grace_hours: 24, per_round: 25 },
+	work_sweep: { enabled: false,interval_hours: 24, grace_hours: 24, per_round: 25 },
 
 	// ---- System optimisations at the session start (`optimize --list`) ---------------------------------------------------
 

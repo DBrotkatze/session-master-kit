@@ -15,7 +15,7 @@ Keep the checklist SHORT (~1.5k chars): it is read at every session start.
    line summary and go idle". Note their agents in the handover "Running" as "owned by <session>".
 4. A peer is idle and its summary arrived: `session-procs.py <PID>` exit 0 -> archive the session. "SAFE TO CLOSE THIS TAB" only when
    nothing it started is still running. Non-master sessions: `master.py who --me <name>` before every report; `master.py post` + SendMessage.
-5. Check `todo-open.py` and handover "Next". Read `q-show N` before `q-reply N "response"` (add `--project NAME` for **Master decides**). Start the Work cycle below.
+5. Check `todo-open.py` and handover "Next". Read `q-show N` before `q-reply N "response"` (add `--project NAME` for **Master decides**; to ask something add `--ask`, with no choices or two or more real ones; a confirmation takes `--no-answer-needed`). Start the Work cycle below.
 
 ## Work cycle
 Repeat at startup, on new input, when capacity opens or a blocker changes, after a task finishes or stalls, and before stopping.

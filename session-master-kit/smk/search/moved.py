@@ -72,8 +72,9 @@ def mark(c, kind):
 
 
 def _statements(c):
-	"""{name: statement} of everything in the database of C; the column a later kit adds to `files` is left out."""
-	return {name: (sql or "").replace(", stamp text)", ")") if name == "files" else sql
+	"""{name: statement} of everything in the database of C; the columns a later kit adds to `files` and `ref` are left out."""
+	later = {"files": ", stamp text)", "ref": ", sites text)"}
+	return {name: (sql or "").replace(later[name], ")") if name in later else sql
 	        for name, sql in c.execute("select name, sql from sqlite_master") if not name.startswith("sqlite_stat")}
 
 
@@ -113,8 +114,11 @@ def pin(projects, c):
 	c.execute("begin")
 	try:
 		meta = dict(c.execute("select k, v from meta"))
-	except sqlite3.OperationalError:  # never indexed
-		return
+	except sqlite3.OperationalError as ex:
+		if "no such table" in str(ex):  # never indexed
+			return
+		c.close()
+		raise KitError("the index cannot say which folder it was built from (%s); nothing is answered from it" % ex, code=2)
 	had = other_folder(meta, projects.folder(projects.current()))
 	if had:
 		c.close()

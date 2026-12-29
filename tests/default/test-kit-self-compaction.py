@@ -65,7 +65,7 @@ class Providers(unittest.TestCase):
 			default = default or type(prov).__mro__[-2]
 			if prov.NAME == "claude":
 				self.assertEqual((prov.SELF_COMPACT, prov.SELF_COMPACT_REASON), ("mod", ""))
-				self.assertEqual(prov.SELF_COMPACT_FILES, (("templates/compact-on-request", MOD, FILES),))
+				self.assertEqual(prov.SELF_COMPACT_FILES, (("templates/smk-self-compact/compact-on-request", MOD, FILES),))
 				continue
 			if prov.NAME in ("gpt", "opencode", "copilot"):
 				self.assertEqual(prov.SELF_COMPACT_REASON, "", prov.NAME)	# test-kit-self-compaction-hosts.py
@@ -82,7 +82,7 @@ class Providers(unittest.TestCase):
 		shipped = {os.path.relpath(p, SRC_KIT).replace(os.sep, "/") for pat in patterns
 		           for p in glob.glob(os.path.join(glob.escape(SRC_KIT), pat), recursive=True)}
 		for rel in FILES:
-			self.assertIn("templates/compact-on-request/" + rel, shipped)
+			self.assertIn("templates/smk-self-compact/compact-on-request/" + rel, shipped)
 
 
 class Hook(unittest.TestCase):
@@ -334,7 +334,7 @@ class Hook(unittest.TestCase):
 		self.assertIn("to type `/compact`", line)
 		self.assertNotIn("[[compact now]]", got)
 		self.assertIn("end the answer with [[compact now]]", self.reminder(100000)[1])
-		mod = text(SRC_KIT, "templates", "compact-on-request", "hooks", "register.ts")
+		mod = text(SRC_KIT, "templates", "smk-self-compact", "compact-on-request", "hooks", "register.ts")
 		hook = text(SRC_KIT, "smk", "hooks", "main_context.py")
 		self.assertEqual(int(re.search(r"MIN_TOKENS = ([\d_]+)", mod)[1]), int(re.search(r"HINT_MIN = (\d+)", hook)[1]))
 
@@ -369,6 +369,53 @@ class Hook(unittest.TestCase):
 		self.assertEqual(self.run_kit("master.py", "self-compaction").strip(), "off")
 		self.assertIn('"on" or "off"', self.run_kit("master.py", "help", "self-compaction"))
 
+	def net(self, sid="s1"):
+		"""What `master.py self-compaction --safety-net` prints for session SID."""
+		return self.run_kit("master.py", "self-compaction", "--safety-net", "--session", sid).strip()
+
+	def saved(self, **values):
+		"""Write the dashboard's saved settings."""
+		put(os.path.join(self.state, "general-settings.json"), json.dumps(values))
+
+	def test_safety_net_command(self):
+		"""The master session alone gets seconds and tokens: on by default, held within the limits, off with either switch."""
+		self.env["MAIN_CONTEXT_HARD"] = "400000"
+		self.assertEqual(self.net(), "3000 150000")
+		self.assertEqual(self.net("another-session-of-the-project"), "off")
+		self.assertEqual(self.run_kit("master.py", "self-compaction", "--safety-net").strip(), "off")
+		for values, want in (({"safety_net_compaction_minutes": 20, "safety_net_compaction_tokens": 100000}, "1200 100000"),
+		                     ({"safety_net_compaction_minutes": 1, "safety_net_compaction_tokens": 5}, "300 100000"),
+		                     ({"safety_net_compaction_minutes": 90, "safety_net_compaction_tokens": 900000}, "3300 400000"),
+		                     ({"safety_net_compaction_minutes": True, "safety_net_compaction_tokens": "many"}, "3000 150000"),
+		                     ({"safety_net_compaction": False}, "off"), ({"safety_net_compaction": "yes"}, "off"),
+		                     ({"self_compaction": False}, "off")):
+			with self.subTest(values=values):
+				self.saved(**values)
+				self.assertEqual(self.net(), want)
+		self.env["MAIN_CONTEXT_HARD"] = "80000"	# a hard limit below the usual least
+		for values in ({}, {"safety_net_compaction_tokens": 100000}):
+			self.saved(**values)
+			self.assertEqual(self.net(), "3000 80000")
+		self.env["MAIN_CONTEXT_HARD"] = "400000"
+		os.remove(os.path.join(self.state, "general-settings.json"))
+		put(os.path.join(self.proj, "session-master-kit", "session-master-config.json"), '{"general_settings": {"safety_net_compaction_minutes": 30}}')
+		self.assertEqual(self.net(), "1800 150000")
+		self.env["SMK_SAFETY_NET_SECONDS"] = "7"
+		self.assertEqual(self.net(), "7 150000")
+		self.lock()
+		self.assertEqual(self.net(), "off")	# nobody is master
+
+	def test_safety_net_record(self):
+		"""The mod's record is one row of its own event, with the time the compaction began."""
+		self.run_kit("master.py", "self-compact", "--provider", "claude", "--session", "s1", "--safety-net", "--started", "1000")
+		with open(os.path.join(self.state, "compactions.jsonl"), encoding="utf-8") as f:
+			row = json.loads(f.read())
+		self.assertEqual((row["event"], row["provider"], row["session_id"], row["ts"]), ("safety-net", "claude", "s1", 1000))
+		for odd in ("\u00b2", "9" * 4400, "x"):	# no usable time: now
+			self.run_kit("master.py", "self-compact", "--provider", "claude", "--session", "s1", "--safety-net", "--started", odd)
+			with open(os.path.join(self.state, "compactions.jsonl"), encoding="utf-8") as f:
+				self.assertLess(abs(json.loads(f.readlines()[-1])["ts"] - time.time()), 60)
+
 
 class Dashboard(unittest.TestCase):
 	"""PATCH /settings and the Context window panel."""
@@ -396,6 +443,49 @@ class Dashboard(unittest.TestCase):
 		self.assertEqual(status, 200, data)
 		return data["context"]["self_compaction"]
 
+	def without_net(self, got):
+		"""The panel's switch without the safety net's part."""
+		return {k: v for k, v in got.items() if k != "safety_net"}
+
+	def test_safety_net_settings(self):
+		"""On by default with 50 minutes and 150,000 tokens; saved values are shown; values outside the limits are refused."""
+		put(self.mod, "")
+		os.environ["MAIN_CONTEXT_HARD"] = "400000"
+		self.addCleanup(os.environ.pop, "MAIN_CONTEXT_HARD", None)
+		saved = os.path.join(F.STATE, "general-settings.json")
+		self.file(saved, "{}")
+		self.assertEqual(self.panel()["safety_net"], {"enabled": True, "minutes": 50, "tokens": 150000, "hard": 400000, "supported": True})
+		body = {"safety_net_compaction": False, "safety_net_compaction_minutes": 5, "safety_net_compaction_tokens": 100000}
+		status, data = self.call("PATCH", "/settings", body)
+		self.assertEqual((status, {k: data[k] for k in body}), (200, body))
+		self.assertEqual(self.panel()["safety_net"], {"enabled": False, "minutes": 5, "tokens": 100000, "hard": 400000, "supported": True})
+		for key, value in (("safety_net_compaction", 1), ("safety_net_compaction_minutes", 4), ("safety_net_compaction_minutes", 56),
+		                   ("safety_net_compaction_minutes", "20"), ("safety_net_compaction_tokens", 99999),
+		                   ("safety_net_compaction_tokens", 400001), ("safety_net_compaction_tokens", True)):
+			with self.subTest(key=key, value=value):
+				self.assertGreaterEqual(self.call("PATCH", "/settings", {key: value})[0], 400)
+		self.assertEqual(self.call("PATCH", "/settings", {"safety_net_compaction_tokens": 400000})[0], 200)
+		self.assertEqual(self.panel()["safety_net"]["tokens"], 400000)
+		os.environ["MAIN_CONTEXT_HARD"] = "80000"	# the value shown can be saved
+		self.assertEqual([self.panel()["safety_net"][key] for key in ("tokens", "hard")], [80000, 80000])
+		self.assertEqual([self.call("PATCH", "/settings", {"safety_net_compaction_tokens": n})[0] == 200 for n in (80000, 79999, 80001)], [True, False, False])
+		os.environ["MAIN_CONTEXT_HARD"] = "400000"
+		lock = os.path.join(F.STATE, "master.json")
+		before = text(lock)
+		self.addCleanup(put, lock, before)
+		put(lock, json.dumps(dict(json.loads(before), provider="gpt")))
+		self.assertFalse(self.panel()["safety_net"]["supported"])
+
+	def test_safety_net_texts_of_the_page(self):
+		"""The panel names the switch, its two numbers and why; the history names the kind."""
+		page, code = (text(SRC_KIT, "assets", "v2", name) for name in ("index.html", "app.js"))
+		block = page[page.index("data-safety-net"):page.index('x-for="advice in')]
+		self.assertIn(':min="Math.min(100000, c().self_compaction.safety_net.hard)"', block)
+		for words in ("Safety-net compaction", "twice the input price", 'min="5" max="55"', "quiet minutes", "tokens</label>"):
+			self.assertIn(words, block)
+		self.assertIn("'safety-net': 'Safety-net'", code)
+		self.assertIn("'safety-net': 'safety-net'", code)
+
 	def test_save_and_show(self):
 		"""On by default; saved as a boolean; a provider without a call is reported with its reason."""
 		os.remove(self.mod)
@@ -404,10 +494,10 @@ class Dashboard(unittest.TestCase):
 		codex = mock.patch.dict(os.environ, {"CODEX_HOME": os.path.join(F.STATE, "no-codex"), "CODEX_APP_SERVER": ""})
 		codex.start()	# no app server of the user
 		self.addCleanup(codex.stop)
-		self.assertEqual(self.panel(), {"enabled": True, "supported": True, "reason": ""})
+		self.assertEqual(self.without_net(self.panel()), {"enabled": True, "supported": True, "reason": ""})
 		status, data = self.call("PATCH", "/settings", {"self_compaction": True})
 		self.assertEqual((status, data["self_compaction"]), (200, True))
-		self.assertEqual(self.panel(), {"enabled": True, "supported": True, "reason": ""})
+		self.assertEqual(self.without_net(self.panel()), {"enabled": True, "supported": True, "reason": ""})
 		status, _ = self.call("PATCH", "/settings", {"self_compaction": "yes"})
 		self.assertGreaterEqual(status, 400)
 		self.assertTrue(self.panel()["enabled"])
@@ -594,7 +684,7 @@ class Installer(unittest.TestCase):
 	def same(self):
 		"""Every mod file equals the kit's."""
 		for rel in FILES:
-			self.assertEqual(text(self.mod(rel)), text(SRC_KIT, "templates", "compact-on-request", rel), rel)
+			self.assertEqual(text(self.mod(rel)), text(SRC_KIT, "templates", "smk-self-compact", "compact-on-request", rel), rel)
 
 	def test_fresh_install_and_second_run(self):
 		"""A dry run writes nothing; the install creates one copy; the next run reports nothing."""

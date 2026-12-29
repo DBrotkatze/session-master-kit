@@ -66,7 +66,11 @@ def warning():
 			return None
 		key = tuple(backup_index.folders())
 		if (not _last or _last["key"] != key or time.monotonic() - _last["at"] > TTL) and _busy.acquire(blocking=False):
-			threading.Thread(target=_background, args=(key,), name=NAME, daemon=True).start()
+			try:
+				threading.Thread(target=_background, args=(key,), name=NAME, daemon=True).start()
+			except BaseException:
+				_busy.release()
+				raise
 		result = _last.get("result")
 		if not result or not backup_index.system_open(result):
 			return None

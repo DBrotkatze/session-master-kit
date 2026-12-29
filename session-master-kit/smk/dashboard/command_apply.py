@@ -82,12 +82,17 @@ def apply(name, token):
 		raise tool_notice.Refused("The command changed since the preview: preview again.")
 	if not _locks[name].acquire(blocking=False):
 		raise tool_notice.Refused("This command is already running.")
+	previous = _jobs.get(name)
 	try:
 		_asked(name)
 		env = actions_core._master_env()[0]
 		_jobs[name] = dict(running=True, exit_code=None, output="")
 		threading.Thread(target=_run, args=(name, argv, env), daemon=True).start()
 	except BaseException:
+		if previous is None:
+			_jobs.pop(name, None)
+		else:
+			_jobs[name] = previous
 		_locks[name].release()
 		raise
 	return dict(message="Started: %s" % command)

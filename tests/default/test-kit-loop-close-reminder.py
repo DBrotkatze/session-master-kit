@@ -216,7 +216,7 @@ class CloseReminder(unittest.TestCase):
 				("one", dict(second, continues=[]), False, True),
 				("one", dict(second, project_id="other"), False, True),
 				("one", dict(second, final="STATUS: FAILED"), False, True),
-				("two", dict(second, final="", done=True), True, True)):
+				("two", dict(second, final="", done=True), True, False)):
 			with self.subTest(run=run, successor=successor):
 				self.set_agents([dict(first, run_id=run), successor])
 				(_, lines), _ = self.run_in(tp._loop_snapshot, self.api, self.master, self.owner)
@@ -226,6 +226,17 @@ class CloseReminder(unittest.TestCase):
 					self.assertIn("T16 open", notes[0])
 					self.assertEqual("agent-done jobA" in notes[0], tokens)
 					self.assertEqual("brief jobA --continue" in notes[0], follow)
+
+	def test_handoff_with_a_registered_successor_asks_for_none(self):
+		"""A later agent of the same job name and task continues the job without a `continues` field."""
+		self.handed_off()
+		first = agent("jobA", [16], status="jobA.md", added="2026-12-01 10:00:00")
+		for name, tasks, at, asked in (("jobA2", [16], "11", 0), ("jobA2", [16], "10", 0), ("jobA2", [16], "09", 1),
+		                               ("jobA2", [15], "11", 1), ("jobZ", [16], "11", 1)):
+			with self.subTest(name=name, tasks=tasks, at=at):
+				self.set_agents([first, agent(name, tasks, "", status=name + ".md", added="2026-12-01 %s:00:00" % at)])
+				(_, lines), _ = self.run_in(tp._loop_snapshot, self.api, self.master, self.owner)
+				self.assertEqual(len([l for l in lines if "brief jobA --continue" in l]), asked, lines)
 
 	def test_handoff_inbox_skips_resolved_tasks(self):
 		"""A measured handoff without tasks still needs a successor, while closed and pre-release tasks need neither step."""

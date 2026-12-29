@@ -104,7 +104,7 @@ def _epoch(text):
 
 
 def _within(stamp, now):
-	return now - WINDOW <= stamp <= now
+	return now - WINDOW < stamp <= now	# the next window ends where this one starts
 
 
 def _name(title):
@@ -234,6 +234,12 @@ def slow(now, conf):
 
 def _runs(now):
 	return [r for r in _lines(_state_file("agent-runs.jsonl")) if _within(_epoch(r.get("ended")), now)]
+
+
+def _joint_changes(run):
+	"""The number of changes that the review RUN looked at; 1 where the record holds none or something else than a number."""
+	count = run.get("changes")
+	return count if type(count) is int and count > 0 else 1
 
 
 def agents(now, conf):
@@ -388,7 +394,7 @@ def unused(now, conf):
 	"""A feature that would have saved something and was not used: the batch review. The cost is only what a joint review saves:
 	the start every further review of the same three hours read again."""
 	from smk.upkeep import batch
-	if batch.read().get("batches"):
+	if batch.read().get("batches") or any(_joint_changes(r) > 1 for r in _runs(now)):	# also a joint review made by hand
 		return []
 	reviews = sorted((_epoch(r.get("ended")), str(r.get("tasks") or r.get("job"))) for r in _runs(now)
 	                 if r.get("kind") == "review" and not r.get("follow_up"))
@@ -677,6 +683,19 @@ def loop_step(now=None, owner=None):
 	return "daily check: " + "; ".join(lines) if lines else None
 
 
+def review_share(now):
+	"""One line for each of the last two weeks with reviews: single and joint ones, without follow-ups."""
+	out = []
+	for week, name in ((0, "last 7 days"), (1, "the 7 days before")):
+		counts = [_joint_changes(r) for r in _runs(now - week * 7 * DAY)
+		          if "review" in str(r.get("kind")).split(",") and not r.get("follow_up")]
+		joint = [n for n in counts if n > 1]
+		if counts:
+			out.append("reviews, %s: %d individual, %d joint (%d changes), joint share %d %%"
+			           % (name, len(counts) - len(joint), len(joint), sum(joint), round(100 * len(joint) / len(counts))))
+	return out
+
+
 def table(rows, state, now, conf, out):
 	out("%-9s %-46s %14s %14s %6s %s" % ("kind", "object", "cost/7 days", "gain/week", "score", "status"))
 	shown = {r["key"] for r in pick(rows, state, now, conf)}
@@ -714,6 +733,11 @@ def cli(args, out=print):
 			out(text(row))
 		if not pick(rows, state, now, conf):
 			out("no suggestion today")
+	try:
+		for line in review_share(now):
+			out(line)
+	except Exception as ex:	# as in measure()
+		notes.append("review_share: not computed (%s)" % (" ".join(str(ex).split()) or type(ex).__name__))
 	for note in notes:
 		out("WARNING: " + note)
 	return 0

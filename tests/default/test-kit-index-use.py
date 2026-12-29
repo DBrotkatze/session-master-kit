@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import sqlite3
 import subprocess
@@ -81,7 +82,7 @@ class IndexUse(unittest.TestCase):
         (self.state / "procs.json").write_text(json.dumps(agents))
         rows = {r["job"]: r for r in json.loads(self.call("index-use", "--json"))}
         self.assertEqual(rows["job"], dict(job="job", model="test-model", provider="claude", cli=1, mcp=1,
-                                          index_searches=2, greps=4, whole_reads=2))
+                                          index_searches=2, greps=3, whole_reads=2))
         self.assertEqual(rows["bad"]["cli"], "unknown")
         self.assertEqual(rows["missing"]["greps"], "unknown")
         self.assertEqual(len(rows), 3)
@@ -92,7 +93,7 @@ class IndexUse(unittest.TestCase):
     def test_shell_and_unknown(self):
         """An array shell, a provider alias, an incomplete command and an empty log stay distinct."""
         usage = _kit_loader().load("unit_index", str(self.kit / "index_use.py"))
-        cmds = ["bash", "-lc", "python3 -X utf8 code-search.py callers method; cat a; sed -ne '1p' a"]
+        cmds = ["bash", "-lc", "python3 -X utf8 code-search.py callers method; cat a; sed -ne '1p' a; sed -n '/x/,$p' a"]
         self.assertEqual([key for key, _, _ in usage.shell_calls(cmds)], ["cli", "whole_reads", "greps"])
         self.assertEqual(list(usage.shell_calls("echo 'unfinished")), [])
         self.assertEqual(list(usage.shell_calls("python -I")), [])
@@ -144,10 +145,12 @@ class IndexUse(unittest.TestCase):
         for cmd in ("grep -n term src/a.py", "rg term src/a.py", "echo 'rg term docs'", "grep -R x tmp"):
             self.assertFalse(hook(cmd))
         first = hook("grep -rn term src")
-        self.assertIn("code-search.py q", first)
+        self.assertIn("%s refs term" % shlex.quote((self.kit / "code-search.py").resolve().as_posix()), first)
         self.assertNotIn("permissionDecision", first)
         self.assertFalse(hook("rg term src"))
-        self.assertIn("doc-search.py q", hook("rg term docs"))
+        self.assertRegex(hook("rg term docs"), "doc-search.py'? q term")
+        self.assertRegex(hook("grep -rn -e 'two words' docs", "word"), "doc-search.py'? q 'two words'")
+        self.assertRegex(hook("rg -- -flag docs", "flag"), "doc-search.py'? q -- -flag")
         self.assertEqual(hook("rg term .", "two").count("-search.py"), 2)
         (self.kit / "session-master-config.json").write_text('{"antigravity_shell_default": "ask"}')
         result = json.loads(self.call("hook", payload={"conversationId": "host",

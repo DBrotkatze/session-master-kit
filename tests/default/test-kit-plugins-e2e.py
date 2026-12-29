@@ -68,8 +68,9 @@ _r = subprocess.run([sys.executable, "-I", os.path.join(KIT, "session-master-kit
                     stderr=subprocess.STDOUT, env=ENV, cwd=T, timeout=120)
 ok(_r.returncode == 0 and os.path.isfile(M) and os.path.isfile(os.path.join(R, "session-master-kit", "templates", "brief-template.md")),
    "1 `master.py install PROJECT` (10.0.0) puts the kit into PROJECT/session-master-kit/ with templates/")
-ok(os.listdir(PD) == ["master_orchestrate.py"], "fresh install switches on master_orchestrate only")
+ok(sorted(os.listdir(PD)) == ["master_orchestrate.py", "project_checks.py"], "fresh install switches on master_orchestrate and project_checks")
 os.remove(os.path.join(PD, "master_orchestrate.py"))	# the fixtures below are the plugins of this test
+os.remove(os.path.join(PD, "project_checks.py"))
 shutil.copy(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "plugins", "deploy_gate.py"), PD)
 with open(os.path.join(PD, "probe.py"), "w", encoding="utf-8") as f:
 	f.write('''"""Fixture plugin: one command with a state file, a claim line and a status line."""
@@ -94,6 +95,7 @@ def register(api):
 	api.on_claim(line)
 	api.on_status(line)
 ''')
+os.remove(os.path.join(R, "session-master-kit", "session-master-config.json"))	# the settings of a new install would hide those below
 BASE = {"plugins": {"enabled": ["probe", "deploy_gate"], "deploy_gate": {"folders": ["dist"]}}}
 config(BASE)
 rc, out, err = run("plugins")

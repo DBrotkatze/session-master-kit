@@ -113,9 +113,9 @@ ok(rc == 0 and os.path.isfile(M) and os.path.isfile(os.path.join(R, "session-mas
            ("hooks.antigravity.example.json", "hooks.cursor.example.json", "hooks.windsurf.example.json", "hooks.copilot.example.json"))
    and os.path.isfile(os.path.join(R, "session-master-kit", "session-procs.py")), "install puts scripts, VERSION, provider hook templates/ into <project>/session-master-kit/")
 SEEDED = os.path.join(R, "session-master-kit", "session-master-config.json")
-ok([n for n in os.listdir(os.path.join(R, "session-master-kit", "plugins")) if n != "__pycache__"] == ["master_orchestrate.py"] and not os.path.exists(os.path.join(R, "session-master-kit", "briefs"))
+ok(sorted(n for n in os.listdir(os.path.join(R, "session-master-kit", "plugins")) if n != "__pycache__") == ["master_orchestrate.py", "project_checks.py"] and not os.path.exists(os.path.join(R, "session-master-kit", "briefs"))
    and json.loads(read(SEEDED))["tooling"] == {"questions_file": "docs/tasks/open-questions.md", "tasks_file": "docs/tasks/open-tasks.md"},
-   "install creates no briefs/ and switches on master_orchestrate only; the configuration of a new project only places the lists")
+   "install creates no briefs/ and switches on master_orchestrate and project_checks only; the configuration of a new project places the lists")
 os.remove(SEEDED)	# the checks below are about a project without these settings
 settings = json.loads(read(settings_path))
 rules = settings["provider_rules"]

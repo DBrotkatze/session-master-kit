@@ -133,6 +133,7 @@ class Repair(BatchCase):
 		self.ok("batch", "review", "1")
 		self.assertIn("no review recorded", self.fail_with("batch", "passed", "1"))
 		self.ok("batch", "review", "1", "--done", *["%s=1/1" % c["job"] for c in self.batches()["1"]["changes"]])
+		self.reviewed()
 		self.ok("batch", "passed", "1")
 
 	def test_fault_during_a_test_run_and_a_second_run(self):

@@ -269,6 +269,21 @@ class Launch(unittest.TestCase):
 		self.assertEqual(bad.returncode, 2, bad.stderr)
 		self.assertIn("agent_kind_efforts must map", bad.stderr)
 
+	def test_effort_follows_the_weekly_allowance(self):
+		"""31 and 30 % left keep the first effort, 29 % takes the second, unknown keeps the first; the start line says why."""
+		self.config({"agent_kind_efforts": {"claude": {"code": {"effort": "max", "below": 30, "then": "low"}}}})
+		quotas = self.state / "provider-quotas.json"
+		for job, left, effort in (("a31", 31, "max"), ("a30", 30, "max"), ("a29", 29, "low"), ("au", None, "max")):
+			quotas.unlink(missing_ok=True)
+			if left is not None:
+				quotas.write_text(json.dumps({"claude": {"remaining_pct": left, "window": "weekly"}}), encoding="utf-8")
+			result = self.start(job, "claude")
+			self.assertEqual(result.returncode, 0, result.stderr)
+			argv = self.argv(job)
+			self.assertEqual(argv[argv.index("--effort") + 1], effort, job)
+			share = "unknown share" if left is None else "%d%%" % left
+			self.assertIn(f"code effort {effort} (claude: {share} of the weekly allowance left, limit 30%)", result.stderr)
+
 	def test_added_project_settings(self):
 		"""A job of an added project runs with the home's hooks, permissions and the project's rules files."""
 		settings = {"hooks": {"PreToolUse": [{"hooks": [{"type": "command", "command": "$CLAUDE_PROJECT_DIR/guard"}]}]},

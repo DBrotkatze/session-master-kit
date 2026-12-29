@@ -20,10 +20,10 @@ if CFG is False:	# "context_cap": false = cap switched off on purpose
 	CFG = {"enabled": False}
 elif not isinstance(CFG, dict):
 	CFG = {}
-HANDOFF_TEXT = ("To hand over, write these points to your status file: Done (finished steps and their checks); Changed files (full paths); "
-                "Open steps (in order, with the next command); Running processes (pid and command, or none); and as the last line exactly "
-                "`STATUS: HANDOFF`. Then give a short report and stop. A fresh agent continues from the status file and does not redo the "
-                "finished steps. Without a status file in your brief, put the same points into your final report.")
+HANDOFF_TEXT = ("To hand over, write to your status file: Done (steps, checks); Changed files (full paths); Decisions taken; "
+                "Read first (file:lines the successor needs); Open steps (in order); Next command; Running processes (pid, command, or none); "
+                "last line exactly `STATUS: HANDOFF`. Report briefly and stop; a fresh agent continues from it. No status file: put these "
+                "into your final report.")
 
 
 def is_agent_transcript(data):
@@ -210,8 +210,8 @@ def main():
 		return
 	k = int(round(ctx / 1000.0))
 	if level == 1:
-		msg = ("CONTEXT CAP: your context is %dk tokens (cap %s). Every further request re-reads all of it. If only a few more steps are left, "
-		       "finish them and end your status file with `STATUS: DONE`. Otherwise finish the step you are in and hand over. " % (k, _cap_text(cap)))
+		msg = ("CONTEXT CAP: your context is %dk tokens (cap %s). Every further request re-reads all of it. Open work under about 30k tokens: "
+		       "finish it, end with `STATUS: DONE`, do not hand over. Otherwise finish your step and hand over. " % (k, _cap_text(cap)))
 	else:
 		msg = ("CONTEXT CAP EXCEEDED (%dk tokens, %.1fx the cap of %s): STOP NOW. Do not start another step. Hand over "
 		       "(a finished job: `STATUS: DONE` as the last line). " % (k, ctx / cap, _cap_text(cap)))

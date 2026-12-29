@@ -29,6 +29,7 @@ class OllamaProvider(Provider):
 	EFFORT_LEVELS = ("false", "true", "low", "medium", "high")
 	MODEL_ID_CASE_SENSITIVE = False
 	CLAIM_PRIORITY = 0	# asked first in infer_provider_from_model: `name:tag` ids are local models whatever the name says
+	_MISSING_MODEL = re.compile(r"""\bmodel\s+(?:(?P<q>["'`]).*?(?P=q)\s+)?(?:is\s+)?(?:not\s+(?:found|installed|available)|does\s+not\s+exist)""", re.I | re.S)
 	LOCAL = True	# a local model server: no per-token price, models come from the server
 	CACHE_TTL_NOTE = "OLLAMA_KEEP_ALIVE on the server sets how long a model stays loaded; keep the default of 5 minutes"
 	CACHE_TTL_RECOMMENDED = "5m"
@@ -318,7 +319,8 @@ class OllamaProvider(Provider):
 				conn.request(method, parts.path.rstrip("/") + path, body, {"Content-Type": "application/json"})
 				with conn.getresponse() as response:
 					if response.status != 200:
-						raise ValueError(str(response.status))
+						missing = response.status == 404 and self.helper_missing_model(response.read(4096))
+						raise ValueError("404 model not found" if missing else str(response.status))
 					return json.loads(response.read(8 * 1024 * 1024))
 			finally:
 				conn.close()
@@ -344,6 +346,15 @@ class OllamaProvider(Provider):
 			if isinstance(nm, str) and nm and nm not in out:
 				out.append(nm)
 		return out
+
+	def helper_missing_model(self, body):
+		"""Return True for a JSON error that names a model which is not there; other texts may hold the word too."""
+		try:
+			error = json.loads(body).get("error")
+		except (AttributeError, ValueError):
+			return False
+		code, text = (error.get("code"), error.get("message")) if isinstance(error, dict) else (None, error)
+		return code == "model_not_found" or isinstance(text, str) and bool(self._MISSING_MODEL.search(text))
 
 	def _no_endpoint(self, ex):
 		"""Return True when the request error EX is a 404 of a server without the endpoint (a missing model is named in the text)."""

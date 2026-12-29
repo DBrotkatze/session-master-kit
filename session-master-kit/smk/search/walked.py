@@ -88,5 +88,5 @@ def realpath(path):
         return os.path.realpath(path)
     real = cache[2].get(folder)
     if real is None:
-        real = cache[2][folder] = os.path.realpath(folder)
+        real = cache[2][folder] = realpath(folder)
     return os.path.join(real, name)

@@ -48,13 +48,14 @@ class _Write:
 		self.outcome = None
 
 
-def ledger_append(evs, new_kind=None, question_block=None, require_question=None, automatic_receipt=False, reuse_brief_task=False, dashboard_answer=False, before_add=None, recurring_owner=None, outcome=None, *, operation=None, _read=None, bookmark_new=False):
+def ledger_append(evs, new_kind=None, question_block=None, require_question=None, automatic_receipt=False, reuse_brief_task=False, dashboard_answer=False, before_add=None, recurring_owner=None, outcome=None, *, operation=None, _read=None, bookmark_new=False, condition=None):
 	"""OUTCOME (a dict, optional) receives {"handled": [Q numbers newly receipted], "already": [Q numbers that had nothing to receipt]} for q handled
 	events, worked out under the lock. Atomically append events under GUARD + co-located ledger flock (temp file + fsync + os.replace).
 	With new_kind the first event gets the next free id of that kind, which is returned. QUESTION_BLOCK is a task block event
 	to append in the same write as a new question, with its assigned Q number. REQUIRE_QUESTION must still be open at the write.
 	Automatic receipts are restricted to the foreground launcher and its own completed run. A reusable brief task is looked up
-	under the same locks as allocation. BEFORE_ADD receives its selected task ID under those locks, before any ledger write."""
+	under the same locks as allocation. BEFORE_ADD receives its selected task ID under those locks, before any ledger write.
+	CONDITION is called under them first of all; it raises to refuse the write."""
 	store.kit_checkout_guard(places.ledger_path())
 	if not all(ev.get("imported") for ev in evs):
 		places.ledger_mode()
@@ -75,7 +76,7 @@ def ledger_append(evs, new_kind=None, question_block=None, require_question=None
 		_warm()
 	with open(host.up("GUARD"), "a+") as g:
 		host.up("lock_ex")(g)
-		nid = store._with_ledger_lock(lambda: _do_append(w, operation))
+		nid = store._with_ledger_lock(lambda: _do_append(w, operation, condition))
 	if w.releases:
 		archive._finish_question_releases(w.releases, w.release_time)
 	if any(ev["kind"] == "q" and ev["event"] in similar.CHANGES and not ev.get("imported") for ev in evs):
@@ -122,10 +123,12 @@ def _check_request(w):
 	_SAVED_HERE.add(rid)
 
 
-def _do_append(w, operation=None):
+def _do_append(w, operation=None, condition=None):
 	"""Append the events with the lock held: assign the next id and batch id, stamp the metadata, rewrite the file atomically."""
 	_check_request(w)
 	_check_owner(w)
+	if condition:
+		condition()
 	_check_stale_edits(w)
 	_collect(w)
 	# Another completion can record the same run after the caller's initial lookup.
@@ -300,19 +303,20 @@ def _check_blocks(w):
 	# the command read the list before the lock: a task closed since then takes no change of an open one
 	closing_tasks += [ev["id"] for ev in w.evs if _open_only(ev)]
 	if closing_tasks:
-		opened = replay.ledger_replay("t", w.old)[0]
+		opened = replay.ledger_replay("t", w.old, checks_only=True)[0]
 		for n in closing_tasks:
 			t_find(n, opened)
 	for ev in w.evs:
 		if ev["kind"] == "t" and ev["event"] == "dep_done":
 			waits = {}
 			n, key = ev["id"], ev["key"]
-			_blockable_task(n, replay.ledger_replay("t", w.old, dependencies=waits)[0])
+			_blockable_task(n, replay.ledger_replay("t", w.old, dependencies=waits, checks_only=True)[0])
 			if not any(ref.startswith("author ") and ref.split(" ", 2)[1] == key for ref in waits.get(n, {}).get("remaining", ())):
 				raise KitError(f"T{n} has no open author action {key}")
+	merge.check_waits_for_information(w)
 	if w.question_block is not None or w.require_question is not None:
 		block = w.question_block if w.question_block is not None else w.evs[0]
-		_blockable_task(block["id"], replay.ledger_replay("t", w.old)[0])
+		_blockable_task(block["id"], replay.ledger_replay("t", w.old, checks_only=True)[0])
 	if w.require_question is not None:
 		q_find(w.require_question, replay.ledger_replay("q", w.old)[0])
 
@@ -349,7 +353,7 @@ def _check_turns(w):
 		if item_facts._asks_author(ev):
 			# Snapshot exceptions once. Later progress must not change the result of replay.
 			waits = {}
-			replay.ledger_replay("t", w.old, waits)
+			replay.ledger_replay("t", w.old, waits, checks_only=True)
 			idle = entries.editable_task_ids()
 			ev["skip_tasks"] = [tid for tid, (refs, _, _) in waits.items() if tid not in idle and "Q%d" % ev["id"] in refs]
 
@@ -512,7 +516,7 @@ def _record_answer_links(ev, block, events):
 	tasks.extend(t for t, facts in item_facts.task_facts(events).items() if n in entries.task_ids(facts.get("q")))
 	if any(e["kind"] == "t" and "on" in e for e in events):
 		waits = {}
-		replay.ledger_replay("t", events, waits=waits)
+		replay.ledger_replay("t", events, waits=waits, checks_only=True)
 		tasks.extend(t for t, (refs, _, _) in waits.items() if f"Q{n}" in refs)
 	ev.update(answer_title=entries.q_title(block), answer_tasks=list(dict.fromkeys(tasks)), answered_at=store.ts_now())
 
@@ -578,7 +582,7 @@ def _check_task_wait(ev, events):
 	if bad:
 		raise KitError(f"no such question or task: {', '.join(bad)} (see q-list --all, t-list --all)")
 	if ev["event"] != "add":
-		_blockable_task(n, replay.ledger_replay("t", events, waits)[0])
+		_blockable_task(n, replay.ledger_replay("t", events, waits, checks_only=True)[0])
 		paths, seen = [[x] for x in refs if x.startswith("T")], set()
 		while paths:
 			path = paths.pop()

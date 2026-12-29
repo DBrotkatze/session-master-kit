@@ -12,6 +12,7 @@ from smk.dashboard import question_search, shared
 _POLL = 5
 _SWEEP = 15 * 60
 _BATCH = 16
+_AGAIN = 60	# seconds before lists which still wait for their embeddings are asked again
 _PAGE = 150	# a shown page asks at least every 60 s; without a request this long, no page is open
 _page = None
 _lock = Lock()
@@ -130,23 +131,36 @@ def _report(stop, processed=None, total=None, *, questions=False):
 			_question_progress = counts if questions else None
 
 
+def _whole(f, size):
+	"""The length of the open file F of SIZE bytes up to the end of its last whole line."""
+	step = 65536
+	for start in range(max(0, size - step), -step, -step):
+		f.seek(max(0, start))
+		end = f.read(step).rfind(b"\n") + 1
+		if end:
+			return max(0, start) + end
+	return 0
+
+
 def _changes(previous):
 	"""Read only appended revisions from either CLI or dashboard. Treat a new segment as a fresh tail."""
 	path = shared.ledger.ledger_path()
 	try:
 		with open(path, "rb") as f:
 			stat = os.fstat(f.fileno())
-			current = (stat.st_size, stat.st_mtime_ns)
-			if previous is None or current == previous:
+			current = (stat.st_size, stat.st_mtime_ns, stat.st_ino)
+			if previous is None:	# up to the last whole line: the rest of one being written belongs to the next poll
+				return (_whole(f, stat.st_size), *current[1:]), set()
+			if current == previous:
 				return current, set()
-			if stat.st_size > previous[0]:
+			if stat.st_size > previous[0] and stat.st_ino == previous[2]:	# else another file: read it whole
 				f.seek(previous[0])
 			tail = f.read(stat.st_size - f.tell())
 	except FileNotFoundError:
-		return (0, 0), set()
+		return (0, 0, 0), set()
 	# Only consume complete lines. Retry an unfinished final revision on the next poll.
 	end = tail.rfind(b"\n") + 1
-	current = (stat.st_size - len(tail) + end, stat.st_mtime_ns)
+	current = (stat.st_size - len(tail) + end, stat.st_mtime_ns, stat.st_ino)
 	ids = set()
 	for line in tail[:end].splitlines():
 		if not line:
@@ -183,7 +197,7 @@ class _Queue:
 		self.cursor = None
 		self.poll = self.sweep = 0
 		self.pending = set()
-		self.handed = set()	# lists without embeddings already taken up; a new queue takes them up again
+		self.again = 0	# when lists without embeddings may be taken up again; a new queue does it at once
 		self.bulk = iter(())
 
 	def step(self, now):
@@ -191,7 +205,7 @@ class _Queue:
 		from smk.dashboard import embedding_sources as sources
 		if self.questions and now >= self.poll:
 			cursor, changes = _changes(self.cursor)
-			if self.cursor and cursor != self.cursor and cursor[0] <= self.cursor[0]:
+			if self.cursor and cursor != self.cursor and (cursor[0] <= self.cursor[0] or cursor[2] != self.cursor[2]):
 				# A seal can move revisions between polls into history. Catch up from the snapshot.
 				self.sweep = 0
 				self.bulk = iter(())
@@ -245,9 +259,9 @@ def _run(stop, wake):
 			if queue is None or (key, questions, docs) != (queue.key, queue.questions, queue.docs):
 				_report(stop)
 				queue = _Queue(key, stop, questions, docs) if key else None
-			if queue and queue.questions:
-				queue.pending |= older - queue.handed
-				queue.handed |= older
+			if queue and queue.questions and older and time.monotonic() >= queue.again:
+				queue.pending |= older	# their mark stays until they are scored: without that, ask again after a pause
+				queue.again = time.monotonic() + _AGAIN
 			delay = queue.step(time.monotonic()) if queue else _POLL
 		except Exception:
 			# Cache entries survive a failed batch. Revisit the current records on the next pass.

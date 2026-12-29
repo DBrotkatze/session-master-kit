@@ -415,7 +415,7 @@ class Texts(Fixture):
 		"""Without `ps` only a proven dead process (False) keeps the general text; a refused kill (None) names the sandbox."""
 		from smk.session import master_lock, processes
 		for alive, named in ((None, True), (True, True), (False, False)):
-			with self.subTest(alive=alive), patch.object(processes, "ps", return_value=None), \
+			with self.subTest(alive=alive), patch.object(processes, "ps", return_value=None), patch.object(processes.PC, "process_row", return_value=None), \
 			     patch.object(processes.PC, "pid_alive", return_value=alive), patch.object(processes.P, "env_session_pid", return_value=None), \
 			     patch.object(processes.time, "sleep"):
 				with self.assertRaises(Exception) as caught:

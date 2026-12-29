@@ -520,10 +520,6 @@ class Chain(Jobs):
 		self.during["a"] = lambda: self.post("a", "which way?")
 		self.ended_at_first("the chain ended")
 
-	def test_stop_order(self):
-		self.during["a"] = lambda: self.post("agent-y", "STOP all agents")
-		self.ended_at_first("a stop order came")
-
 	def test_lock_lost(self):
 		self.during["a"] = lambda: self.lock.update(fence_token=8)
 		self.ended_at_first("the master lock is no longer held")
@@ -621,21 +617,6 @@ class ChainGuards(Chain):
 			with patch.object(chain, "job_result", lambda *a: (True, "a: done")):
 				chain.run_chain({"since": 0}, "a", 0, [("b", "b.md", "code")], check, started.append)
 			self.assertEqual(started, [])
-
-	def test_a_stop_order_in_any_words_ends_the_chain(self):
-		for text in ("please stop all agents", "Stop.", "STOP", "now: Stop the chain", "all of you, sTop"):
-			with self.subTest(text=text):
-				self.started.clear()
-				self.during["a"] = lambda: self.post("dashboard", text)
-				self.ended_at_first("a stop order")
-
-	def test_a_word_that_only_holds_stop_is_no_stop_order(self):
-		for text in ("unstoppable now", "the job stopped early", "a nonstopper"):
-			with self.subTest(text=text):
-				self.started.clear()
-				self.during["a"] = lambda: self.post("dashboard", text)
-				self.run_chain("b")
-				self.assertEqual(self.jobs(), ["a", "b"])
 
 	@unittest.skipIf(os.name == "nt", "a signal to the own process")
 	def test_a_stop_signal_after_the_last_step_is_not_lost(self):

@@ -91,14 +91,16 @@ def active_seconds(interval, activity, idle=IDLE_GAP_SECONDS):
 
 def status_index():
 	"""Index the registry once, newest status path first for each agent name and ID."""
-	paths, named = {}, {}
+	paths, named, own = {}, {}, None
 	repo = host.scoped("REPO")	# a request about another installation: its files, not those of the projects of this one
 	try:
 		for e in reversed(host.up("read_procs")()):
 			if e.get("kind") != "agent" or not isinstance(e.get("status"), str) or not e["status"]:
 				continue
 			p = os.path.join(repo, e["status"]) if repo else host.up("status_abspath")(e)
-			folder = dict(_folders(repo)).get(None if repo else host.up("entry_key")(e))
+			if own is None:
+				own = dict(_folders(repo))
+			folder = own.get(None if repo else host.up("entry_key")(e))
 			for key in (e.get("agent"), e.get("agent_id")):
 				if isinstance(key, str):
 					entries = paths.setdefault(key, [])
@@ -146,14 +148,14 @@ _STATUS_PATHS = {}
 
 
 def _status_paths(agent, lookup=status_index):
-	"""Candidate status files of AGENT (registry lookups cached for 60 s per agent name)."""
-	key = str(agent)
-	hit = _STATUS_PATHS.get(key)
+	"""Candidate status files of AGENT (registry lookups cached for 60 s per installation and agent name)."""
+	key, scope = str(agent), host.scoped("REPO")
+	hit = _STATUS_PATHS.get((scope, key))
 	if hit and time.time() - hit[0] < 60:
 		return hit[1]
 	out = list(lookup().get(key, ()))
 	if not out:
-		out = [os.path.join(folder, key + ".md") for _, folder in _folders(host.scoped("REPO"))]
+		out = [os.path.join(folder, key + ".md") for _, folder in _folders(scope)]
 		out = out if sum(map(os.path.isfile, out)) < 2 else []
-	_STATUS_PATHS[key] = (time.time(), out)
+	_STATUS_PATHS[scope, key] = (time.time(), out)
 	return out

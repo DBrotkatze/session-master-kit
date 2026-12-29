@@ -44,9 +44,10 @@ def q_add_pictures(n, pictures):
 	print("Q%d pictures: %s" % (n, ", ".join(os.path.basename(p) for p in paths)))
 
 
-def q_edit(n, title=None, default=None, project=None, text=None, pictures=(), add_pictures=()):
+def q_edit(n, title=None, default=None, project=None, text=None, pictures=(), add_pictures=(), no_answer=False, also=()):
 	"""Edit an open question through one guarded ledger event without posting to the inbox.
-	PICTURES replace the attached pictures (together with ADD_PICTURES, which are validated like q-add --picture); ADD_PICTURES alone add."""
+	PICTURES replace the attached pictures (together with ADD_PICTURES, which are validated like q-add --picture); ADD_PICTURES alone add.
+	ALSO: further events of question N for the same write."""
 	if not places.ledger_mode():
 		raise KitError("q-edit needs the ledger. Run master.py ledger-import first.")
 	fields = {key: value if key == "text" else value.strip() for key, value in (("title", title), ("default", default),
@@ -70,7 +71,9 @@ def q_edit(n, title=None, default=None, project=None, text=None, pictures=(), ad
 		extra = {"pictures": chat._event_pictures(n, list(pictures) + list(add_pictures))}
 		if pictures:
 			extra["replace_pictures"] = True
-	append.ledger_append([{"kind": "q", "id": n, "event": "edit", **fields, **extra}])
+	if no_answer:	# a pending default ends with the question
+		extra.update(no_answer=True, default="")
+	append.ledger_append([{"kind": "q", "id": n, "event": "edit", **fields, **extra}, *also])
 	views.write_view("q")
 	print(f"Q{n} edited")
 
@@ -92,19 +95,28 @@ def q_scripts(n, specs, validate):
 	script_actions.attach(n, _script_buttons((specs, validate), key) if specs else [])
 
 
-def q_write(n, text, ask=False, default=None, pictures=(), project=None, scripts=None, replace=False):
+def q_write(n, text, ask=False, default=None, pictures=(), project=None, scripts=None, replace=False, no_answer=False, clear=False):
 	"""Write TEXT into question N with the one action its turn allows: reply when the author wrote last, reopen when it is answered
 	or closed, edit (replace the open message; the old text stays in q-history) while it waits for the author. REPLACE: without
-	it that edit is refused, so that no message is replaced unnoticed."""
+	it that edit is refused, so that no message is replaced unnoticed. SCRIPTS: the buttons which replace those of the question, CLEAR
+	removes them; both in the same write as the message."""
+	buttons = [] if clear else None
 	if scripts:	# checked first: a refused button leaves the question as it was
 		from smk.ledger import script_actions
 		key = chat._project_arg(project) if project is not None else None
 		if host.up("PROJECTS"):
 			key = entries.label_key(key) if key else store.project_ids(store.ledger_events(False)).get(("q", str(n)), "home")
 		buttons = _script_buttons(scripts, key or "home")
-		q_write(n, text, ask=ask, default=default, pictures=pictures, project=project, replace=replace)
-		script_actions.attach(n, buttons)
+	if buttons is not None:
+		from smk.ledger import script_actions
+		_write_turn(n, text, ask, default, pictures, project, replace, no_answer, [script_actions.event(n, buttons)])
+		script_actions.attached(n, buttons)
 		return
+	_write_turn(n, text, ask, default, pictures, project, replace, no_answer)
+
+
+def _write_turn(n, text, ask, default, pictures, project, replace, no_answer, also=()):
+	"""The one action of q_write(), with the events ALSO in the same write."""
 	if not places.ledger_mode():
 		raise KitError("q-write needs the ledger. Run master.py ledger-import first.")
 	merge.refuse(n)
@@ -115,20 +127,31 @@ def q_write(n, text, ask=False, default=None, pictures=(), project=None, scripts
 	turn = thread["turn"]
 	if turn == "master" and thread["chat"]:
 		print(f"Q{n}: reply (the author wrote last)")
-		return chat.chat_write("reply", n, text, project, ask=ask or default is not None, default=default, pictures=pictures)
+		return chat.chat_write("reply", n, text, project, ask=ask or default is not None, default=default, pictures=pictures, no_answer=no_answer, also=also)
 	if project is not None:
 		raise KitError(f"--project applies to a reply only; change the project of Q{n} in the dashboard.")
 	if turn in ("answered", "closed"):
-		print(f"WARNING: Q{n} is {turn}: this message reopens it and asks the author again.")
+		if not no_answer:
+			print(f"WARNING: Q{n} is {turn}: this message reopens it and asks the author again.")
 		print(f"Q{n}: reopen (it is {turn})")
-		return field_cmds.item_reopen("q", n, text=text, default=default, pictures=pictures)
+		return field_cmds.item_reopen("q", n, text=text, default=default, pictures=pictures, no_answer=no_answer, also=also)
 	if turn == "author":
 		if not replace:
 			raise KitError(f"Q{n} waits for the author: q-write would replace your open message (the old text stays only in q-history {n}). "
 			               "Give --replace to replace it, or --note to add a message beside it.")
 		print(f"Q{n}: edit (it waits for the author; the old text stays in q-history {n})")
-		return q_edit(n, text=text, default=default, add_pictures=pictures)
+		return q_edit(n, text=text, default=default, add_pictures=pictures, no_answer=no_answer, also=also)
 	raise KitError(f"Q{n} cannot take a message now (turn {turn}). Read it with master.py q-show {n}.")
+
+
+def say_no_answer(n):
+	"""After a write which wants no answer: say so, and which tasks go on waiting for question N."""
+	print(f"Q{n}: for information, it does not wait for the author")
+	dependencies = {}
+	views.t_load(dependencies=dependencies)
+	for task, wait in sorted(dependencies.items()):
+		if "Q%d" % n in wait["remaining"]:
+			print(f"T{task} waits for Q{n}: no answer will come, the task stays blocked (change its wait with t-block {task} --on ...)")
 
 
 def q_unlabelled_default(text):
@@ -139,7 +162,7 @@ def q_unlabelled_default(text):
 	return bool(later and not first)
 
 
-def q_add(question, board="-", where="-", title=None, asked=None, default=None, supersedes=None, prov=None, batch=None, project=None, pictures=(), question_block=None, topic=None, new_topic=None, approval=False, all_pictures=False, scripts=None):
+def q_add(question, board="-", where="-", title=None, asked=None, default=None, supersedes=None, prov=None, batch=None, project=None, pictures=(), question_block=None, topic=None, new_topic=None, approval=False, all_pictures=False, scripts=None, no_answer=False):
 	"""prov (10.2.0): provenance flags {task, agent, session_name, model, source, category, blocks}; the session name (master lock) and
 	the model (env MASTER_MODEL / config master_model) are filled in when not given.
 	NEW_TOPIC (command line only) checks TOPIC against the project's topics; True allows a new one.
@@ -172,6 +195,8 @@ def q_add(question, board="-", where="-", title=None, asked=None, default=None, 
 	extra = {}
 	if places.ledger_mode():
 		extra = dict(prov, **owner)
+		if no_answer:
+			extra["no_answer"] = True
 		if pictures:
 			extra["pictures"] = pictures
 		if topic:
@@ -319,7 +344,7 @@ def q_close_idle(now=None):
 		if thread["turn"] != "answered" or thread["approval"] or thread["read"] is not True or str(n) in busy:
 			continue
 		last = thread["messages"][-1]
-		at = format._epoch(last["time"])
+		at = max(filter(None, (format._epoch(last["time"]), format._epoch(thread.get("edited_at")))), default=None)	# an edit is written news
 		if last["side"] != "master" or at is None or now - at < days * 86400:
 			continue
 		ev = {"kind": "q", "id": n, "event": "close", "closure": "auto", "days": days, "_revision": thread["revision"]}

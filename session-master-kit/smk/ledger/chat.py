@@ -47,8 +47,9 @@ def pending_questions():
 	return hints + host.message_reminders(events)
 
 
-def chat_write(action, n=None, text="", project=None, revision=None, topic=None, *, ask=False, default=None, pictures=(), closure=None, bookmark=False):
-	"""Write a message, close or change a project or topic. Notify the master of conversation and project updates.
+def chat_write(action, n=None, text="", project=None, revision=None, topic=None, *, ask=False, default=None, pictures=(), closure=None, bookmark=False, no_answer=False, also=()):
+	"""Write a message, close or change a project or topic. Notify the master of conversation and project updates. ALSO: further events of
+	question N for the same write.
 	CLOSURE "master" marks a close written by q-done (stored as the event key `closure`)."""
 	if not places.ledger_mode():
 		raise KitError("Conversations need the ledger. Run master.py ledger-import first.")
@@ -61,6 +62,8 @@ def chat_write(action, n=None, text="", project=None, revision=None, topic=None,
 		ev["text"] = text
 	if closure and action == "close":
 		ev["closure"] = closure
+	if no_answer:
+		ev["no_answer"] = True
 	if ask:
 		ev["ask"] = True
 		replay._set_prompt_default(ev, default)
@@ -78,7 +81,7 @@ def chat_write(action, n=None, text="", project=None, revision=None, topic=None,
 	else:
 		if (action == "set" and topic is None) or (action == "reply" and project is not None):
 			ev["project"] = _project_arg(project)
-		append.ledger_append([ev])
+		append.ledger_append([ev, *also])
 	_item_event_saved(ev)
 	if topic is not None and action == "set":	# linked tasks may have taken the new topic
 		views.write_view("t")

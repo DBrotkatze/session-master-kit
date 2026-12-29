@@ -12,6 +12,7 @@ _CONTROL = KEYWORDS.difference("int long short byte char float double boolean vo
 
 class CFamilyReader(LineReader):
     """Match a return type and name before the first parameter list."""
+    BRACES = True
 
     def declarations(self, line: str, original: str) -> Iterable[Tuple[str, str]]:
         """Skip control flow and assignments, and recognize simple qualified names."""

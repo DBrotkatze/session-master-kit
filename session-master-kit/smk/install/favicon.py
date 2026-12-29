@@ -1,4 +1,5 @@
 """Find a project's own icon on the first install and offer it to the dashboard as its favicon (standard library only)."""
+import itertools
 import os
 import re
 import struct
@@ -86,14 +87,16 @@ def find(root, kit_folder="session-master-kit"):
 	while level and seen < MAX_ENTRIES and time.monotonic() < deadline:
 		nxt = []
 		for rel, depth in level:
+			if seen >= MAX_ENTRIES or time.monotonic() >= deadline:
+				break
 			try:
-				with os.scandir(os.path.join(root, rel) if rel else root) as it:
-					entries = sorted(it, key=lambda e: e.name)
+				with os.scandir(os.path.join(root, rel) if rel else root) as it:	# never more than the entries left, whatever the folder holds
+					entries = sorted(itertools.islice(it, MAX_ENTRIES - seen), key=lambda e: e.name)
 			except OSError:
 				continue
 			for e in entries:
 				seen += 1
-				if seen > MAX_ENTRIES:
+				if time.monotonic() >= deadline:
 					break
 				name_rel = rel + "/" + e.name if rel else e.name
 				try:

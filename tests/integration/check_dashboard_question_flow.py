@@ -386,6 +386,36 @@ def _long_question(page, f):
 	_close(page)
 
 
+def _buttons_question(page, f):
+	"""A question with a script button: usable while open; inactive with `Open again` once closed, usable after that click."""
+	folder = os.path.join(f.PROJ, "walk")
+	os.makedirs(folder, exist_ok=True)
+	with open(os.path.join(folder, "run.sh"), "w", encoding="utf-8", newline="\n") as stream:
+		stream.write("#!/bin/sh\necho hello\n")
+	os.chmod(os.path.join(folder, "run.sh"), 0o755)
+	code, out = f.cli("q-add", "--title", "Walk buttons", "--action", "Demo", "walk/run.sh", "--", "Press it?")
+	assert code == 0, out
+	n = int(out.split("added Q")[1].split(":")[0])
+	state = """(() => { const shown = e => !!e && e.offsetParent !== null; const run = document.querySelector('.modal.show .question-script');
+	  const again = document.querySelector('.modal.show [data-test="open-again"]'); return [shown(run), run ? run.disabled : null, shown(again)]; })()"""
+	page.js(f"{VIEW}.openQuestion({n})")
+	page.wait("open question: button usable, no Open again", state, [True, False, False])
+	code, out = f.cli("q-done", str(n))
+	assert code == 0, out
+	page.js(f"{VIEW}.refreshQuestion(true)")
+	page.wait("closed question: inactive with Open again", state, [True, True, True])
+	page.js("document.querySelector('.modal.show [data-test=\\'open-again\\']').click()")
+	page.wait("opened again: button usable", state, [True, False, False])
+	for command in (("q-action", str(n), "--clear"), ("q-reply", str(n), "Done."), ("q-action", str(n), "--action", "Demo", "walk/run.sh")):
+		code, out = f.cli(*command)
+		assert code == 0, out
+	page.js(f"{VIEW}.refreshQuestion(true)")
+	page.wait("answered question: inactive with Open again", state, [True, True, True])
+	page.js("document.querySelector('.modal.show [data-test=\\'open-again\\']').click()")
+	page.wait("answered question opened again: button usable", state, [True, False, False])
+	_close(page)
+
+
 def check_question_flow():
 	"""Button and place of one question after each change, search order, last search order, bookmarks only."""
 	node = shutil.which("node")
@@ -415,9 +445,10 @@ def check_question_flow():
 		page.js(f"""(() => {{ for (const t of ['Bookmarks only', 'Last search']) {{ const box = [...{PANEL}.querySelectorAll('label')].find(e => e.innerText.trim() === t)?.querySelector('input'); if (box?.checked) box.click(); }} return true; }})()""")
 		_master_question(page, f)
 		_long_question(page, f)
+		_buttons_question(page, f)
 		process.stdin.close()
 		process.wait(15)
-		return "PASS", "every step, search order, last search order, bookmarks only, a followed-up master question, a long conversation"
+		return "PASS", "every step, search order, last search order, bookmarks only, a followed-up master question, a long conversation, script buttons closed and opened again"
 	except (AssertionError, ValueError) as ex:
 		return "FAIL", str(ex)[:600]
 	finally:

@@ -325,6 +325,22 @@ class Provider(object):
 		"""Both the event and the file must have been active in the last five minutes."""
 		return all(t and -5 <= now - t <= 300 for t in (self.P._iso_to_epoch(stamp), modified))
 
+	log_kind = ""  # the kind of its sessions in log_sources
+	log_text_kinds = ("text",)  # the types of the content blocks in them that hold visible text
+
+	def log_line(self, reader, raw, line):
+		"""Add the entries of one line of a session to READER (log search)."""
+
+	def log_sources(self):
+		"""Return [(path, format)] of every session file of this host on this machine, for the log search."""
+		return []
+
+	def log_session_info(self, path, kept=None):
+		"""Return {folders, title, sub, scripted, known} of the session file PATH when the file itself does not say and this provider
+		knows, else None. `known: False`: a session of this provider whose record is not there yet or is damaged; it is asked again
+		later. KEPT, a dict of the caller, keeps what one run needs for many files."""
+		return None
+
 	def transcript_dir(self, project_dir):
 		"""Return the folder where the host keeps the transcripts of PROJECT_DIR, or None."""
 		return None
@@ -451,15 +467,28 @@ class Provider(object):
 
 	def _self_compaction_row(self, record):
 		"""Read one row of a compaction the session asked for."""
-		if record.get("event") == "self" and record.get("provider") == self.NAME and isinstance(record.get("ts"), (int, float)):
-			return record.get("session_id"), record["ts"], record.get("end") or record["ts"]
+		if record.get("event") in ("self", "safety-net") and record.get("provider") == self.NAME:
+			start = self._log_time(record.get("ts"))
+			if start is not None:
+				return record.get("session_id"), start, self._log_time(record.get("end")) or start, record["event"]
+		return None
+
+	@staticmethod
+	def _log_time(value):
+		"""Return VALUE when it is a number of epoch seconds that has a date, else None."""
+		try:
+			if type(value) in (int, float):
+				datetime.datetime.fromtimestamp(value, datetime.timezone.utc)
+				return value
+		except (ValueError, OverflowError, OSError):
+			pass
 		return None
 
 	def mark_self_compactions(self, events, log_path, session_id):
-		"""Set kind "self" on the entries of EVENTS the session asked for (rows of LOG_PATH); one the host shows nowhere is added."""
+		"""Set kind "self" or "safety-net" (before the cache ran out) on the entries of EVENTS the session asked for (rows of LOG_PATH); one the host shows nowhere is added."""
 		rows = self._compaction_records(log_path, self._self_compaction_row) if log_path and session_id else None
 		claimed = set()	# one entry per request; a saved entry is already of kind "self"
-		for sid, start, end in rows or ():
+		for sid, start, end, kind in rows or ():
 			if sid != session_id:
 				continue
 			found = next((e for e in events or () if id(e) not in claimed
@@ -468,7 +497,7 @@ class Provider(object):
 				stamp = datetime.datetime.fromtimestamp(end, datetime.timezone.utc).isoformat()
 				found = self._compaction_detail(stamp, trigger="manual")
 				events = sorted(list(events or ()) + [found], key=lambda e: self.P._iso_to_epoch(e["timestamp"]) or 0)
-			found["kind"] = "self"
+			found["kind"] = kind
 			claimed.add(id(found))
 		return events
 
@@ -509,8 +538,9 @@ class Provider(object):
 		return {detail["timestamp"]: dict(detail) for sid, detail in rows if sid == session_id}
 
 	def _compaction_saved_row(self, record):
-		"""Read one saved history entry of the kit's log."""
-		if record.get("event") == "history" and record.get("provider") == self.NAME and record.get("session_id") and isinstance(record.get("timestamp"), str):
+		"""Read one saved history entry of the kit's log; one whose time is no date is left out."""
+		if (record.get("event") == "history" and record.get("provider") == self.NAME and record.get("session_id")
+		        and self.P._iso_to_epoch(record.get("timestamp")) is not None):
 			keys = self._compaction_detail(None)
 			return record["session_id"], {k: record.get(k) for k in keys}
 		return None
@@ -523,7 +553,7 @@ class Provider(object):
 			return []
 		saved = self._saved_compactions(log_path, session_id)
 		return [dict(e, event="history", provider=self.NAME, session_id=session_id) for e in events
-		        if e["timestamp"] and (e["timestamp"] not in saved or saved[e["timestamp"]]["kind"] == "unknown" != e["kind"])]
+		        if self.P._iso_to_epoch(e["timestamp"]) is not None and (e["timestamp"] not in saved or saved[e["timestamp"]]["kind"] == "unknown" != e["kind"])]
 
 	def _compaction_hook_row(self, record):
 		"""Read the fields needed to pair a kit pre hook with a completed post hook."""
@@ -540,7 +570,7 @@ class Provider(object):
 	def _compaction_detail(self, timestamp, before=None, after=None, trigger=None, duration_ms=None, approximate=False):
 		"""Provide one compaction: time, known nonnegative token sizes, trigger and duration (unknown stays None).
 
-		"kind" is "auto", "self" (asked for by the session), "manual" (typed by the user) or "unknown". Only "auto" follows from the
+		"kind" is "auto", "self" (asked for by the session), "safety-net" (before the cache ran out), "manual" (typed by the user) or "unknown". Only "auto" follows from the
 		trigger; a provider that can tell the other two apart sets them itself."""
 		def size(n):
 			"""Return N when it is a non-negative int, otherwise None."""
@@ -553,27 +583,31 @@ class Provider(object):
 		        "duration_ms": size(duration_ms), "approximate": bool(approximate)}
 
 	def _compaction_records(self, path, extract):
-		"""Cache extracted compaction records and scan only appended complete JSONL lines."""
+		"""Cache extracted compaction records and scan only appended complete JSONL lines; a file that differs before them is read anew."""
 		key = (path, extract)
 		with _COMPACTION_LOCK:
 			try:
 				st = os.stat(path)
 				identity, size = (st.st_dev, st.st_ino), st.st_size
 				sig = (identity, size, st.st_mtime_ns, st.st_ctime_ns)
-				old_sig, offset, records = _COMPACTION_CACHE.get(key, (None, 0, ()))
+				old_sig, offset, records, tail = _COMPACTION_CACHE.get(key, (None, 0, (), b""))
 				if sig == old_sig:
 					_COMPACTION_CACHE.move_to_end(key)
 					return records
 				if old_sig and (identity != old_sig[0] or size <= old_sig[1]):
-					offset, records = 0, ()
+					offset, records, tail = 0, (), b""
 				added = []
 				with open(path, "rb") as stream:
-					stream.seek(offset)
+					stream.seek(offset - len(tail))
+					if stream.read(len(tail)) != tail:	# rewritten in place, not appended to
+						offset, records, tail = 0, (), b""
+						stream.seek(0)
 					while offset < size:
 						line = stream.readline(size - offset)
 						if not line.endswith(b"\n"):
 							break
 						offset += len(line)
+						tail = line[-256:]
 						try:
 							record = json.loads(line)
 						except (ValueError, RecursionError):
@@ -585,7 +619,7 @@ class Provider(object):
 				_COMPACTION_CACHE.pop(key, None)
 				return None
 			records += tuple(added)
-			_COMPACTION_CACHE[key] = (sig, offset, records)
+			_COMPACTION_CACHE[key] = (sig, offset, records, tail)
 			_COMPACTION_CACHE.move_to_end(key)
 			if len(_COMPACTION_CACHE) > 128:
 				_COMPACTION_CACHE.popitem(last=False)
@@ -928,6 +962,10 @@ class Provider(object):
 	def helper_chat(self, request, cfg, prompt, system, model):
 		"""Return the answer text of MODEL for PROMPT (None when the answer has no text); CFG holds options, keep_alive and think."""
 		return None
+
+	def helper_missing_model(self, body):
+		"""Return True when BODY, the bytes of a 404 answer, says that the model is missing and not the endpoint."""
+		return False
 
 	def helper_embed(self, request, texts, model, keep_alive=None):
 		"""Return one embedding vector per text of TEXTS (None when the answer has none)."""

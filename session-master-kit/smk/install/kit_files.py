@@ -191,8 +191,8 @@ def save_changed(dest, source, files, dry=False):
 		old, src = os.path.join(dest, *name.split("/")), os.path.join(source, *name.split("/"))
 		return os.path.isfile(old) and (name not in new or _digest(_read(old), name) != _digest(_read(src), name))
 
-	found = check(dest)
-	if found is None:
+	data = load(dest)
+	if data is None:
 		names = sorted(n for n in new if replaced(n))
 		if names:
 			if dry:
@@ -200,7 +200,10 @@ def save_changed(dest, source, files, dry=False):
 			else:
 				print("no record of the installed files: the %d replaced file(s) are kept in %s" % (len(names), _keep(dest, names)))
 		return
-	changed, _missing, added = found
+	changed, _missing, added = _differences(dest, data)
+	for name in sorted((new & set(data["files"])) - set(changed)):	# an edit can keep the size and the time: what is replaced is read
+		if replaced(name) and _digest(_read(os.path.join(dest, *name.split("/"))), name) != data["files"][name][2]:
+			changed.append(name)
 	names = [n for n in changed + [a for a in added if a in new] if replaced(n)]
 	if not names:
 		return
@@ -224,10 +227,11 @@ def restore(dest, names, everything=False, dry=False):
 			if held[-1] is None:
 				print("kit-restore: an install into %s is running" % dest)
 				return 2
-		held[0].seek(0)
-		if held[0].read().strip():
-			print("kit-restore: an install did not finish; install the kit again from a checkout")
-			return 1
+		for f in held:	# also the marker of a kit before 15.1.0
+			f.seek(0)
+			if f.read().strip():
+				print("kit-restore: an install did not finish; install the kit again from a checkout")
+				return 1
 		return _restore(dest, names, everything, dry)
 	except (OSError, KeyError, zipfile.BadZipFile) as ex:
 		print("kit-restore: failed (%s: %s); install the kit again from a checkout" % (type(ex).__name__, ex))

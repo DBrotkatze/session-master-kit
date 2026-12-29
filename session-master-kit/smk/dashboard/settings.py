@@ -4,6 +4,7 @@ import math
 import os
 import re
 
+from smk.agents import reviewers
 from smk.base import bounds
 from smk.base import timefmt
 from smk.upkeep import facts
@@ -124,6 +125,8 @@ def _read_general_settings(master_provider=None, usage_stats=None, native_provid
 			quota_warnings.append(f"No local models installed for {lbl}" if model_discovery == "empty" else f"Model probe unavailable for {lbl}")
 		prule = merged_rules.get(pid) or {}
 		_limit_rows = provider_limits._role_limit_rows(pid, raw)
+		_ticks = {"provider_rules": merged_rules}
+		_reviewing = [p for p in reviewers.agent_providers(shared.P) if p in effective and reviewers.ticked(p, _ticks, shared.M.CONFIG)]
 		catalog.append({
 			"id": pid,
 			"label": provider_limits._PROVIDER_LABELS.get(pid, pid),
@@ -141,6 +144,8 @@ def _read_general_settings(master_provider=None, usage_stats=None, native_provid
 			"model_list_note": prov.MODEL_LIST_NOTES.get(model_discovery, ""),
 			"quota_hint": prov.QUOTA_HINT,
 			"is_master": pid == mp,
+			"use_for_reviews": reviewers.ticked(pid, _ticks, shared.M.CONFIG),
+			"reviews_last": _reviewing == [pid],
 			"enabled": pid in effective,
 			"quota": q,
 			"model_tiers": tiers,
@@ -160,6 +165,8 @@ def _read_general_settings(master_provider=None, usage_stats=None, native_provid
 			"limits": _limit_rows,
 			"moves_compact_window": prov.MOVES_COMPACT_WINDOW,	# a saved master limit also moves the host's compaction window
 			"new_limits": [{"role": r["role"], "label": r["label"], "recommended": r["recommended"]} for r in _limit_rows if r["new"]],
+			"new_lifetimes": [{"role": r["role"], "label": r["label"], "recommended": r["cache"]["recommended"]}
+			                  for r in _limit_rows if (r.get("cache") or {}).get("new")],
 			"quality_summary": quality_by_provider.get(pid) if shared.MQ else None,
 		})
 	# Order: enabled first, then detected, then remaining — within each group prefer remaining quota and deprioritize low/exhausted
@@ -184,6 +191,8 @@ def _read_general_settings(master_provider=None, usage_stats=None, native_provid
 		"ollama_embed_model": embed_model,
 		"suggest_doc_consolidations": consolidate,
 		"self_compaction": shared.P.self_compaction_on(raw),
+		**dict(zip(("safety_net_compaction", "safety_net_compaction_minutes", "safety_net_compaction_tokens"),
+		           shared.P.safety_net(raw, shared.P.role_limit("claude", "master", shared.M.CONFIG, raw)["tokens"]))),
 		**switches,
 		"cross_provider_allowed": cross_provider_allowed,
 		"provider_rules": merged_rules,
@@ -197,6 +206,7 @@ def _read_general_settings(master_provider=None, usage_stats=None, native_provid
 		"delegation_instructions": delegation_instructions,
 		"quota_thresholds": thresholds,
 		"value_limits": bounds.VALUE_LIMITS,
+		"tuning": shared.CT.status(shared.M.STATE, shared.M.CONFIG) if shared.CT is not None else None,
 		"quota_warnings": quota_warnings,
 		"updated_at": str(raw.get("updated_at") or ""),
 		"providers_catalog": catalog,
@@ -204,7 +214,8 @@ def _read_general_settings(master_provider=None, usage_stats=None, native_provid
 
 
 _RULE_KEYS = ("instructions", "complexity", "master_context", "agent_context", "research_context", "review_context", "task_loop_enabled",
-              "low_below_pct", "low_instructions", "master_soft")
+              "low_below_pct", "low_instructions", "master_soft",
+              "use_for_reviews")
 
 
 def _save_general_settings(*args, **kwargs):
@@ -232,6 +243,9 @@ def _save_general_settings_locked(
 	agent_launch_modes=_UNSET,
 	self_compaction=_UNSET,
 	nudge_changes=None,
+	safety_net_compaction=_UNSET,
+	safety_net_compaction_minutes=_UNSET,
+	safety_net_compaction_tokens=_UNSET,
 ):
 	"""Persist allowed session providers, per-provider task rules, free-text instructions & quota thresholds."""
 	lock = shared.M.read_lock() or {}
@@ -285,6 +299,7 @@ def _save_general_settings_locked(
 	if apply_default_rules is not None and not isinstance(apply_default_rules, bool) and not (isinstance(apply_default_rules, list)
 	        and all(isinstance(p, str) and p.strip().lower() in shared.P.PROVIDERS for p in apply_default_rules)):
 		return False, {"error": "apply_default_rules must be true, false or a list of provider ids (%s)" % ", ".join(shared.P.PROVIDERS)}
+	before = dict(doc)	# as in use until this save
 	if follow_master_only is True:
 		doc["follow_master_only"] = True
 		doc["enabled_providers"] = []
@@ -308,11 +323,16 @@ def _save_general_settings_locked(
 		doc["enabled_providers"] = []
 
 	for name, value in (("semantic_docs", semantic_docs), ("semantic_questions", semantic_questions),
-	                    ("suggest_doc_consolidations", suggest_doc_consolidations), ("self_compaction", self_compaction)):
+	                    ("suggest_doc_consolidations", suggest_doc_consolidations), ("self_compaction", self_compaction),
+	                    ("safety_net_compaction", safety_net_compaction)):
 		if value is not _UNSET:
 			if not isinstance(value, bool):
 				return False, {"error": f"{name} must be a boolean"}
 			doc[name] = value
+	if safety_net_compaction_minutes is not _UNSET:
+		if type(safety_net_compaction_minutes) is not int or not 5 <= safety_net_compaction_minutes <= 55:
+			return False, {"error": "safety_net_compaction_minutes must be a whole number from 5 to 55"}
+		doc["safety_net_compaction_minutes"] = safety_net_compaction_minutes
 	if ollama_embed_model is not None:
 		if not isinstance(ollama_embed_model, str) or not re.fullmatch(r"[\w./:@+_-]{0,120}", ollama_embed_model.strip()):
 			return False, {"error": "Ollama model ID: at most 120 letters, digits or . / : @ + _ - (or leave it blank)"}
@@ -365,6 +385,8 @@ def _save_general_settings_locked(
 			v = dict(v)
 			v.pop("activities", None)	# a retired field that older callers send
 			prev_rule = dict(cur_rules[pid]) if isinstance(cur_rules.get(pid), dict) else {}
+			if "use_for_reviews" in v and not isinstance(v["use_for_reviews"], bool):
+				return False, {"error": f"provider_rules.{pid}.use_for_reviews must be a boolean"}
 			unknown = sorted(set(v) - set(_RULE_KEYS))
 			if unknown:
 				return False, {"error": f"provider_rules.{pid} has unknown fields: {', '.join(unknown)} (allowed: {', '.join(_RULE_KEYS)})"}
@@ -423,7 +445,14 @@ def _save_general_settings_locked(
 			if complexity is None:
 				cur_rules[pid].pop("complexity")
 			cur_rules[pid].pop("master_soft", None)	# a leftover of older kits
+			if "use_for_reviews" in v:
+				cur_rules[pid]["use_for_reviews"] = v["use_for_reviews"]
 		doc["provider_rules"] = cur_rules
+	# a tick taken away (or a rule removed), or its provider switched off, must leave one enabled provider for reviews
+	unticked = any(v is None or v.get("use_for_reviews") is False for v in (provider_rules or {}).values())
+	switched = (enabled_providers is not None or follow_master_only is not None) and reviewers.reviewers(before, shared.M.CONFIG, mp, shared.P) != []
+	if (unticked or switched) and reviewers.reviewers(doc, shared.M.CONFIG, mp, shared.P) == []:
+		return False, {"error": "at least one enabled provider stays ticked for reviews"}
 
 	if apply_default_rules:
 		if isinstance(apply_default_rules, list):
@@ -439,6 +468,13 @@ def _save_general_settings_locked(
 				kept = {} if overwrite else {k: v for k, v in prev.items() if v not in (None, "")}	# enabling a provider keeps what is saved
 				cur_rules[pid] = dict(prev, **dict(provider_limits._DEFAULT_PROVIDER_RULES[pid], **kept))
 		doc["provider_rules"] = cur_rules
+
+	if safety_net_compaction_tokens is not _UNSET:	# after the rules: the hard limit of this same save counts
+		hard = shared.P.role_limit("claude", "master", shared.M.CONFIG, doc)["tokens"]
+		least = shared.P.safety_net_least(hard)
+		if type(safety_net_compaction_tokens) is not int or not least <= safety_net_compaction_tokens <= hard:
+			return False, {"error": "safety_net_compaction_tokens must be a whole number from %d to %d (the hard limit)" % (least, hard)}
+		doc["safety_net_compaction_tokens"] = safety_net_compaction_tokens
 
 	if delegation_instructions is not None:
 		if not isinstance(delegation_instructions, str):

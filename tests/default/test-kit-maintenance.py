@@ -406,10 +406,12 @@ def sql(path, text, *args):
 
 
 def damage(path):
-	"""Overwrite the second half of the database PATH; its first pages with the `meta` table stay readable."""
+	"""Overwrite the second half of the database PATH; its first pages with the list of the tables and `meta` stay readable."""
 	size = os.path.getsize(path)
 	with open(path, "r+b") as f:
-		f.seek(size // 2 // 4096 * 4096)
+		head = f.read(112)
+		listed = int.from_bytes(head[108:112], "big") if head[100] == 5 else 1	# a long list goes on in a later page
+		f.seek(max(size // 2 // 4096, listed) * 4096)
 		f.write(b"\xff" * (size - f.tell()))
 
 
@@ -516,5 +518,13 @@ watcher(pid=None, stopped=False)
 before = snapshot()
 out = health("--dry-run")
 ok("would start the index watcher (it was not running)" in out and snapshot() == before, "dead watcher, dry run", out)
+# ---- the task loop computes the recommended limits (context_tuning.enabled), also when maintenance itself is off
+with open(CONF, "w") as f:
+	json.dump({"maintenance": {"enabled": False}, "context_tuning": True}, f)
+write_jsonl(os.path.join(ST, "session-stats.jsonl"), [{"session": "s", "provider": "claude"}])
+TUNED = os.path.join(ST, "context-limits.json")
+ok(not os.path.exists(TUNED), "no recommendations before the round")
+out = step(NOW)
+ok(os.path.isfile(TUNED), "a loop round computes the recommendations", out)
 print("ALL PASS" if not tkit.failures() else "%d FAILED" % tkit.failures())
 sys.exit(1 if tkit.failures() else 0)

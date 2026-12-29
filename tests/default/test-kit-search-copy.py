@@ -118,6 +118,25 @@ class SearchCopy(unittest.TestCase):
 		self.assertEqual(sorted(self.rows(copy, "code", "select path, module from sym")), [("sub/c.py", "mod"), ("sub/d.py", "mod")])
 		self.assertEqual(self.snapshot(), self.main)
 
+	def test_prefix_copy_of_relative_imports(self):
+		"""The rows taken over name modules from the top of the copy, as reading the copy's own files does."""
+		start = "from .helper import only_here\nimport mod.sub.helper as h\ndef user():\n    only_here()\n    h.only_here()\n"
+		self.write(self.proj, "mod/sub/helper.py", "def only_here(): pass\n")
+		self.write(self.proj, "mod/sub/user.py", start)
+		self.write(self.proj, "mod/skip/helper.py", "def only_here(): pass\n")
+		self.write(self.proj, "mod/other/helper.py", "def only_here(): pass\n")
+		self.run_tool("code-search.py", "index")
+		copy = self.copy("mod", "modcopy")
+		out, err = self.run_tool("code-search.py", "callers", "helper.only_here", "--module", "sub/", copy=copy, prefix="mod")
+		self.assertIn("4 files from the project index, 0 read", err)
+		taken = self.rows(copy, "code", "select name, line, sites from ref where sites is not null order by name, line")
+		tree, _ = self.run_tool("code-search.py", "tree", "user", "--down", copy=copy)
+		self.assertIn("  only_here  sub/helper.py:1  from line 4", tree)
+		self.write(copy, "sub/user.py", start + "# read again\n")
+		self.run_tool("code-search.py", "index", copy=copy)
+		self.assertEqual(self.rows(copy, "code", "select name, line, sites from ref where sites is not null order by name, line"), taken)
+		self.assertEqual(self.run_tool("code-search.py", "callers", "helper.only_here", "--module", "sub/", copy=copy)[0], out)
+
 	def test_prefix_change_starts_again(self):
 		"""A prefix that does not fit the copy is refused; another one that fits drops the old copy index."""
 		copy = self.copy("mod", "modcopy")

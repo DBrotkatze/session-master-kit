@@ -99,9 +99,9 @@ def _dispatch_event(event, **fields):
 	__getattr__("plugin_event")(event, **fields)
 
 
-def _agent_next(job, project, work, since):
+def _agent_next(job, project, work, since, refused=None):
 	from smk.upkeep import next_version
-	return next_version.at_agent_done(job, project, work, since)
+	return next_version.at_agent_done(job, project, work, since, refused)
 
 
 def _patch_problem(job, work):
@@ -167,7 +167,7 @@ def _run_hook(name):
 		rc = entry.fail_open(name)
 		if name != "hook":
 			return rc
-		print("BLOCKED: the safety check 'hook' cannot load.", file=sys.stderr)
+		print("BLOCKED: the safety check 'hook' cannot load. Try again; if it stays, run the installer of the kit again.", file=sys.stderr)
 		return 2
 	return entry.run(handler)
 

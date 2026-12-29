@@ -7,6 +7,7 @@ from .line import LineReader
 class PhpReader(LineReader):
     """Identify PHP declarations in source order."""
     NAME, LABEL = 'php', 'PHP'
+    BRACES = True
     EXTENSIONS = ('.php',)
     SYNTAX = Syntax(("//", "#"), (Block("/*", "*/"),), (Quote('"', multiline=True), Quote("'"), Quote('`', multiline=True)))
     MODIFIERS = ('final', 'abstract', 'static', 'public', 'private', 'protected')

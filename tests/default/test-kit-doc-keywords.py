@@ -238,6 +238,20 @@ class Loop(unittest.TestCase):
 		self.assertIn("docs/other.md", text)
 		self.assertNotIn("docs/bad.md", text)
 
+	def test_a_document_which_cannot_be_asked_about_stays_known(self):
+		self.step()
+		path = os.path.join(self.p.proj, "docs", "bad.md")
+		real = K.documents
+
+		def documents(docs, inside, patterns, lost):
+			found = real(docs, inside, patterns, lost)
+			lost.append(PermissionError(13, "no", os.path.join(docs, "bad.md")))
+			return [p for p in found if not os.path.samefile(p, path)]
+		with patch.object(K, "documents", documents):
+			self.step(86400)
+		self.assertIn("docs/bad.md", self.led.open[1]["text"])
+		self.assertEqual((self.led.open[1]["title"], self.led.log), ("Keywords lines: 2 documents", ["add"]))
+
 	def test_off_and_a_failed_message(self):
 		self.record.config["doc_keywords"] = {"check": False}
 		self.step()

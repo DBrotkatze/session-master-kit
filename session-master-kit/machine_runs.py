@@ -30,6 +30,7 @@ import re
 import subprocess
 import sys
 import time
+from smk.base import reuse
 from smk.base import timefmt
 from smk.project import agent_env
 from smk.session import observations
@@ -173,13 +174,21 @@ def others():
 	return [e for e in masters() if not _is_own(e)]
 
 
+def _agent_rows(raw):
+	"""The rows of agents that may run in the bytes RAW of a process registry; content of another type as it is."""
+	rows = json.loads(raw.decode("utf-8"))
+	return [r for r in rows if isinstance(r, dict) and r.get("kind") == "agent" and not (r.get("archived") or r.get("ended"))] if isinstance(rows, list) else rows
+
+
 def agents(entry):
 	"""Return the names of the running agents of the master in ENTRY, from the process registry of its state folder."""
-	found = []
-	for row in M.PC.state_files().read_json(os.path.join(entry["state"], "procs.json"), [], list):
+	found, path = [], os.path.join(entry["state"], "procs.json")
+
+	def decode(raw):
+		"""The rows of the file, parsed once for the same bytes; a large file is not kept."""
+		return _agent_rows(raw) if len(raw) > 4194304 else reuse.kept(("machine-agents", path), raw, lambda: _agent_rows(raw))
+	for row in M.PC.state_files().load_json(path, list, decode)[1] or ():
 		try:
-			if row.get("kind") != "agent" or row.get("archived") or row.get("ended"):
-				continue
 			status = row.get("status")	# relative to the project of the agent, not to this one
 			if M.agent_state(dict(row, status=os.path.join(entry["project"], status) if status else None)) in ("RUNNING", "WAITING", "FINISHING"):
 				found.append(str(row.get("agent") or row.get("agent_id") or row["pid"]))
@@ -282,7 +291,7 @@ def _acquire(ticket, wait, owner=None):
 		queue = _rows(state, "queue")
 		ids = [t.get("id") for t in queue]
 		behind = queue[ids.index(ticket["id"]) + 1:] if ticket["id"] in ids else []
-		result.update(held=held, ahead=ahead, taken=free)
+		result.update(held=held, ahead=ahead, free=free)
 		if free:
 			now = {"since": timefmt.format_local(), "ts": time.time()}
 			return {"slots": held + [dict(ticket, **dict(now, **(owner or {})))], "queue": ahead + behind}
@@ -291,10 +300,11 @@ def _acquire(ticket, wait, owner=None):
 		return {"slots": _rows(state, "slots"), "queue": ahead + [ticket]}
 
 	_update(HEAVY, change)
-	if not result["taken"] and wait != 0:
+	taken = result["free"]	# only now: the slot counts once it is saved
+	if not taken and wait != 0:
 		_tell("heavy run waits: %s; before it: %s" % (_text(ticket), "; ".join(map(_text, result["held"] + result["ahead"]))))
 	shown, checked = None, time.monotonic()
-	while not result["taken"]:
+	while not taken:
 		before = result["held"] + result["ahead"]
 		if [e.get("id") for e in before] != shown:
 			shown = [e.get("id") for e in before]
@@ -313,6 +323,7 @@ def _acquire(ticket, wait, owner=None):
 		if free or not any(t.get("id") == ticket["id"] for t in _rows(state, "queue")):	# not in the queue: the file was damaged and replaced
 			try:
 				_update(HEAVY, change)
+				taken = result["free"]
 			except OSError:	# busy or not writable for a moment: the ticket keeps its place
 				pass
 	return True

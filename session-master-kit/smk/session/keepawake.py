@@ -60,7 +60,8 @@ def _caffeine_locked(argv, minutes, quiet):
 def caffeine_status():
 	"""Print whether the keep-awake process is on and until when."""
 	st = locking.read_json(CAFFEINE, {})
-	if st.get("until", 0) > time.time():
+	ended = bool(st.get("lstart")) and not processes.keepawake_alive(st.get("pid"), st.get("lstart"))
+	if st.get("until", 0) > time.time() and not ended:
 		print(f"caffeine: on until {time.strftime('%H:%M', time.localtime(st['until']))} (pid {st.get('pid')})")
 	else:
 		print("caffeine: off")

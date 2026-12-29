@@ -32,7 +32,8 @@ def _header(line):
 	return line[4:].split(b"\t", 1)[0].rstrip(b"\r\n").decode("utf-8")
 
 
-def _hunk(lines, i):
+def _hunk(lines, i, ends=None):
+	"""((first line, old lines, new lines), next index) of the hunk at I. ENDS (a list) receives whether its last line is context."""
 	match = re.match(rb"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", lines[i])
 	if not match:
 		raise PatchError("invalid hunk header")
@@ -53,6 +54,8 @@ def _hunk(lines, i):
 			new.append(content)
 	if len(old) != count or len(new) != added or (count and start == 0):
 		raise PatchError("invalid hunk lengths at line %d" % start)
+	if ends is not None:
+		ends.append(bool(count or added) and kind == b" ")
 	return (start - bool(count), old, new), i
 
 
@@ -61,8 +64,8 @@ def _epoch(line):
 	return bool(re.search(rb"\t(1969-12-31|1970-01-01) ", line))
 
 
-def _file_patches(data):
-	"""Yield paths, regular-file modes and hunks from plain or prefixed unified diffs."""
+def _file_patches(data, ends=None):
+	"""Yield paths, regular-file modes and hunks from plain or prefixed unified diffs. ENDS as in _hunk(), for all hunks in their order."""
 	lines, i = _lines(data), 0
 	while i < len(lines):
 		# The command line that `diff -r` puts before each file says nothing that the two headers do not say.
@@ -114,7 +117,7 @@ def _file_patches(data):
 		hunks = []
 		first = i
 		while i < len(lines) and lines[i].startswith(b"@@ "):
-			hunk, i = _hunk(lines, i)
+			hunk, i = _hunk(lines, i, ends)
 			hunks.append(hunk)
 		if hunks and old and new:
 			if epochs[0] and re.match(rb"@@ -0,0 ", lines[first]):
@@ -161,7 +164,12 @@ def _apply(data, hunks):
 		pos = start + offset
 		if pos < end or pos > len(lines) or lines[pos:pos + len(old)] != old:
 			# A preceding patch may have shifted the hunk. Require an exact, unique match.
-			matches = [p for p in range(end, len(lines) - len(old) + 1) if old and lines[p:p + len(old)] == old]
+			matches = []
+			for p in range(end, len(lines) - len(old) + 1) if old else ():
+				if lines[p] == old[0] and lines[p:p + len(old)] == old:	# the first line alone rules out nearly every place
+					matches.append(p)
+					if len(matches) > 1:
+						break
 			if len(matches) != 1:
 				raise PatchError("conflict at line %d (context missing or ambiguous)" % (start + 1))
 			pos = matches[0]
@@ -190,7 +198,9 @@ def is_applied(target, name):
 	"""True when the patch file NAME is in the folder TARGET: it can be taken back there as a whole, and not be applied again."""
 	target, again = Path(target), True
 	try:
-		for old, new, _, hunks in _file_patches(Path(name).read_bytes()):
+		for old, new, mode, hunks in _file_patches(Path(name).read_bytes()):
+			if PC.is_windows():
+				mode = None	# no permission bits there
 			current = _read(_target_file(target, old or new))
 			data = current and current[0]
 			back, shift = [], 0
@@ -201,9 +211,9 @@ def is_applied(target, name):
 				return False
 			if new is not None:
 				rest = _apply(data, back)
-				if old is None and rest:
+				if old is None and rest or mode is not None and (current[1] ^ mode) & 0o100:
 					return False
-			if (data is None) != (old is None):
+			if (data is None) != (old is None) or mode is not None:	# with a mode: the file had the other one before
 				again = False
 			elif old is not None:
 				try:
@@ -215,15 +225,113 @@ def is_applied(target, name):
 	return not again
 
 
-def _plan(target, patches, join=None):
-	"""Build the original and resulting file states without modifying the target.
+def installed(target, data):
+	"""Why the patch DATA (bytes) is not in the folder TARGET exactly as written, or None when it is: every hunk at the lines its header names,
+	one without context behind it at the end of the file, new files with nothing else in them, deleted files gone, and the file modes."""
+	state, ends = {}, []
+	try:
+		changes = list(_file_patches(data, ends))
+		for old, new, mode, hunks in reversed(changes):	# back from the last change of a file to its first
+			rel = old or new
+			context, ends = ends[len(ends) - len(hunks):], ends[:len(ends) - len(hunks)]
+			current = state[rel] if rel in state else _read(_target_file(Path(target), rel))
+			if (current is None) != (new is None):
+				return "%s: %s" % (rel, "is missing" if current is None else "is still there")
+			if mode is not None and not PC.is_windows() and (current[1] ^ mode) & 0o100:
+				return "%s: has another file mode" % rel
+			lines, shift = _lines(current[0]) if current else [], 0
+			back = []	# (first line, lines of the patch, lines before it)
+			for (start, before, after), followed in zip(hunks, context):
+				at, end = start + shift, start + shift + len(after)
+				if lines[at:end] != after or not followed and end != len(lines):
+					return "%s: line %d is not as in the patch" % (rel, at + 1)
+				back.append((at, after, before))
+				shift += len(after) - len(before)
+			for at, after, before in reversed(back):
+				lines[at:at + len(after)] = before
+			if old is None and lines:
+				return "%s: holds more than the patch" % rel
+			state[rel] = None if old is None else (b"".join(lines), current[1] if current else mode or 0o644)
+	except (OSError, UnicodeError, PatchError) as ex:
+		return str(ex)
+	return None if changes else "there is no change in the patch"
+
+
+def _headings(data):
+	"""The `## ` headings of a change log, each with its version only."""
+	return [b" ".join(line.split()[:2]) for line in _lines(data) if line.startswith(b"## ")]
+
+
+def _add_under_headings(data, hunks):
+	"""DATA (a change log) with the lines HUNKS only add, each under its `## ` heading: at the end of the section of that version, else
+	as a new section above the first one. None when a hunk removes a line, an added line has no heading in it or only empty lines are added."""
+	added = []	# [heading, lines, whether the heading is added too]
+	for _start, old, new in hunks:
+		heading = None
+		for tag, _a, _b, c, d in difflib.SequenceMatcher(None, old, new, autojunk=False).get_opcodes():
+			if tag not in ("equal", "insert"):
+				return None
+			for line in new[c:d]:
+				if line.startswith(b"## "):
+					heading = line
+					if tag == "insert":
+						added.append((heading, [], True))
+				elif tag == "insert":
+					if heading is None:
+						if line.strip():
+							return None
+						continue
+					if not added or added[-1][0] != heading:
+						added.append((heading, [], False))
+					added[-1][1].append(line)
+	if not any(new or b"".join(body).strip() for _heading, body, new in added):
+		return None
+	lines, last = _lines(data), None	# last: the version of the section added before
+	for heading, body, new in added:
+		while body and not body[0].strip():
+			body = body[1:]
+		while body and not body[-1].strip():
+			body = body[:-1]
+		if not body and not new:
+			continue
+		if body and any(lines[i:i + len(body)] == body for i in range(len(lines))):
+			return None	# already there: the patch engine says what is wrong
+		key = _headings(heading)[0]
+		tops = [i for i, line in enumerate(lines) if line.startswith(b"## ")]
+		at = next((i for i in tops if _headings(lines[i])[0] == key), None)
+		if at is None:
+			before = next((i for i in tops if _headings(lines[i])[0] == last), -1)	# several new sections keep their order
+			where = next((i for i in tops if i > before), len(lines))
+			last = key
+			lines[where:where] = [heading, b"\n"] + body + [b"\n"] * bool(body)
+		elif body:
+			end = next((i for i in tops if i > at), len(lines))
+			while end > at + 1 and not lines[end - 1].strip():
+				end -= 1
+			lines[end:end] = ([b"\n"] if end == at + 1 else []) + body
+	return b"".join(lines)
+
+
+def _join_changelog(data, hunks):
+	"""DATA with HUNKS: as written when that keeps one section per version, else the added lines joined under their headings."""
+	try:
+		done = _apply(data, hunks)
+	except PatchError:
+		return _add_under_headings(data, hunks)
+	if len(set(_headings(done))) < len(_headings(done)):
+		return _add_under_headings(data, hunks) or done
+	return done
+
+
+def _plan(target, patches, join=None, add_lines=False, contents=None):
+	"""Build the original and resulting file states without modifying the target. CONTENTS: {patch: bytes} of patches that are read already.
 
 	With JOIN (joining.Join) a change whose hunks do not fit is merged three-way from the patch's start version; its conflicts are
 	collected in JOIN instead of raised."""
 	original, result, sources = {}, {}, {}
 	for patch in patches:
 		try:
-			for old, new, mode, hunks in _file_patches(Path(patch).read_bytes()):
+			for old, new, mode, hunks in _file_patches(contents[patch] if contents and patch in contents else Path(patch).read_bytes()):
 				rel = old or new
 				path = _target_file(target, rel)
 				if rel not in original:
@@ -239,6 +347,8 @@ def _plan(target, patches, join=None):
 						style = flat.submod("copies")._keep_both_style(rel, str(target))
 						if style:
 							data = _keep_both(original[rel][0], current[0], hunks, style)
+					if data is None and add_lines and old and new and current and rel.rsplit("/", 1)[-1] == "CHANGELOG.md":
+						data = _join_changelog(current[0], hunks)
 					if data is None:
 						data = _apply(current[0] if current else b"", hunks)
 					if new is None and data:
@@ -264,6 +374,8 @@ def _plan(target, patches, join=None):
 
 
 def _check_terms(original, result, terms):
+	if not terms:
+		return
 	for rel, state in result.items():
 		if original[rel] == state:
 			continue
@@ -291,7 +403,7 @@ def _install(target, original, result, sources):
 			path.parent.mkdir(parents=True, exist_ok=True)
 			with path.open("xb") as f:
 				f.write(state[0])
-			if rel.endswith(".py"):
+			if rel.endswith(".py") and state != original[rel]:	# as _compile_check: an unchanged file is not this merge's fault
 				compiled = subprocess.run([sys.executable, "-I", "-m", "py_compile", str(path)], capture_output=True, text=True)
 				if compiled.returncode:
 					raise PatchError("%s: py_compile failed for %s\n%s" % (sources[rel], rel, compiled.stderr.strip()))

@@ -5,8 +5,10 @@ import os
 import subprocess
 import sys
 import threading
+from threading import Event
 import time
 
+from smk.providers.files import sqlite_ro_uri
 from smk.base import platform_compat
 from smk.dashboard import shared
 from smk.session import server_client
@@ -118,6 +120,7 @@ def drain_waiting(repaired=False):
 	"""Run the requests of the waiting folder in name order (written while the server was down); called before the writer
 	takes new requests. Each result goes to waiting/done/NAME.json; the waiting file is removed after that. REPAIRED: the
 	server runs and has repaired its record; as in a running server, only the SWEPT hooks are run."""
+	ready = _READY	# a later start has its own: a late end of this intake does not open it
 	folder = server_client.waiting_dir(shared.M.STATE)
 	try:
 		names = sorted(n for n in os.listdir(folder) if n.endswith(".json"))
@@ -129,7 +132,7 @@ def drain_waiting(repaired=False):
 		else:
 			_take_in(folder, names)
 	finally:
-		_READY.set()
+		ready.set()
 	return len(names)
 
 
@@ -196,7 +199,7 @@ def _take_in(folder, names, when="when the server started"):
 			shared.PC.state_files().write_file(os.path.join(folder, "done", name), json.dumps(dict(res, request=req)) + "\n")
 			_STATE["waiting_done" if not res.get("rc") else "waiting_failed"] += 1
 			if res.get("rc"):
-				argv = " ".join((req or {}).get("argv") or []) if isinstance((req or {}).get("argv"), list) else ""
+				argv = " ".join(map(str, (req or {}).get("argv") or [])) if isinstance((req or {}).get("argv"), list) else ""
 				argv = argv or ("hook %s" % req["hook"] if (req or {}).get("hook") else "")
 				last = (str(res.get("err") or "").strip().splitlines() or [""])[-1]
 				failed.append("master.py %s -> exit %s: %s" % (argv[:200] or "(unreadable)", res.get("rc"), last[:200]))
@@ -300,6 +303,8 @@ def started(port, server_id):
 	_STATE.update(port=port, server_id=server_id, started=time.time(), intake=False)
 	server_client.ensure_key(shared.M.STATE)
 	_STOP.clear()
+	global _READY
+	_READY = Event()	# new requests wait for this start's intake
 	held = _holder()
 	if held:
 		print("SMK server: the server record of %s is left to %s%s; running without the server record"
@@ -399,7 +404,7 @@ def startup_report():
 	rep["database"] = db
 	if db and os.path.exists(db):
 		try:
-			con = sqlite3.connect("file:%s?mode=ro" % db, uri=True, timeout=5)
+			con = sqlite3.connect(sqlite_ro_uri(db), uri=True, timeout=5)	# "#" or "?" in the path stay part of it
 			try:
 				rep["database_schema"] = (con.execute("SELECT v FROM meta WHERE k='schema'").fetchone() or [None])[0]
 				rep["database_check"] = con.execute("PRAGMA quick_check").fetchone()[0]

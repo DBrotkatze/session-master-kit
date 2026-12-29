@@ -6,13 +6,13 @@ import sys
 from smk.agents import listening
 from smk.agents import mailbox
 from smk.base import flat
-from smk.cli import session_commands
-from smk.jobqueue import starts
+from smk.pluginhost import facade
 from smk.session import agent_asks, batching, home, inbox, listener, master_lock, processes
 
 
 def cmd_listen(name, a):
 	"""listen [--quiet SECONDS] [inbox-wait options]: run as a background call of the master."""
+	session_commands, starts = (facade.module(m, flat.MASTER) for m in ("smk.cli.session_commands", "smk.jobqueue.starts"))	# only here: the other commands start without them
 	args, quiet = list(a), str(listening.QUIET)
 	if "--quiet" in args:
 		at = args.index("--quiet")

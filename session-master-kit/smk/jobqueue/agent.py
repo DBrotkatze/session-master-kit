@@ -21,6 +21,7 @@ else:
 	import fcntl
 
 clean = globals().get("clean")	# of smk/project/agent_env.py, sent before this source
+prune_cache, end_named, look_at = globals().get("prune_cache"), globals().get("end_named"), globals().get("look_at")	# of agent_care.py, sent before this source too
 
 SUPERVISOR = r'''
 import json, os, signal, subprocess, sys, threading, time
@@ -90,6 +91,13 @@ def stop(proc, force):
 	except OSError:
 		pass
 
+def ended():
+	"""True when the leader of the job's group has ended. Where the system can tell it leaves it unreaped, so that the number of the
+	group cannot go to another program before the last signal."""
+	if hasattr(os, "waitid"):
+		return os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOWAIT | os.WNOHANG) is not None
+	return proc.poll() is not None
+
 def lower():
 	"""A background job: the lowest processor priority, and the first the kernel ends when memory is gone."""
 	try:
@@ -117,8 +125,8 @@ def short_of_memory():
 			stall = float(next(l for l in f if l.startswith("full")).split("avg10=")[1].split()[0])
 	except (OSError, StopIteration, ValueError, IndexError):
 		pass
-	if free >= background["min_free_gb"] and stall < 10:
-		return None
+	if free >= background["min_free_gb"] and stall < 10 or background.get("hold"):
+		return None	# a held place runs nothing here: ending it frees no memory and gives away room that is in use
 	jobs, mine = os.path.dirname(run), os.path.getmtime(os.path.join(run, "spec.json"))
 	for name in os.listdir(jobs):
 		other = os.path.join(jobs, name)
@@ -126,7 +134,8 @@ def short_of_memory():
 			if other == run or os.path.exists(os.path.join(other, "exit.json")) or os.path.getmtime(os.path.join(other, "spec.json")) <= mine:
 				continue
 			with open(os.path.join(other, "spec.json"), encoding="utf-8") as f:
-				if json.load(f).get("background"):
+				younger = json.load(f).get("background")
+				if isinstance(younger, dict) and not younger.get("hold"):
 					return None	# a younger one goes first
 		except (OSError, ValueError):
 			pass
@@ -172,7 +181,7 @@ reader.start()
 end = time.monotonic() + float(spec["minutes"]) * 60
 reason, since = None, 0.0
 watched = time.monotonic()
-while proc.poll() is None:
+while not ended():
 	if reason is None and background and time.monotonic() - watched >= float(background.get("every", 5)):
 		watched = time.monotonic()
 		reason = short_of_memory()
@@ -191,6 +200,7 @@ while proc.poll() is None:
 		stop(proc, True)
 	time.sleep(0.2)
 stop(proc, True)  # nothing the job started in its group stays behind
+proc.wait()
 reader.join(5)
 code = proc.returncode
 # the kernel can be quicker than the watch above
@@ -288,7 +298,7 @@ def group_members(group):
 	if os.path.exists("/proc/self/stat"):
 		for name in filter(str.isdigit, os.listdir("/proc")):
 			try:
-				with open("/proc/%s/stat" % name) as f:
+				with open("/proc/%s/stat" % name, errors="replace") as f:	# a program names itself with any bytes
 					if int(f.read().rsplit(")", 1)[1].split()[2]) == group:
 						found.append(int(name))
 			except (OSError, ValueError, IndexError):
@@ -320,6 +330,7 @@ class Machine:
 		for folder in (self.work, self.jobs, self.cache):
 			os.makedirs(folder, mode=0o700, exist_ok=True)
 		self.children, self.scope, self.sampler = [], own_scope(), None
+		self.pinned = set()	# the files of the copy under way: asked for, the run not yet made
 
 	def run_dir(self, run):
 		if not run.startswith("smk-q-") or os.path.basename(run) != run:
@@ -366,7 +377,7 @@ class Machine:
 		held = {}
 		for pid in os.listdir("/proc") if groups and os.path.isdir("/proc") else ():
 			try:
-				with open("/proc/%s/stat" % pid) as f:
+				with open("/proc/%s/stat" % pid, errors="replace") as f:
 					run = groups.get(int(f.read().rsplit(")", 1)[1].split()[2]))
 				if run:
 					# pages of this process alone: what a fork shares is in no such count; without the file nothing counts
@@ -398,13 +409,14 @@ class Machine:
 		return {"speed": round(speed, 2), "sync_ms": round(sync_ms, 2)}
 
 	def op_have(self, req):
-		missing = []
+		self.pinned, missing = set(req["shas"]), []
 		for sha in req["shas"]:
 			try:
 				os.utime(self.blob_path(sha))
 			except OSError:
 				missing.append(sha)
-		return {"missing": missing}
+		disk = shutil.disk_usage(self.work)
+		return {"missing": missing, "free_gb": disk.free / 2 ** 30, "total_gb": disk.total / 2 ** 30}
 
 	def op_blob(self, req):
 		path, left, check = self.blob_path(req["sha"]), req["size"], hashlib.sha256()
@@ -432,15 +444,18 @@ class Machine:
 			raise RuntimeError("the run was given up before it started")
 		tree = os.path.join(run, "tree")
 		os.mkdir(tree)
-		for rel, sha, mode in req["files"]:
-			path = inside(tree, rel)
-			os.makedirs(os.path.dirname(path), exist_ok=True)
-			shutil.copyfile(self.blob_path(sha), path)
-			os.chmod(path, mode | 0o600)
-		for rel, target in req["links"]:
-			path = inside(tree, rel)
-			os.makedirs(os.path.dirname(path), exist_ok=True)
-			os.symlink(target, path)
+		try:
+			for rel, sha, mode in req["files"]:
+				path = inside(tree, rel)
+				os.makedirs(os.path.dirname(path), exist_ok=True)
+				shutil.copyfile(self.blob_path(sha), path)
+				os.chmod(path, mode | 0o600)
+			for rel, target in req["links"]:
+				path = inside(tree, rel)
+				os.makedirs(os.path.dirname(path), exist_ok=True)
+				os.symlink(target, path)
+		finally:
+			self.pinned = set()
 		env = clean(os.environ)[0]
 		env.update(clean(req["env"])[0])
 		# who may run the master's commands is said by the marks of who added the job, never by this machine or the service
@@ -582,14 +597,20 @@ class Machine:
 		                       if n.startswith(req["prefix"]) and not os.path.exists(os.path.join(self.jobs, n, "fence")))}
 
 	def op_prune(self, req):
-		old = time.time() - req["days"] * 86400
-		for entry in os.scandir(self.cache):
-			try:
-				if entry.stat().st_mtime < old:
-					os.remove(entry.path)
-			except FileNotFoundError:	# another cleaner of a shared folder was first
-				pass
-		return {}
+		"""Keep the file cache within its limits (prune_cache of agent_care.py, sent before this source)."""
+		prune_cache(self.work, self.cache, req["days"], req.get("free_gb"), req.get("cache_gb"), self.pinned)
+		return {"free_gb": shutil.disk_usage(self.work).free / 2 ** 30} if req.get("free_gb") else {}
+
+	def op_clock(self, req):
+		return {"now": time.time()}
+
+	def op_end(self, req):
+		why = end_named(req["name"], req["age"], req.get("containers"), ended=req.get("ended", 0), live=req.get("live") or (),
+		                seen=req.get("seen"), now=req.get("now"), slack=req.get("slack", 0))
+		return {"left": bool(why), "why": why}
+
+	def op_watch(self, req):
+		return {"groups": look_at(req["groups"], req.get("seen") or {}, req.get("now"), req.get("slack", 0))}
 
 
 def serve():

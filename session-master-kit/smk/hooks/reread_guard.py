@@ -101,7 +101,8 @@ def main():
 		return
 	abs_fp = fp if os.path.isabs(fp) else os.path.abspath(os.path.join(PROJECT, fp))
 	try:
-		mt = int(os.path.getmtime(abs_fp))
+		info = os.stat(abs_fp)
+		mt = [info.st_mtime_ns, info.st_size, info.st_ino]	# two edits within a second differ
 	except OSError:
 		mt = 0
 	sid = str(data.get("session_id") or "default")

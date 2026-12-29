@@ -239,9 +239,12 @@ def run(name, stdin, env, cwd, caller, rid):
 		_prune()
 		hit = _RESULTS.get(rid)
 		if hit is None:
-			_RESULTS[rid] = threading.Event()
+			_RESULTS[rid] = mine = threading.Event()
 	if isinstance(hit, threading.Event):	# the first try still runs: wait for its answer
-		hit.wait(CALL_TIMEOUT + 0.5)
+		first = hit
+		first.wait(CALL_TIMEOUT + 0.5)
+		if getattr(first, "error", None) is not None:
+			raise first.error	# the first try failed: waiting callers get that, they do not run it each
 		hit = _RESULTS.get(rid)
 	if isinstance(hit, tuple):
 		return dict(hit[1], repeated=True)
@@ -257,6 +260,7 @@ def run(name, stdin, env, cwd, caller, rid):
 		with _LOCK:
 			event = _RESULTS.pop(rid, None)
 		if isinstance(event, threading.Event):
+			event.error = ex
 			event.set()
 		hook_calls.log(shared.M.STATE, "timeout" if isinstance(ex, (TimeoutError, subprocess.TimeoutExpired)) else "server-run", "%s: %s" % (name, ex))
 		raise

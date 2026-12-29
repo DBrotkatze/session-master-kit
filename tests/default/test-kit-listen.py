@@ -36,6 +36,8 @@ from smk.session import moot  # noqa: E402
 from smk.cli import mail_commands  # noqa: E402
 from smk.hooks import main_context  # noqa: E402
 from smk.session import agent_asks, batching, identity, running  # noqa: E402
+from smk.pluginhost import facade  # noqa: E402
+session_commands = facade.module("smk.cli.session_commands", mail_commands.flat.MASTER)
 
 assert Path(M.STATE) == STATE, M.STATE
 
@@ -455,8 +457,8 @@ class Repairs(Base):
 
 			def wait(_name, _args, due):
 				due()
-			with mock.patch.object(mail_commands.session_commands, "cmd_inbox_wait", wait), \
-					mock.patch.object(mail_commands.session_commands, "_batches_due", return_value=[]), \
+			with mock.patch.object(session_commands, "cmd_inbox_wait", wait), \
+					mock.patch.object(session_commands, "_batches_due", return_value=[]), \
 					mock.patch.object(mail_commands.master_lock, "master_blocks", return_value=blocks), \
 					mock.patch.dict(os.environ, SMK_AGENT_JOB=agent_job), \
 					mock.patch.object(listening.Watch, "tick", lambda _self: watched.append(1)):
@@ -542,7 +544,7 @@ class Gate(Base):
 
 			def wait(_name, _args, due):
 				seen.append(due.watch)
-			with mock.patch.object(mail_commands.session_commands, "cmd_inbox_wait", wait), \
+			with mock.patch.object(session_commands, "cmd_inbox_wait", wait), \
 					mock.patch.object(mail_commands.master_lock, "master_blocks", return_value=None), mock.patch.dict(os.environ, SMK_AGENT_JOB=""):
 				mail_commands.cmd_listen("listen", list(given))
 			watch = seen[0]
@@ -597,8 +599,8 @@ class Unnoticed(Base):
 			self.assertIn("usage: master.py agent-mail", cli(self, "agent-mail", *args, **env).stderr)
 
 	def with_watch(self, wait, tick):
-		with mock.patch.object(mail_commands.session_commands, "cmd_inbox_wait", wait), \
-				mock.patch.object(mail_commands.session_commands, "_batches_due", return_value=[]), \
+		with mock.patch.object(session_commands, "cmd_inbox_wait", wait), \
+				mock.patch.object(session_commands, "_batches_due", return_value=[]), \
 				mock.patch.object(mail_commands.master_lock, "master_blocks", return_value=None), \
 				mock.patch.object(mail_commands.batching, "count") as count, \
 				mock.patch.object(listening.Watch, "tick", tick), mock.patch("sys.stdout", io.StringIO()) as out:

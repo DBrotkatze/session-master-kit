@@ -5,7 +5,7 @@ on-disk cache (TTL, error cache, expired resets, unwritable state), the Antigrav
 nudges (expiry, limits, damaged file) and the transcript format (damaged lines, missing fields). No network, no real CLI.
 Usage: python3 -I test-kit-provider-gemini.py [KIT_ROOT]"""
 import atexit
-import importlib.util, io, json, os, shutil, subprocess, sys, tempfile, time, unittest
+import importlib.util, io, json, os, shutil, sqlite3, subprocess, sys, tempfile, time, unittest
 import contextlib
 from unittest import mock
 from pathlib import Path
@@ -919,6 +919,31 @@ class Transcripts(Env):
 		self.assertEqual((ev[3]["chars"], ev[3]["tool"]), (0, "Agent"))
 		self.assertEqual(ev[4]["chars"], len("no call left"))
 		self.assertEqual(ev[5]["model"], "")
+
+	def test_the_folder_of_a_workspace_address(self):
+		"""Encoded letters are read, on Windows the drive and a share too; an address of another kind stays."""
+		posix = {"file:///a/red%20space": "/a/red space", "file:///a/b%23c?d": "/a/b#c?d", "file://localhost/a": "/a", "/a b": "/a b",
+		         "vscode-remote://box/a%20b": "vscode-remote://box/a%20b"}
+		windows = {"file:///c%3A/red%20space": "C:\\red space", "file:///D:/x": "D:\\x", "file://server/share/x": "\\\\server\\share\\x"}
+		for on_windows, table in ((False, posix), (True, windows)):
+			with mock.patch.object(G.P.PC, "is_windows", return_value=on_windows):
+				self.assertEqual({uri: G._uri_folder(uri) for uri in table}, table)
+
+	def test_a_damaged_workspace_list_of_a_session(self):
+		"""It names no folder and stops nobody; a good one names all its folders."""
+		app = os.path.join(TMP, "summaries", "antigravity")
+		path = os.path.join(app, "brain", "c1", ".system_generated", "logs", "transcript_full.jsonl")
+		write(path, "")
+		here = os.path.join(TMP, "red space")
+		with contextlib.closing(sqlite3.connect(os.path.join(app, "conversation_summaries.db"))) as c:
+			c.execute("create table conversation_summaries(conversation_id, workspace_uris, title, parent_conversation_id)")
+			c.execute("insert into conversation_summaries values('c1', '', 'T', '')")
+			for uris, folders in (([Path(here).as_uri(), "FiLe:///other#x"], [here, os.sep + "other#x", os.sep + "other"]), ({"a": 1}, []), ([5], []), ([None], []), ("text", []), ([], [])):
+				c.execute("update conversation_summaries set workspace_uris=?", (json.dumps(uris),))
+				c.commit()
+				with self.subTest(uris=uris):
+					info = G.log_session_info(path)
+					self.assertEqual((info["folders"], info["known"]), (folders, bool(folders)))
 
 	def test_parse_antigravity_unreadable(self):
 		"""A missing path gives []."""

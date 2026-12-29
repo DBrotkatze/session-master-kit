@@ -4,6 +4,7 @@ import os
 import random
 import sqlite3
 import sys
+import threading
 import time
 from contextlib import contextmanager
 
@@ -36,6 +37,7 @@ def lock_ex(f, wait=None, *, record=True):
 	# Callers may also lock ordinary files. Only dedicated guards carry owner records.
 	if record and path.endswith((".lock", ".flock", ".guard")):
 		sf.record_lock(f, identity)
+	sf.entered(f)
 
 
 START_TRIES, START_PAUSE = 4, (0.5, 3.0)	# tries of one step of an agent start and the random seconds between them
@@ -109,7 +111,30 @@ def _builtins_open(*a, **k):
 	return builtins.open(*a, **k)
 
 
-_STATE_UNREADABLE = set()	# 10.8.1: state files whose last read failed with an OS error (not missing, not corrupt): never overwritten
+class _Unreadable(threading.local):
+	"""State files whose read failed with an OS error (not missing, not corrupt), per thread: never overwritten with what that thread made of
+	the empty result. A later successful read ends that, but not while the locked section (`lock_ex`, `state_files.locked`) of the failed
+	read lasts: in it the first, empty result is still in use."""
+
+	def __init__(self):
+		self.paths = {}	# path -> section of the failed read; None = the next successful read ends the mark
+
+	def add(self, path, section=None):
+		self.paths[path] = section
+
+	def read(self, path):
+		"""PATH was read now."""
+		if path in self.paths and not PC.state_files().in_section(self.paths[path]):
+			del self.paths[path]
+
+	def __contains__(self, path):
+		return path in self.paths
+
+	def clear(self):
+		self.paths.clear()
+
+
+_STATE_UNREADABLE = _Unreadable()
 _STATE_BACKED_UP = set()
 
 
@@ -128,9 +153,9 @@ def _read_state_json(path, kind):
 	"""Read a JSON state file of type KIND (list/dict): missing -> empty; corrupt -> backup + empty; OS error -> empty + write refused."""
 	status, data, why = PC.state_files().load_json(path, kind)
 	if status == "unreadable":
-		_STATE_UNREADABLE.add(path)
+		_STATE_UNREADABLE.add(path, PC.state_files().section())
 		return kind()
-	_STATE_UNREADABLE.discard(path)
+	_STATE_UNREADABLE.read(path)
 	if status == "damaged":
 		return _state_corrupt(path, why, kind())
 	return data if status == "ok" else kind()
@@ -139,6 +164,7 @@ def _read_state_json(path, kind):
 def _write_state_json(path, data):
 	"""Atomically write a state file; raise OSError instead when its previous content could not be read (to avoid overwriting it)."""
 	if path in _STATE_UNREADABLE:
+		_STATE_UNREADABLE.add(path)	# refused until the file has been read again
 		raise OSError("%s could not be read; not overwriting it (retry)" % path)
 	PC.state_files().write_json(path, data, indent=1, ensure_ascii=False)
 

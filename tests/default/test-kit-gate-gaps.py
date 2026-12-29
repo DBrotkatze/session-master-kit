@@ -30,7 +30,9 @@ class Pass(BatchCase):
 		self.ok("batch", "run", "1")
 
 	def done(self, *counts):
-		return self.ok("batch", "review", "1", "--done", *counts)
+		out = self.ok("batch", "review", "1", "--done", *counts)
+		self.reviewed()
+		return out
 
 	def refused(self, *words):
 		out = self.fail_with("batch", "passed", "1")
@@ -39,15 +41,15 @@ class Pass(BatchCase):
 		self.assertEqual(self.batches()["1"]["state"], "joined")
 
 	def test_no_planted_fault_is_no_pass(self):
-		self.assertIn("no fault planted in a", self.done("a=0/0", "b=2/2"))
-		self.refused("no fault planted in a")
+		self.assertIn("no fault planted", self.fail_with("batch", "review", "1", "--done", "a=0/0", "b=2/2"))
+		self.refused("no review recorded")
 
 	def test_missed_faults_are_no_pass(self):
 		self.done("a=2/0", "b=1/1")
 		self.refused("a: 2 planted faults not caught", "--accept")
 
 	def test_one_miss_still_open(self):
-		self.done("a=3/1", "b=1/1", "--accept", "a=dropped close | no file is held")
+		self.done("a=3/1", "b=1/1", "--accept", "a=dropped close | no file is held (tests/test-a.py)")
 		self.refused("a: 1 planted fault not caught")
 
 	def test_all_caught(self):
@@ -55,12 +57,12 @@ class Pass(BatchCase):
 		self.ok("batch", "passed", "1")
 
 	def test_every_miss_accepted(self):
-		self.done("a=3/1", "b=1/1", "--accept", "a=dropped close | no file is held", "--accept", "a=x > y | same result")
+		self.done("a=3/1", "b=1/1", "--accept", "a=dropped close | no file is held (tests/test-a.py)", "--accept", "a=x > y | same result, see test_calc")
 		self.ok("batch", "passed", "1")
 		self.assertEqual(len(self.batches()["1"]["accepted"]["a"]), 2)
 
 	def test_repeated_review_replaces_the_weak_one(self):
-		self.done("a=0/0", "b=1/1")
+		self.done("a=1/0", "b=1/1")
 		self.done("a=1/1")
 		self.ok("batch", "passed", "1")
 

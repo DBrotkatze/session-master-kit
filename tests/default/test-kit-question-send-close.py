@@ -157,6 +157,17 @@ class QuestionSendClose(unittest.TestCase):
 		self.assertNotIn("closure", view)
 		self.assertNotIn("closure_days", view)
 
+	def test_an_old_question_changed_into_information_stays_for_the_whole_time(self):
+		"""The days count from the message as it stands now, not from the day the question was asked."""
+		with patch.object(sys.modules["smk.ledger.store"], "ts_now", lambda: "2026-01-02T10:00:00+00:00"):
+			n = self.ledger.q_add("Old one?", title="Old one")
+		first = next(ev for ev in self.ledger.ledger_events(False) if ev["kind"] == "q" and ev["id"] == n and ev["event"] == "add")
+		self.assertTrue(first["ts"].startswith("2026-01-02"), first["ts"])
+		F.cli("q-write", n, "--replace", "--no-answer-needed", "--", "It is settled.", check=True)
+		F.cli("q-read", n, check=True)
+		self.assertNotIn(n, self.idle(6 * 86400))
+		self.assertIn(n, self.idle())
+
 	def test_what_stays_open(self):
 		"""Unread, a choice for the author, a waiting author, an unfinished task and the setting 0 keep a question."""
 		unread = self.answered("Unread", read=False)

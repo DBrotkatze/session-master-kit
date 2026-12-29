@@ -13,9 +13,6 @@ _NONE_LINE = re.compile(r"(?i)(?:[-+*]|\d+[.)])?[ \t#*_`]*questions[*_`]*:[ \t*_
 # The master's mark for a question of a report that it has decided: it stands for `none` and outweighs the other question lines.
 _DECIDED_LINE = re.compile(r"(?i)(?:[-+*]|\d+[.)])?[ \t#*_`]*questions[*_`]*:[ \t*_`]*decided\b.*")
 _QUESTION_LINE = re.compile(r"(?i)[\W\d_]*(?:open[ \t]+)?questions?(?![^\W_]|[-._][^\W_])")	# the first word of a line
-# A stop order for a chain: the word in any case, anywhere in a post.
-_STOP = re.compile(r"(?i)\bstop\b")
-
 def chain_plan(job, then, group=None):
 	"""Check the chain and group options of a launcher before anything starts. THEN: [(job, brief file, kind)]."""
 	batching.check_group(group)
@@ -89,8 +86,6 @@ def chain_blocked(plan, provider, kind, root):
 		lock = master_lock.live_lock()
 		if not lock or lock.get("fence_token") != plan["fence"]:
 			return "the master lock is no longer held by the session that started the chain"
-		if any(p["inbox_id"] > plan["since"] and _STOP.search(str(p.get("text") or "")) for p in inbox.read_inbox(wait=2)[0]):
-			return "a stop order came after the chain began"
 		full = disk_guard.agent_start(home.PROJECT_RECORD, root)
 		if full:
 			return full

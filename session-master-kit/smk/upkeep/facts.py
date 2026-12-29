@@ -16,12 +16,11 @@ import os
 import re
 import sys
 import time
-from urllib.parse import quote, quote_plus
 
 from smk.base import platform_compat as PC
 from smk.base.errors import KitError
 from smk.base.flat import submod
-from smk.project.agent_env import secret
+from smk.project.agent_env import secret_values
 
 KINDS = ("session", "compaction", "restart", "setting", "refusals", "savings")
 KEYS = {kind: "F:" + kind for kind in KINDS}
@@ -30,8 +29,8 @@ RESTARTS, CHANGES = "restarts.jsonl", "setting-changes.jsonl"
 SAVINGS = "savings-daily.jsonl"
 SETTINGS = ("general-settings.json", "dashboard-view-settings.json")
 INTERVAL = 300	# seconds between two collect rounds of the task loop
-CHUNK = 100	# facts written under one hold of the ledger lock
-YIELD = 0.05	# seconds without a lock between two chunks
+CHUNK = 10	# facts written under one hold of the ledger lock; each is flushed to the disk by itself
+YIELD = 0.1	# seconds without a lock between two chunks: the longest pause of a process that polls for the lock (platform_compat.lock_ex)
 BUDGET = 60	# seconds of writing in one round; the rest follows in the next one
 QUIET = 6 * 3600	# a session without a change for this long has ended
 FRESH = 60	# a settings file changed this recently may still get its change row
@@ -60,22 +59,11 @@ _MASKS = tuple((re.compile(pattern, flags), with_) for pattern, flags, with_ in 
 ))
 
 
-def _secret_values():
-	"""The values (8 characters or more) of the variables of this process that agent_env.secret names, also URL-encoded and
-	JSON-escaped, longest first. They stay in memory: never written, logged or hashed."""
-	forms = set()
-	for name, v in os.environ.items():
-		if len(v) >= 8 and secret(name, v):
-			v = v.encode("utf-8", "replace").decode("utf-8")
-			forms.update((v, quote(v, safe=""), quote(v), quote_plus(v), json.dumps(v)[1:-1], json.dumps(v, ensure_ascii=False)[1:-1]))
-	return sorted(forms, key=len, reverse=True)
-
-
 def mask(value, secrets=None):
 	"""VALUE (a JSON value) with keys, tokens, passwords and e-mail addresses in its texts replaced by ***, and made writable:
 	no lone surrogate, no infinite number. mask(mask(x)) == mask(x)."""
 	if secrets is None:
-		secrets = _secret_values()
+		secrets = secret_values()
 	if isinstance(value, str):
 		value = value.encode("utf-8", "replace").decode("utf-8")
 		for secret in secrets:
@@ -115,9 +103,20 @@ def note_setting(state, name, who=None):
 
 
 def _rows(path):
-	"""The object rows of a JSON-lines file that is read whole."""
-	sf = PC.state_files()
-	return [row for _, row, _ in sf.read_jsonl(path, sf.is_object, errors="replace") if row is not None]
+	"""The object rows of a statistics file, each with its SESSION_FIELDS only: the large lists of a line go before the next one is read."""
+	from smk.providers.files import open_retry
+	try:
+		f = open_retry(path, "rb", seconds=None if PC.is_windows() else 0)
+	except FileNotFoundError:
+		return
+	with f:
+		for raw in f:
+			try:
+				row = json.loads(raw.decode("utf-8", "replace"))
+			except (ValueError, RecursionError):
+				continue
+			if isinstance(row, dict):
+				yield {k: row[k] for k in SESSION_FIELDS if k in row}
 
 
 def _new_rows(path, place):
@@ -199,13 +198,12 @@ def _sessions(state, now, seen, places):
 			continue
 		for row in _rows(path):
 			if row.get("kind") != "archive_rollup" and isinstance(row.get("file"), str):
-				latest[_project(row), row["file"]] = row
+				latest[_project(row), row["file"]] = name, row
 		places[name] = sig
 		if live:
 			places["due"] = math.inf
-	for row in latest.values():
+	for name, row in latest.values():
 		end = row_end(row)
-		row = {k: row[k] for k in SESSION_FIELDS if k in row}
 		days = []
 		if end is None:
 			days.append("")
@@ -214,8 +212,10 @@ def _sessions(state, now, seen, places):
 				days.append(_day(now - 86400))
 			if _day(end) < today or end <= now - QUIET:
 				days.append(_day(end))
-			elif "due" in places:
-				places["due"] = min(places["due"], end + QUIET)
+			else:
+				places["due"] = min(places.get("due", seen.get("due", math.inf)), end + QUIET)
+				if name != os.path.relpath(paths[-1], state):
+					places.pop(name, None)	# archived while it still ran: the archive is read again when the session is over
 		for day in days:
 			yield "session", {"day": day, "row": row}
 
@@ -332,6 +332,8 @@ def gather(state, now, seen):
 			out += [(kind, _masked(fact)) for kind, fact in read(part) if _ident(kind, fact) not in seen["ids"]]
 		except (OSError, ValueError, TypeError, KeyError, AttributeError, KitError) as ex:
 			print("facts: a source was left out (%s: %s)" % (type(ex).__name__, ex), file=sys.stderr)
+			if isinstance(ex, OSError):	# a passing fault: read again in the next round, although no source changes
+				places["fresh"] = min(places.get("fresh", math.inf), now)
 		else:
 			places.update(part)
 	return out, places
@@ -398,7 +400,7 @@ def _seen(path, state):
 	db = R.database_for(path)
 	if db:	# a last line cut off by a crash is completed from the database before it is looked for
 		database.ensure(path, db)
-		with busy.refusal(path, db, database.BUSY_MS / 1000):
+		with busy.refusal(db, database.BUSY_MS / 1000):
 			con = database._connect(db)
 			try:
 				database.sync(con, path, db)
@@ -431,7 +433,7 @@ def _sources(path, state, now):
 
 
 def _round(path, state, owner, now, found=None):
-	"""Under the ledger lock: write up to CHUNK facts of FOUND (_sources; None = read here) that the ledger does not hold.
+	"""Under the ledger lock: write up to CHUNK facts of FOUND (_sources; None = read here) that the ledger does not hold and take them from it.
 	-> (written, True when some are left, the time at which to look again although no source changed), None when another
 	run has read the sources on since FOUND."""
 	from smk.ledger import host, revisions as R, store
@@ -443,10 +445,11 @@ def _round(path, state, owner, now, found=None):
 	if basis != _basis(seen):
 		return None
 	places = dict(places)
-	written, left = 0, False
+	written, passed, left = 0, 0, False
 	for kind, fact in facts:
 		key = _ident(kind, fact)
 		if key in seen["ids"]:
+			passed += 1
 			continue
 		if written == CHUNK:
 			left = True
@@ -456,6 +459,8 @@ def _round(path, state, owner, now, found=None):
 		          kit=host.up("kit_version")(), fence=owner["fence_token"])
 		seen["ids"][key] = 1
 		written += 1
+		passed += 1
+	del facts[:passed]	# the next chunk goes on behind them
 	_catch_up(path, seen)
 	fresh = places.pop("fresh", math.inf)
 	if not left:	# the sources are read on from here only when everything read is in the ledger

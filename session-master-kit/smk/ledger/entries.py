@@ -133,7 +133,10 @@ def _raw_with_edits(kind, fact):
 	if title is not None and title != q_title(raw):
 		head, end, rest = raw.partition("\n")
 		raw = head.partition("|")[0] + "| " + title + end + rest
-	if text is not None and text != (q_field(raw, "Task") if task else _question_text(raw)):
+	old_text = _question_text(raw, "Task" if task else "Question")
+	if task and not fact.get("text_set"):
+		old_text = q_field(raw, "Task")	# an import records the first line alone
+	if text is not None and text != old_text:
 		line = "- Task: " + _task_text(text) if task else "- Question: " + _message_lines(text)
 		raw = re.sub(r"(?m)^- %s:.*(?:\n[ \t].*)*" % ("Task" if task else "Question"), lambda m: line, raw, count=1)
 	default = None if task else fact.get("default")

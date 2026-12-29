@@ -309,11 +309,19 @@ class Panel(unittest.TestCase):
 		self.assertEqual(self.config.read_bytes(), denied.encode())
 
 	def test_not_changeable_alone(self):
-		"""A file where the edit would not give exactly the wanted settings (a doubled field) is left alone."""
-		text = self.text.replace('"git": "read-only"', '"git": "read-only", "git": "read-only"')
-		self.save(text)
-		self.assertIn("by hand", self.switch("one", True, 422)["message"])
-		self.assertEqual(self.config.read_bytes(), text.encode())
+		"""A file where the edit would not give exactly the wanted settings is left alone."""
+		with mock.patch.object(self.p, "with_git", lambda text, _key, _value: text):
+			self.assertIn("by hand", self.switch("one", True, 422)["message"])
+		self.assertEqual(self.config.read_bytes(), self.text.encode())
+
+	def test_last_of_doubled_field(self):
+		"""Of a doubled field the last one counts and is the one changed."""
+		entry = '{"projects": {"one": {"folder": %s, "git": "read-only", "git": "read-only"}}}' % json.dumps(str(self.one))
+		self.save(entry)
+		self.switch("one", True)
+		head, _, tail = entry.rpartition("read-only")
+		self.assertEqual(self.config.read_bytes(), (head + "commit" + tail).encode())
+		self.assertEqual(self.rows()["one"]["git"], "commit")
 
 	def test_last_of_doubled_project(self):
 		"""Of a doubled project entry the last one counts and is the one changed."""

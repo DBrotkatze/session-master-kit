@@ -323,9 +323,9 @@ def loop_step(record, state, led, post, now=None):
 					fresh.append(rel)
 		for ex in lost:	# an unlisted folder: what is known of its documents stays
 			unread = True
-			under = (_below(ex.filename, root) or ex.filename) + "/"
+			gone = _below(ex.filename, root) or ex.filename	# a folder, or one document which cannot be asked about
 			for rel, old in (known or {}).items():
-				if rel.startswith(under) and rel not in files:
+				if (rel == gone or rel.startswith(gone + "/")) and rel not in files:
 					files[rel] = old
 					if old[1]:
 						bad.append((rel, old[1]))

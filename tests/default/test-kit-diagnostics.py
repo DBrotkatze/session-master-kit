@@ -47,6 +47,14 @@ class Diagnostics(unittest.TestCase):
 		changelog.write_bytes(b"## Unreleased\n## 3.0.0 - 2025-02-01\n" + release)
 		with self.assertRaisesRegex(ValueError, "CHANGELOG.md"):
 			pf.check_release_version(self.root, update_readme=True)
+		for pending in (b"## 2.0.0 - unreleased\n", b"## 1.9.0 - unreleased\n"):	# no version still to come
+			changelog.write_bytes(pending + release)
+			with self.assertRaisesRegex(ValueError, "CHANGELOG.md"):
+				pf.check_release_version(self.root, update_readme=True)
+		for pending in (b"", b"## Unreleased\n", b"## 2.10.0 - unreleased\n"):
+			changelog.write_bytes(pending + release)
+			with self.assertRaisesRegex(ValueError, "README.md"):
+				pf.check_release_version(self.root)
 		changelog.write_bytes(release)
 		with self.assertRaisesRegex(ValueError, "README.md"):
 			pf.check_release_version(self.root)

@@ -70,7 +70,7 @@ def _packed(raw):
 	"""The JSON object of the line RAW with its PACKED fields packed; None when the line holds none."""
 	try:
 		row = json.loads(raw.strip().decode("utf-8"))
-	except ValueError:
+	except (ValueError, RecursionError):
 		return None
 	if not isinstance(row, dict):
 		return None
@@ -82,33 +82,40 @@ def _packed(raw):
 
 def jsonl_rows(path):
 	"""The JSON objects of the JSONL file PATH, large fields packed (see `field`), kept while the file is unchanged. When the part read
-	before is still the same, only the lines behind it are parsed. OSError when unreadable. Callers copy what they change."""
+	before is still the same, only the lines behind it are parsed; after a rewrite, only the lines that were not there before.
+	OSError when unreadable. Callers copy what they change."""
 	name = ("jsonl-rows", path)
 
 	def read():
 		"""Parse the appended lines, or the whole file when the part read before changed."""
 		with open(path, "rb") as f:
 			old = _KEPT.get(name)
-			offset, digest, rows = 0, hashlib.sha1(), []
+			offset, digest, rows, keys, before = 0, hashlib.sha1(), [], [], {}
 			if old:
-				seen, hashed, found = old[2][0]
+				seen, hashed, found, marks = old[2][0]
 				check, left = hashlib.sha1(), seen
 				while left and (chunk := f.read(min(left, 1 << 20))):
 					check.update(chunk)
 					left -= len(chunk)
 				if check.digest() == hashed.digest():	# what was read before is unchanged, byte for byte
-					offset, digest, rows = seen, check, list(found)
+					offset, digest, rows, keys = seen, check, list(found), list(marks)
+				else:	# rewritten: a line that is unchanged, wherever it stands now, keeps its row
+					for mark, row in zip(marks, found):
+						before.setdefault(mark, []).append(row)
 			f.seek(offset)
 			tail = None
 			for raw in f:
-				row = _packed(raw)
 				if not raw.endswith(b"\n"):
-					tail = row	# a line still being written: shown, read again next time
+					tail = _packed(raw)	# a line still being written: shown, read again next time
 					break
+				mark = len(raw), hashlib.sha256(raw).digest()
+				same = before.get(mark)
+				row = same.pop() if same else _packed(raw)
 				offset += len(raw)
 				digest.update(raw)
 				if row is not None:
 					rows.append(row)
-		return (offset, digest, rows), rows if tail is None else rows + [tail]
+					keys.append(mark)
+		return (offset, digest, rows, keys), rows if tail is None else rows + [tail]
 
 	return kept(name, stamp(path), read)[1]

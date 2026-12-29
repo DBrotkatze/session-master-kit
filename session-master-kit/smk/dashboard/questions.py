@@ -2,6 +2,7 @@
 from collections import Counter
 import re
 
+from smk.base.choices import BUTTON
 from smk.dashboard import shared
 from smk.dashboard import snapshot_cache
 from smk.ledger import items
@@ -32,7 +33,7 @@ def question_preview(text, lines):
 def question_options(text):
 	"""Extract up to six answer choices from a question prompt."""
 	return [re.sub(r"[?.!,;\s]+$", "", opt.strip())
-	        for opt in re.findall(r"\([a-z]\)\s*[^()\n;]+", text, re.I)[:6]]
+	        for opt in BUTTON.findall(text)[:6]]
 
 
 def merged_choices(q):
@@ -101,7 +102,8 @@ def search_questions(query, project="", *, preview=False):
 				left = max(0, start - 60)
 				snippet = ("…" if left else "") + plain[left:left + 240] + ("…" if len(plain) > left + 240 else "")
 		if matched or phrase_match or semantic:
-			row = {"id": n, "title": title, "topic": topic, "project": label, "turn": thread["turn"], "snippet": snippet}
+			row = {"id": n, "title": title, "topic": topic, "project": label, "turn": thread["turn"], "snippet": snippet,
+				       **_info(thread)}
 			if "merged_into" in thread:
 				row["merged_into"] = thread["merged_into"]
 			if shared.M.PROJECTS:
@@ -225,6 +227,11 @@ def _question_detail(block, impact=(), links="unloaded"):
 	}
 
 
+def _info(thread):
+	"""The mark of a question for information which the user has nothing to answer on."""
+	return {"info": True} if thread.get("info") and thread["turn"] == "answered" else {}
+
+
 def _news(thread):
 	"""The mark of an unread plain message; a merged question has no news, its target holds what matters."""
 	return {"notice": True} if thread["messages"][-1].get("notice") and "merged_into" not in thread else {}
@@ -296,7 +303,7 @@ def _collect_questions_detail(dependencies=None):
 		              **({"decision_export": thread["decision_export"]} if "decision_export" in thread else {}),
 		              **({"closure": thread["closure"]} if "closure" in thread else {}),
 		              **({"merged_into": thread["merged_into"]} if "merged_into" in thread else {}),
-		              "title": shared.ledger.q_title(block), "starter": thread["starter"], "turn": thread["turn"],
+		              "title": shared.ledger.q_title(block), "starter": thread["starter"], "turn": thread["turn"], **_info(thread),
 		              "answer_handled": thread["answer_handled"], "read": thread["read"], "master_replied": thread.get("master_replied", False),
 		              "author_wrote": thread["author_wrote"],
 		              **({"reply_at": thread["messages"][-1]["time"]} if thread.get("master_replied") and thread["turn"] != "closed" else {}),

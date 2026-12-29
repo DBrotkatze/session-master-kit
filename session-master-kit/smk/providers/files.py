@@ -160,7 +160,7 @@ def safe_int(value, default):
 	"""Return int(VALUE), or DEFAULT when VALUE is missing, `true` or not a number (configuration and environment values must never crash a hook)."""
 	try:
 		return int(value) if value not in (None, "") and value is not True else default
-	except (TypeError, ValueError):
+	except (TypeError, ValueError, OverflowError):
 		try:
 			return int(float(value))
 		except (TypeError, ValueError, OverflowError):

@@ -20,6 +20,7 @@ import signal
 import stat
 import subprocess
 import sys
+import threading
 import time
 import unicodedata
 
@@ -105,12 +106,12 @@ _STATUS_MEMO_SETTLE = 2.0
 
 def latest_agent_status(path, decorated=False):
 	"""latest_agent_status_read() with a memo: a command asks for the same status file many times, so the file is read once while its
-	stat (mtime, size) is unchanged; a write by this or another process changes the stat and so drops the entry."""
+	stat (file, mtime, size) is unchanged; a write by this or another process changes the stat and so drops the entry."""
 	try:
 		st = os.stat(path)
 	except (OSError, TypeError, ValueError):
 		return None
-	key, stamp = (path, bool(decorated)), (st.st_mtime_ns, st.st_size)
+	key, stamp = (path, bool(decorated)), (st.st_ino, st.st_mtime_ns, st.st_size)
 	hit = _STATUS_MEMO.get(key)
 	if hit is not None and hit[0] == stamp:
 		return hit[1]
@@ -174,18 +175,75 @@ def backoff(attempt, base=0.02, cap=0.5):
 
 def lock_ex(f, timeout=None):
 	"""Exclusive lock on the open file F. Returns True when the lock is held, False when it is not free within TIMEOUT seconds; without
-	TIMEOUT it waits without a limit. Windows: one byte at offset 0 via msvcrt.locking, always polled."""
+	TIMEOUT it waits without a limit. Windows: one byte at offset 0 via msvcrt.locking; the wait is one in the kernel, polled where that
+	is not possible."""
 	if timeout is None and not is_windows():
 		import fcntl
 		fcntl.flock(f, fcntl.LOCK_EX)
 		return True
-	n, t0 = 0, time.monotonic()
+	n, t0, kernel = 0, time.monotonic(), is_windows()
 	while not lock_try(f):
-		if timeout is not None and time.monotonic() - t0 >= timeout:
+		left = _WAIT_SLICE if timeout is None else timeout - (time.monotonic() - t0)
+		if left <= 0:
 			return False
-		time.sleep(backoff(n, 0.005, 0.1))
-		n += 1
+		got = _wait_windows(f, min(left, _WAIT_SLICE)) if kernel else None
+		if got:
+			return True
+		if got is None:
+			kernel = False	# for the rest of this wait
+			time.sleep(backoff(n, 0.005, 0.1))
+			n += 1
 	return True
+
+
+_WAIT_SLICE = 0.5	# seconds of one wait in the Windows kernel at most: Ctrl-C is seen only between two of them
+
+
+def _wait_windows(f, seconds):
+	"""Windows: wait up to SECONDS for the byte that lock_try takes; the system hands it over as soon as its holder lets go. True = locked,
+	False = still held, None = no such wait for this file (network drive, refused call): the caller polls."""
+	try:
+		import ctypes
+		import msvcrt
+		api = ctypes.WinDLL("kernel32", use_last_error=True)
+		number, pointer = ctypes.c_ulong, ctypes.c_void_p
+		api.LockFileEx.argtypes = [pointer, number, number, number, number, pointer]
+		api.GetFinalPathNameByHandleW.argtypes = [pointer, pointer, number, number]
+		api.OpenThread.argtypes, api.OpenThread.restype = [number, ctypes.c_int, number], pointer
+		api.CancelSynchronousIo.argtypes = api.CloseHandle.argtypes = [pointer]
+		handle, name = msvcrt.get_osfhandle(f.fileno()), ctypes.create_unicode_buffer(32768)
+		if not api.GetFinalPathNameByHandleW(handle, name, len(name), 0) or name.value.upper().startswith("\\\\?\\UNC\\"):
+			return None
+		thread = api.OpenThread(1, False, api.GetCurrentThreadId())	# THREAD_TERMINATE: what CancelSynchronousIo asks for
+	except (AttributeError, ImportError, OSError, ValueError):
+		return None
+	if not thread:
+		return None
+	gate, ended = threading.Lock(), threading.Event()
+
+	def stop():
+		"""Cancel the wait at its limit, and again until it has ended: the limit can pass before the call has begun to wait."""
+		pause = seconds
+		while not ended.wait(pause):
+			with gate:	# never a later call of that thread
+				if not ended.is_set():
+					api.CancelSynchronousIo(thread)
+			pause = 0.002
+
+	try:
+		threading.Thread(target=stop, daemon=True).start()
+		try:
+			# exclusive, one byte; the zeroed OVERLAPPED says offset 0. The handle of a Python file is synchronous: the call returns when it is over.
+			got = api.LockFileEx(handle, 2, 0, 1, 0, (ctypes.c_size_t * 5)())
+			error = ctypes.get_last_error()
+		finally:
+			with gate:
+				ended.set()
+	except RuntimeError:	# no new thread, for example while Python ends
+		return None
+	finally:
+		api.CloseHandle(thread)
+	return True if got else False if error == 995 else None	# ERROR_OPERATION_ABORTED: cancelled
 
 
 def lock_try(f):
@@ -362,6 +420,40 @@ def _rows_ps(pid=None, timeout=15):
 	return rows
 
 
+_MAC_CALLS = []
+
+
+def _mac_calls():
+	"""The system library of macOS with the calls used here, bound once per process; None = the programs (`ps`, `sysctl`) answer."""
+	if not _MAC_CALLS:
+		try:
+			import ctypes as c
+			lib = c.CDLL(None)
+			lib.proc_pidinfo.argtypes = (c.c_int, c.c_int, c.c_uint64, c.c_void_p, c.c_int)
+			lib.sysctlbyname.argtypes = (c.c_char_p, c.c_void_p, c.POINTER(c.c_size_t), c.c_void_p, c.c_size_t)
+		except Exception:
+			lib = None
+		_MAC_CALLS.append(lib)
+	return _MAC_CALLS[0]
+
+
+def _mac_process(pid):
+	"""macOS: (start as `ps` prints it, True for a zombie) of PID asked from the kernel. None = ask `ps`: no such process, one of
+	another user, or no such call. None is no proof of an end."""
+	lib = _mac_calls() if PLATFORM == "darwin" and type(pid) is int and pid > 0 else None
+	if lib is None:
+		return None
+	import ctypes
+	buf = ctypes.create_string_buffer(136)	# struct proc_bsdinfo: status at 4, pid at 12, start in seconds at 120
+	if lib.proc_pidinfo(pid, 3, 1, buf, 136) != 136:	# PROC_PIDTBSDINFO; 1 = a zombie too
+		return None
+	num = lambda at, length: int.from_bytes(buf.raw[at:at + length], sys.byteorder)
+	start = num(120, 8)
+	if num(12, 4) != pid or not start:
+		return None
+	return time.asctime(time.gmtime(start)), num(4, 4) == 5	# asctime: English and day padded with a space, as ps in the C locale
+
+
 def _row_proc(pid, hz=None, up=None):
 	"""Linux: one row from /proc/PID (None = gone or zombie)."""
 	try:
@@ -450,23 +542,37 @@ def list_processes():
 	return _rows_ps()
 
 
+def _win_open(k, pid):
+	"""A handle of process PID that can be asked for its numbers and, where the system allows it, for its end; None = gone or refused."""
+	import ctypes
+	k.OpenProcess.restype = ctypes.c_void_p
+	h = k.OpenProcess(0x101000, False, int(pid)) or k.OpenProcess(0x1000, False, int(pid))	# SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION
+	return ctypes.c_void_p(h) if h else None
+
+
+def _win_runs(k, h, code):
+	"""True when the process of handle H with the exit code CODE runs. 259 (STILL_ACTIVE) can also be the code it ended with: a
+	handle that is signalled (0) belongs to an ended process."""
+	return code == 259 and k.WaitForSingleObject(h, 0) != 0
+
+
 def _win_start(pid):
 	"""Windows: start time of the running process PID as in the process table (epoch seconds as text), "" when there is no such process,
 	None when the Win32 API cannot tell."""
 	try:
 		import ctypes
 		k = ctypes.WinDLL("kernel32", use_last_error=True)
-		k.OpenProcess.restype = ctypes.c_void_p
-		h = k.OpenProcess(0x1000, False, int(pid))	# PROCESS_QUERY_LIMITED_INFORMATION
+		h = _win_open(k, pid)
 		if not h:
 			return "" if ctypes.get_last_error() == 87 else None	# ERROR_INVALID_PARAMETER: no such process
-		h, code, times = ctypes.c_void_p(h), ctypes.c_ulong(), [ctypes.c_uint64() for _ in range(4)]
+		code, times = ctypes.c_ulong(), [ctypes.c_uint64() for _ in range(4)]
 		try:
 			if not k.GetExitCodeProcess(h, ctypes.byref(code)) or not k.GetProcessTimes(h, *[ctypes.byref(t) for t in times]):
 				return None
+			runs = _win_runs(k, h, code.value)
 		finally:
 			k.CloseHandle(h)
-		return str((times[0].value - 116444736000000000) // 10000000) if code.value == 259 else ""	# 259 = STILL_ACTIVE
+		return str((times[0].value - 116444736000000000) // 10000000) if runs else ""
 	except Exception:
 		return None
 
@@ -486,7 +592,7 @@ def process_row(pid):
 		return next((r for r in _rows_win() if r["pid"] == pid), None)
 	if has_proc():
 		return _row_proc(pid)
-	rows = _rows_ps(pid)
+	rows = _rows_ps(pid) if pid else None	# without a number `ps` would list every process
 	return rows[0] if rows else None
 
 
@@ -496,10 +602,23 @@ def fresh_process_row(pid):
 	return process_row(pid)
 
 
+def process_start(pid, fresh=False):
+	"""The start token of PID as its process-table row has it, without its command line (macOS: no `ps` for a process of this user).
+	None = no readable row, no proof of an end. FRESH: never from the listing Windows keeps."""
+	found = _mac_process(pid)
+	if found and not found[1]:
+		return found[0]
+	row = (fresh_process_row if fresh else process_row)(pid)
+	return row.get("start") if row and row.get("pid") == pid else None
+
+
 def lock_process_start(pid):
 	"""Read one start token for diagnostics, "" for a missing PID or None if unknown. Bound the ps fallback on short hook paths."""
 	if is_windows():
 		return _win_start(pid)
+	found = _mac_process(pid)
+	if found and not found[1]:
+		return found[0]
 	rows = [_row_proc(pid)] if has_proc() else _rows_ps(pid, timeout=0.2)
 	if rows and rows[0] and rows[0].get("pid") == pid:
 		return rows[0].get("start") or None
@@ -531,7 +650,7 @@ def pid_alive(pid):
 
 
 def pid_zombie(pid):
-	"""True when PID has exited but its parent has not reaped it yet (state Z: /proc on Linux, else `ps`), False when it is not a
+	"""True when PID has exited but its parent has not reaped it yet (state Z: /proc on Linux, the kernel or `ps` on macOS), False when it is not a
 	zombie, None when the state cannot be read (no /proc and no ps). Windows has no zombies."""
 	if is_windows():
 		return False
@@ -541,6 +660,9 @@ def pid_zombie(pid):
 			with open("/proc/%d/stat" % pid, "rb") as f:
 				s = f.read().decode("utf-8", "replace")
 			return s[s.rfind(")") + 2:].split()[0] == "Z"
+		found = _mac_process(pid)
+		if found:
+			return found[1]
 		out = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, **text_kwargs(), timeout=5).stdout
 	except FileNotFoundError:
 		return False if has_proc() else None
@@ -1368,9 +1490,10 @@ def stop_tree(pid, force=False):
 	if is_windows():
 		subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 		return
-	children = {}
+	children, starts = {}, {}
 	for row in list_processes():
 		children.setdefault(row["ppid"], []).append(row["pid"])
+		starts[row["pid"]] = row.get("start")
 	todo, seen = [pid], set()
 	while todo:
 		one = todo.pop()
@@ -1378,6 +1501,8 @@ def stop_tree(pid, force=False):
 			continue
 		seen.add(one)
 		todo += children.get(one, [])
+		if one != pid and process_start(one, fresh=True) != starts[one]:	# ended since the listing: the number may be another program's
+			continue
 		try:
 			os.kill(one, signal.SIGKILL if force else signal.SIGTERM)
 		except OSError:
@@ -1815,14 +1940,18 @@ def hard_link(path, name):
 
 def flush_to_disk(fd):
 	"""Flush the open file descriptor FD to the disk itself: F_FULLFSYNC on macOS (fsync there leaves the data in the drive
-	cache), os.fsync on Linux and Windows and on a macOS file system that refuses F_FULLFSYNC."""
+	cache), os.fsync on Linux and Windows and on a macOS file system without F_FULLFSYNC. Any other error of it is raised: a later fsync can
+	succeed although the data never reached the disk."""
 	if PLATFORM == "darwin":
 		try:
 			import fcntl
 			fcntl.fcntl(fd, fcntl.F_FULLFSYNC)
 			return
-		except (ImportError, AttributeError, OSError):
+		except (ImportError, AttributeError):
 			pass
+		except OSError as ex:
+			if ex.errno not in (errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOTTY, errno.EINVAL, errno.ENOSYS):
+				raise
 	os.fsync(fd)
 
 
@@ -1976,10 +2105,25 @@ def load_average():
 		return None
 
 
+def _mac_memory_level():
+	"""kern.memorystatus_level read from the kernel, or None: then the program `sysctl` answers."""
+	lib = _mac_calls()
+	if lib is None:
+		return None
+	import ctypes
+	value, size = ctypes.c_int32(-1), ctypes.c_size_t(4)
+	if lib.sysctlbyname(b"kern.memorystatus_level", ctypes.byref(value), ctypes.byref(size), None, 0) or size.value != 4:
+		return None
+	return float(value.value) if 0 <= value.value <= 100 else None
+
+
 def memory_percent():
 	"""The free memory in percent as the system itself judges it, or None."""
 	try:
 		if PLATFORM == "darwin":
+			level = _mac_memory_level()
+			if level is not None:
+				return level
 			return float(subprocess.run(["/usr/sbin/sysctl", "-n", "kern.memorystatus_level"], capture_output=True, text=True, timeout=20).stdout)
 		with open("/proc/meminfo") as f:
 			rows = dict((line.split(":")[0], int(line.split()[1])) for line in f if len(line.split()) > 1)
@@ -2111,14 +2255,13 @@ def pid_running(pid):
 	if PLATFORM == "win32":
 		import ctypes
 		k = ctypes.windll.kernel32
-		k.OpenProcess.restype = ctypes.c_void_p
-		h = k.OpenProcess(0x1000, False, int(pid))	# PROCESS_QUERY_LIMITED_INFORMATION
+		h = _win_open(k, pid)
 		if not h:
 			return False
 		code = ctypes.c_ulong()
-		ok = k.GetExitCodeProcess(ctypes.c_void_p(h), ctypes.byref(code))
-		k.CloseHandle(ctypes.c_void_p(h))
-		return bool(ok) and code.value == 259	# STILL_ACTIVE
+		runs = bool(k.GetExitCodeProcess(h, ctypes.byref(code))) and _win_runs(k, h, code.value)
+		k.CloseHandle(h)
+		return runs
 	try:
 		os.kill(pid, 0)
 		return True
@@ -2166,6 +2309,141 @@ def stop_process_wait(pid, grace=5.0, *, still_owned, group=False):
 				break
 			time.sleep(0.05)
 	return False
+
+
+# ---- the end of processes that are no children ----
+
+def _ends_kqueue(pids, seconds):
+	"""macOS: see _first_ends."""
+	import select
+	queue, gone, watched = select.kqueue(), [], 0
+	try:
+		for pid in pids:
+			try:
+				queue.control([select.kevent(pid, select.KQ_FILTER_PROC, select.KQ_EV_ADD | select.KQ_EV_ONESHOT, select.KQ_NOTE_EXIT)], 0, 0)
+				watched += 1
+			except ProcessLookupError:	# gone, or a zombie
+				gone.append(pid)
+			except OSError:
+				pass
+		if gone or not watched:
+			return gone or None
+		return [event.ident for event in queue.control(None, watched, seconds)]
+	finally:
+		queue.close()
+
+
+def _ends_pidfd(pids, seconds):
+	"""Linux 5.3 and later: see _first_ends."""
+	import select
+	found, gone, poll = {}, [], select.poll()
+	try:
+		for pid in pids:
+			try:
+				fd = os.pidfd_open(pid)
+			except ProcessLookupError:
+				gone.append(pid)
+			except OSError:
+				pass
+			else:
+				if len(found) == 64:	# enough open descriptors: of the others only an end up to now counts
+					try:
+						ended = select.poll()
+						ended.register(fd, select.POLLIN)
+						gone += [pid] if ended.poll(0) else []
+					finally:
+						os.close(fd)
+					continue
+				found[fd] = pid
+				poll.register(fd, select.POLLIN)
+		if gone or not found:
+			return gone or None
+		return [found[fd] for fd, _event in poll.poll(max(1, int(seconds * 1000)))]
+	finally:
+		for fd in found:
+			os.close(fd)
+
+
+def _ends_windows(pids, seconds):
+	"""Windows: see _first_ends. It waits in slices, so that Ctrl-C and stop requests come through."""
+	import ctypes
+	k = ctypes.WinDLL("kernel32", use_last_error=True)
+	k.OpenProcess.restype = ctypes.c_void_p
+	found, gone, end = [], [], time.monotonic() + seconds
+	try:
+		for pid in pids:
+			handle = k.OpenProcess(0x100000, False, pid)	# SYNCHRONIZE
+			if handle and len(found) == 64:	# MAXIMUM_WAIT_OBJECTS: of the others only an end up to now counts
+				if k.WaitForSingleObject(ctypes.c_void_p(handle), 0) == 0:
+					gone.append(pid)
+				k.CloseHandle(ctypes.c_void_p(handle))
+			elif handle:
+				found.append((pid, handle))
+			elif ctypes.get_last_error() == 87:	# no such process
+				gone.append(pid)
+		if gone or not found:
+			return gone or None
+		handles = (ctypes.c_void_p * len(found))(*[handle for _pid, handle in found])
+		while True:
+			left = max(0.0, end - time.monotonic())
+			answer = k.WaitForMultipleObjects(len(found), handles, False, int(min(left, 0.5) * 1000)) & 0xFFFFFFFF
+			if answer < len(found):
+				return [found[answer][0]]
+			if answer != 258:	# neither an end nor WAIT_TIMEOUT
+				time.sleep(left)
+				return []
+			if not left:
+				return []
+	finally:
+		for _pid, handle in found:
+			k.CloseHandle(ctypes.c_void_p(handle))
+
+
+def _first_ends(pids, seconds):
+	"""Wait at most SECONDS for the first end among PIDS -> the ended ones, [] after the time; None = the system cannot tell, not waited."""
+	try:
+		if is_windows():
+			return _ends_windows(pids, seconds)
+		if PLATFORM == "darwin":
+			return _ends_kqueue(pids, seconds)
+		return _ends_pidfd(pids, seconds) if has_proc() else None
+	except (OSError, AttributeError, ImportError):	# no descriptor left, or a system without the call
+		return None
+
+
+class EndWatch:
+	"""The pause of a loop that looks after processes which are no children of this one: it ends early when one of them ends.
+	That is a wake-up and nothing more. The loop checks as after every pause (a number can belong to another process by now), and each
+	number wakes it once: a process that stays listed after its end is looked at in the ordinary time."""
+	REAPED = 0.2	# so long the ended process may still wait for its parent before the loop goes on
+
+	def __init__(self):
+		self._woke = set()
+
+	def wait(self, pids, seconds):
+		"""Sleep SECONDS, or until one of PIDS ends: then True."""
+		pids = [p for p in dict.fromkeys(pids) if type(p) is int and 1 < p < 1 << 31 and p not in self._woke]
+		ended = _first_ends(pids, seconds) if pids and seconds > 0 else None
+		if ended is None:
+			time.sleep(max(0, seconds))
+		if not ended:
+			return False
+		self._woke.update(ended)
+		end = time.monotonic() + min(self.REAPED, seconds)
+		while any(pid_alive(p) for p in ended) and time.monotonic() < end:
+			time.sleep(0.01)
+		return True
+
+
+def tree_changes(folder, skip=()):
+	"""A watch that tells whether the system reported a change below FOLDER (smk/base/tree_changes.py), outside of the folders with a
+	name of SKIP; None = this system has no such reports, or none for this folder."""
+	try:
+		from smk.base import tree_changes as reports
+		kind = reports.FSEvents if PLATFORM == "darwin" else reports.Inotify if has_proc() else None
+		return kind(os.path.realpath(folder), frozenset(skip)) if kind else None
+	except (OSError, AttributeError, ImportError):
+		return None
 
 
 # ---- host numbers ----

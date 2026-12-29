@@ -109,10 +109,9 @@ def _panel_snapshot(query, ids, ctx):
 		# A new read probe changes panel versions. Reuse it for the lifetime of the aggregate snapshot.
 		source = base.get("sqlite", base if "_parts" in base else None)	# the live part alone keeps no probe
 		previous, probes = ctx.get("sqlite_probes", (None, {}))
-		if source is not previous:
+		if source is None or source is not previous:
 			probes = {}
-			if source is not None:
-				ctx["sqlite_probes"] = (source, probes)
+			ctx["sqlite_probes"] = (source, probes)	# also without a source: the project views read this
 		sqlite = api_views.sqlite_probe(probes, project)
 		if "general_settings" not in snap:
 			snap = dict(snap, general_settings=settings._read_general_settings(search_only=True))
@@ -196,8 +195,9 @@ def get_panel(_ctx, _query, spec):
 
 
 def get_usage(_ctx, query):
-	"""Token usage of ?range=24h|7d|14d|30d&provider=all|<provider id>."""
-	return api_panels._usage(_scope(api_core._snapshot({"usage"}), query, {"usage"}), [query.get("range", ["24h"])[0], query.get("provider", ["all"])[0]])
+	"""Token usage of ?range=24h|7d|14d|30d&provider=all|<provider id>[&master=1: the master sessions only]."""
+	return api_panels._usage(_scope(api_core._snapshot({"usage"}), query, {"usage"}), [query.get("range", ["24h"])[0], query.get("provider", ["all"])[0]]
+	                         + (["master"] if query.get("master", [""])[0] == "1" else []))
 
 
 def _find_task(snap, tid):
@@ -307,6 +307,7 @@ def get_question(_ctx, query, qid):
 	shared.name_rows([q])
 	q["master_replied"] = thread.get("master_replied", False)
 	q.update({key: thread[key] for key in ("starter", "chat", "turn", "messages", "revision", "bookmarked", "exchange_count", "answer_handled", "read", "author_wrote")})
+	q.update(questions._info(thread))
 	if "decision_export" in thread:
 		q["decision_export"] = thread["decision_export"]
 	for key in ("closure", "closure_days"):	# explicit marker of a q-done or automatic close; absent otherwise
@@ -333,7 +334,7 @@ def get_question(_ctx, query, qid):
 	elif found:
 		pictures, earlier, q["picture_round"] = ledger.q_picture_split(block, found, items.events(["Q%d" % n]))
 	options = []
-	if not q["approval"] and (is_open or (q["turn"] == "answered" and q["chat"])):
+	if not q["approval"] and not q.get("info") and (is_open or (q["turn"] == "answered" and q["chat"])):
 		prompt = q["question"] if is_open else [m for m in q["messages"] if not m.get("notice")][-1]["text"]
 		options = questions.question_options(prompt)
 		if not options and not q["default"]:

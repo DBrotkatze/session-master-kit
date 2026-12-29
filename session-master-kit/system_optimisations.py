@@ -56,7 +56,7 @@ INFO = {
 	"disk": ("warn when a volume is nearly full and name the kit's largest removable folders",
 	         "a full disk stops builds and agents halfway", "nothing is changed", ("darwin", "linux", "win32")),
 	"sweep": ("run the clean-up of finished agents' folders in the background when it is due", "frees the space before the warning",
-	          "nothing is changed (switch off with work_sweep.enabled)", ("darwin", "linux", "win32")),
+	          "nothing is changed (runs only with work_sweep.enabled)", ("darwin", "linux", "win32")),
 }
 OWNER_ONLY = ("Antivirus or Defender exclusions for the work folders speed up builds, but they lower protection: the kit never sets "
               "them; the owner can add the folders by hand.")
@@ -315,6 +315,7 @@ def run_folder_items(ctx, folders, dry=False, quick=False):
 				ctx.deferred += 1
 				continue
 			check, apply, _ = FOLDER_FUNCS[name]
+			applying = False
 			try:
 				state = check(ctx, folder)
 				if state == "foreign":
@@ -326,13 +327,15 @@ def run_folder_items(ctx, folders, dry=False, quick=False):
 				elif dry:
 					lines.append("would %s: %s" % (name, folder))
 				else:
+					applying = True
 					apply(ctx, folder)
 					changed += 1
 					rec[folder][name] = {"version": ctx.version, "ok": True, "checked": ctx.now, "set": True}
 					lines.append("%s set: %s" % (name, folder))
 			except Exception as ex:
 				lines.append("%s %s failed: %s" % (name, folder, str(ex) or type(ex).__name__))
-				rec.setdefault(folder, {})[name] = {"version": ctx.version, "ok": False, "checked": ctx.now, "tried": name != "cache-tag"}
+				rec.setdefault(folder, {})[name] = {"version": ctx.version, "ok": False, "checked": ctx.now,
+				                             "set": bool(entry.get("set")), "tried": name != "cache-tag" and bool(applying or entry.get("tried"))}
 	return lines, changed
 
 
@@ -349,9 +352,10 @@ def undo(ctx, dry=False):
 				lines.append("would undo %s: %s" % (name, folder))
 				continue
 			try:
-				if os.path.isdir(folder):
-					FOLDER_FUNCS[name][2](ctx, folder)
-				lines.append("%s undone: %s" % (name, folder))
+				if os.path.isdir(folder) and FOLDER_FUNCS[name][2](ctx, folder) is False:
+					lines.append("%s left alone, changed since the kit set it: %s" % (name, folder))
+				else:
+					lines.append("%s undone: %s" % (name, folder))
 				del rec[folder][name]
 			except Exception as ex:
 				lines.append("%s undo %s failed: %s" % (name, folder, str(ex) or type(ex).__name__))
@@ -417,6 +421,8 @@ def disk_warnings(ctx, scan=False):
 			big = []
 			for t in targets():
 				try:
+					if os.stat(t).st_dev != dev:
+						continue	# on another volume: removing it frees nothing here
 					for e in os.scandir(t):
 						if e.is_dir(follow_symlinks=False):
 							big.append((_dir_size(e.path, 0.3), e.path))
@@ -424,7 +430,7 @@ def disk_warnings(ctx, scan=False):
 					pass
 			big.sort(reverse=True)
 			if big:
-				text += "; largest removable: " + ", ".join("%s %.1f GB" % (p, s / 2 ** 30) for s, p in big[:3])
+				text += "; largest folders: " + ", ".join("%s %.1f GB" % (p, s / 2 ** 30) for s, p in big[:3])
 		lines.append(text)
 	return lines
 
@@ -496,7 +502,8 @@ def session_line(now=None, backend=None):
 		lines, changed = run_folder_items(ctx, targets(), quick=True)
 		pending = st.pop("pending", None) or []
 		lines += pending
-		lines += disk_warnings(ctx)
+		if "disk" not in conf["disabled"]:
+			lines += disk_warnings(ctx)
 		wanted = ctx.deferred or ("sweep" not in conf["disabled"] and _sweep_due(ctx))
 		spawn = bool(wanted and not st.get("child") and backend is None)
 		if spawn:

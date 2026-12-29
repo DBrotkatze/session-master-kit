@@ -256,7 +256,7 @@ def claims_transaction(db, wait):
 
 def ensure(path, db):
 	"""Create or rebuild the database when it is not usable; the caller holds the ledger lock."""
-	with busy.refusal(path, db, BUSY_MS / 1000):
+	with busy.refusal(db, BUSY_MS / 1000):
 		_open_writer(path, db).close()
 
 
@@ -507,7 +507,7 @@ def publish(path, db, row=None, **fields):
 	"""revisions.publish with the database: sync, seal when due, append the line and flush it, then one transaction for the event
 	and its state. A database that stays busy: KitError and nothing is saved (smk.ledger.busy)."""
 	path = str(path)
-	with busy.refusal(path, db, BUSY_MS / 1000) as write, closing(_open_writer(path, db)) as con:
+	with busy.refusal(db, BUSY_MS / 1000), closing(_open_writer(path, db)) as con:
 		data = sync(con, path, db)
 		if data == b"":
 			_finish_seal(con, path)
@@ -525,10 +525,10 @@ def publish(path, db, row=None, **fields):
 				_reorder(con, path)
 				_record(con, path, top)
 		raw = R.encode(row)
-		with _transaction(con, "EXCLUSIVE"):	# no reader inside once the line shows: a failed commit cuts it again
-			size = os.path.getsize(path) if os.path.exists(path) else 0
+		size = os.path.getsize(path) if os.path.exists(path) else 0
+		# no reader inside once the line shows; any failure before the end of the commit cuts it out again under the same lock
+		with _transaction(con, "EXCLUSIVE", lambda ex: busy.cut_back(path, size, db, ex)):
 			_append(path, data, raw)
-			write.size = size	# only a line that is in the file is cut back
 			_apply(con, [(row, raw)])
 			_record(con, path, row["n"])
 	return row
@@ -550,7 +550,7 @@ def _finish_seal(con, path):
 def create_snapshot(path, db):
 	"""revisions.create_snapshot with the database brought along (under the caller's lock)."""
 	path = str(path)
-	with busy.refusal(path, db, BUSY_MS / 1000, "run the command again"), closing(_open_writer(path, db)) as con:
+	with busy.refusal(db, BUSY_MS / 1000, "run the command again"), closing(_open_writer(path, db)) as con:
 		sync(con, path, db)
 		if _finish_seal(con, path):
 			return True

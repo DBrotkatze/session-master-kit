@@ -24,6 +24,60 @@ class Reference(NamedTuple):
     caller: Optional[int] = None
 
 
+class Site(NamedTuple):
+    """One place of a call. References name each callee once per definition; the sites are all its places.
+
+    Receiver: comma-separated candidates for what the called name belongs to: a class name, `^Class` (only what that class or one
+    above it declares), `=` (a function of this file), `@folder/module` (a function of that module, see module_receiver), `+` (the
+    construction of an object, reported as a `new` reference too) and `?` (or something this file does not show)."""
+    line: int
+    kind: str
+    name: str
+    caller: Optional[int] = None
+    receiver: str = "?"
+
+
+_MARKS = str.maketrans({mark: "%%%02X" % ord(mark) for mark in "%,;@"})
+_WRITTEN = re.compile("%([0-9A-F]{2})")
+
+
+def module_receiver(path: str, top: bool = False) -> str:
+    """The receiver of a function of the module PATH (`folder/name`): `@folder/name`, found below any folder, or with TOP `@/folder/name`,
+    given from the top folder. A `%`, `,`, `;` or `@` in the path is written as %XX: it separates nothing."""
+    return ("@/" if top else "@") + path.translate(_MARKS)
+
+
+def module_path(receiver: str) -> str:
+    """The path in a receiver of module_receiver, with its leading `/` when it is given from the top folder."""
+    path = receiver[1:]
+    return _WRITTEN.sub(lambda found: chr(int(found[1], 16)), path) if "%" in path else path
+
+
+def site_key(item) -> tuple:
+    """What the sites of one reference have in common, for a Site or a Reference. A definition has one reference to a called name, of
+    the kind `call` or `callx`: the calls of both kinds belong to it."""
+    return item.caller, "call" if item.kind == "callx" else item.kind, item.name
+
+
+def pack_sites(sites) -> dict:
+    """{site_key: text} of the call SITES, the text for the one reference that stands for them."""
+    found = {}
+    for site in sites:
+        found.setdefault(site_key(site), {})[f"{site.line}:{site.receiver}"] = None
+    return {key: ";".join(places) for key, places in found.items()}
+
+
+def unpack_sites(text) -> Optional[list]:
+    """[(line, receiver)] of a text of pack_sites, or None when it is none."""
+    out = []
+    for part in text.split(";") if isinstance(text, str) else [""]:
+        number, _, receiver = part.partition(":")
+        if not number.isdecimal() or len(number) > 9 or not all(receiver.split(",")):
+            return None
+        out.append((int(number), receiver))
+    return out
+
+
 class Hierarchy(NamedTuple):
     """Base class and additional interfaces of one definition."""
     key: int
@@ -58,6 +112,7 @@ class Result(NamedTuple):
     data: Tuple[DataRow, ...] = ()
     chunks: Tuple[Chunk, ...] = ()
     recovered: bool = False
+    sites: Tuple[Site, ...] = ()
 
 
 class Options(NamedTuple):

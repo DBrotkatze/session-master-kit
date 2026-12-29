@@ -42,6 +42,12 @@ def test_b8_hourly_cache_keyed_by_inputs():
 	assert DM._HOURLY_CACHE[1] is first, "same inputs reuse the cache"
 	DM._collect_hourly_tokens_24h(rows1 + [{"start": "2026-01-01T01:00:00Z", "fresh": 2}], now=now, window_days=1)
 	assert DM._HOURLY_CACHE[1] is not first, "changed inputs rebuild"
+	second = DM._HOURLY_CACHE[1]
+	middle = [{"start": "2026-01-01T00:00:00Z", "fresh": n} for n in (81, 11, 1)]
+	DM._collect_hourly_tokens_24h(middle, now=now, window_days=1)
+	third = DM._HOURLY_CACHE[1]
+	DM._collect_hourly_tokens_24h([middle[0], dict(middle[1], fresh=29), middle[2]], now=now, window_days=1)
+	assert third is not second and DM._HOURLY_CACHE[1] is not third, "a changed row between the others rebuilds"
 
 
 def test_fmt_dur_works_unbound():

@@ -42,11 +42,11 @@ class PropertiesReader(DataReader):
         out, i = [], 0
         while i < len(lines):
             ln = lines[i].rstrip("\r")
-            if ln.strip() and ln.lstrip()[0] not in "#!" and ("=" in ln or ":" in ln):
+            if ln.strip() and ln.lstrip()[0] not in "#!":
                 m = re.match(r"\s*((?:\\.|[^=:\s\\])+)\s*[=:\s]\s*(.*)$", ln)
                 if m:
                     key, val, start = m.group(1), m.group(2), i + 1
-                    while val.endswith("\\") and not val.endswith("\\\\") and i + 1 < len(lines):
+                    while (len(val) - len(val.rstrip("\\"))) % 2 and i + 1 < len(lines):
                         i += 1
                         val = val[:-1] + lines[i].strip().rstrip("\r")
                     val = re.sub(r"\\u([0-9a-fA-F]{4})", lambda x: chr(int(x.group(1), 16)), val).replace("\\n", " ")

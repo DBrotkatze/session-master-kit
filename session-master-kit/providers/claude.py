@@ -10,13 +10,14 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import time
 
 from provider_base import Provider
 from smk import project
-from smk.base import reuse, side_files
+from smk.base import once, reuse, side_files
 from smk.session import identity
 from smk.providers.compact_advice import compact_advice as _compact_advice
 
@@ -160,7 +161,7 @@ class ClaudeProvider(Provider):
 	COMPACT_COMMAND = "/compact"
 	SELF_COMPACT = "mod"
 	SELF_COMPACT_REASON = ""
-	SELF_COMPACT_FILES = (("templates/compact-on-request", ".claude/skills/compact-on-request",
+	SELF_COMPACT_FILES = (("templates/smk-self-compact/compact-on-request", ".claude/skills/compact-on-request",
 	                       (".claude-plugin/plugin.json", "hooks/hooks.json", "hooks/register.ts", "tests/register.test.ts", "README.md")),)
 	MODEL_SWITCH_COMMAND = "/model"
 
@@ -330,7 +331,11 @@ class ClaudeProvider(Provider):
 		files = []
 		for folder in self._native_entries(root, directories=True):
 			sub = os.path.join(folder, "subagents")
-			if not os.path.islink(sub):
+			try:
+				real = stat.S_ISDIR(os.lstat(sub).st_mode)	# no link; most sessions have no such folder
+			except OSError:
+				real = False
+			if real:
 				files.extend((mt, path, os.path.basename(folder)) for mt, path in self._native_entries(sub) if mt >= now - 86400)
 			if len(files) >= 512:
 				break
@@ -405,22 +410,24 @@ class ClaudeProvider(Provider):
 
 	def _native_notices(self, path, wanted, chunk=1048576, limit=33554432):
 		"""Return {agent id: epoch of its task notification} for the WANTED ids ({id: last activity epoch}) found in the parent transcript
-		PATH. The file is read backwards in chunks, only down to the oldest last activity and at most LIMIT bytes; with a cache, only the
-		part appended since the previous call is read."""
-		cache = self.__dict__.setdefault("_notice_cache", {})
+		PATH. The file is read backwards in chunks, only down to the oldest last activity and at most LIMIT bytes, for each id only the part
+		that was not searched for it before; another, shorter or rewritten file is searched from its end again."""
+		cache = self.__dict__.setdefault("_notice_cache", {})	# path -> (file, size, time, {id: notice}, {id: searched up to}, last bytes)
 		found = {}
 		try:
 			with open(path, "rb") as stream:
-				end = stream.seek(0, 2)
-				seen_end, known = cache.get(path, (0, {}))
-				if seen_end > end:
-					seen_end, known = 0, {}
+				st = os.fstat(stream.fileno())
+				end, identity = st.st_size, (st.st_dev, st.st_ino)
+				before, size, changed, known, searched, last = cache.get(path, (None, 0, 0, {}, {}, b""))
+				stream.seek(max(0, min(size, end) - len(last)))
+				if before != identity or size > end or size == end and changed != st.st_mtime_ns or stream.read(len(last)) != last:
+					known, searched = {}, {}
 				found.update({k: v for k, v in known.items() if k in wanted})
 				todo = set(wanted) - set(found)
-				floor = min((wanted[k] for k in todo), default=0) - 120
+				first = min((searched.get(k, 0) for k in todo), default=end)
 				pos, tail, done = end, b"", end
-				while todo and pos > seen_end and end - pos < limit:
-					start = max(seen_end, pos - chunk)
+				while todo and pos > first and end - pos < limit:
+					start = max(first, pos - chunk)
 					stream.seek(start)
 					data = stream.read(pos - start) + tail
 					lines = data.split(b"\n")
@@ -428,7 +435,7 @@ class ClaudeProvider(Provider):
 						done = end - len(lines[-1])  # an unfinished last line is read again next time
 						lines = lines[:-1]
 					tail = b""
-					if start > seen_end:
+					if start > first:
 						tail, lines = lines[0], lines[1:]
 					pos = start
 					oldest = None
@@ -443,9 +450,14 @@ class ClaudeProvider(Provider):
 							if key in todo and note[2] in (b"completed", b"failed", b"killed", b"stopped"):
 								found[key] = stamp
 								todo.discard(key)
-					if oldest and oldest < floor:
+					left = [wanted[k] for k in todo if searched.get(k, 0) < pos]
+					if not left or oldest and oldest < min(left) - 120:
 						break
-				cache[path] = (done, {**known, **found})
+				stream.seek(max(0, end - 256))
+				cache.pop(path, None)
+				cache[path] = (identity, end, st.st_mtime_ns, {**known, **found}, {**searched, **dict.fromkeys(todo, done)}, stream.read(256))
+				for other in list(cache)[:-64]:
+					cache.pop(other, None)
 		except (OSError, ValueError):
 			return found
 		return found
@@ -510,7 +522,7 @@ class ClaudeProvider(Provider):
 				sid = os.path.basename(p)[:-6]
 				files = [(p, "session")] + self._agent_files(cdir, sid)
 				try:
-					mt = os.path.getmtime(p)
+					mt = once.stat(p).st_mtime
 				except OSError:
 					mt = 0
 				sessions.append({"provider": "claude", "sid": sid, "main_path": p, "mtime": mt, "files": files})
@@ -885,6 +897,70 @@ class ClaudeProvider(Provider):
 				note = native["recovered_note"]
 		return probe, note
 
+	log_kind = "claude"
+
+	def log_line(self, reader, raw, line):
+		"""Entries of one line of a session of this provider (log search)."""
+		h = reader.helpers
+		pending = reader.state.setdefault("pending", {})
+		# byte tests first: most lines (tool results, pictures, file contents) are never parsed
+		if b'"queued_command"' not in raw and b'"assistant"' not in raw and b'"user"' not in raw:
+			return
+		if (b'"tool_use_id"' in raw and b'"is_error":true' not in raw and b'"is_error": true' not in raw
+				and not any(i.encode() in raw for i in pending)):
+			return
+		if b'"assistant"' in raw and b'"text"' not in raw and b'"Bash"' not in raw and b'"tool_use_id"' not in raw:
+			return
+		o = h.load(raw)
+		t, cwd, ts, entry = o.get("type"), o.get("cwd") or "", o.get("timestamp"), o.get("entrypoint") or ""
+		if not reader.env.allowed(cwd):
+			reader.state["excluded"] = True
+			return
+		agent = entry in h.INTERACTIVE_OFF or bool(o.get("isSidechain")) or "/subagents/" in reader.path.replace(os.sep, "/")
+		msg = o.get("message") if isinstance(o.get("message"), dict) else {}
+		content = msg.get("content")
+		if t == "assistant" and isinstance(content, list):
+			for b in content:
+				if b.get("type") == "tool_use" and b.get("name") == "Bash":
+					cmd = str((b.get("input") or {}).get("command") or "")
+					ident = str(b.get("id"))
+					kept = reader.command(cmd, cwd, ident)
+					if kept is not None:
+						pending[ident] = [kept, bool(h.TESTCMD.search(cmd))]
+					while len(pending) > 20:
+						pending.pop(next(iter(pending)))
+			text = h.text_of(content)
+			if text.strip():
+				reader.add("agent" if agent else "master", ts, text, cwd, line)
+		elif t == "user":
+			results = [b for b in content if isinstance(b, dict) and b.get("type") == "tool_result"] if isinstance(content, list) else []
+			for b in results:
+				cmd, is_test = pending.pop(b.get("tool_use_id"), ["", False])
+				out = h.text_of(b.get("content"))
+				if b.get("is_error") or (is_test and h.TESTBAD.search(out)):
+					reader.failed(ts, cmd, out, cwd, line)
+			if results or o.get("isMeta") or o.get("isCompactSummary"):
+				return
+			text = h.text_of(content)
+			m = h.BRIEF.search(text[:400])
+			if m:
+				reader.take_job(m.group(1), cwd)
+				return
+			kind = (o.get("origin") or {}).get("kind")
+			if not agent and kind in (None, "human") and o.get("promptSource") != "system":
+				reader.add("author", ts, h.author_text(text), cwd, line)
+		elif t == "attachment":
+			a = o.get("attachment") or {}
+			if (a.get("type") == "queued_command" and a.get("commandMode") == "prompt" and not a.get("isMeta") and not agent
+					and (a.get("origin") or {}).get("kind") in (None, "human")):
+				reader.add("author", ts or a.get("timestamp"), h.author_text(h.text_of(a.get("prompt"))), cwd, line)
+
+	def log_sources(self):
+		"""Every transcript, those of sub-agents too ($CLAUDE_TRANSCRIPTS_DIR or <config dir>/projects)."""
+		folder = os.path.expanduser(os.environ.get("CLAUDE_TRANSCRIPTS_DIR")
+		                            or os.path.join(os.environ.get("CLAUDE_CONFIG_DIR") or "~/.claude", "projects"))
+		return [(p, "claude") for p in glob.glob(os.path.join(glob.escape(folder), "**", "*.jsonl"), recursive=True)]
+
 	def rate_limit_paths(self, now):
 		"""Return every Claude Code transcript (~/.claude/projects/*/*.jsonl; $CLAUDE_CONFIG_DIR overrides ~/.claude)."""
 		home = os.path.expanduser(os.environ.get("CLAUDE_CONFIG_DIR") or "~/.claude")
@@ -955,7 +1031,7 @@ class ClaudeProvider(Provider):
 		recent = []
 		for fp in candidates:
 			try:
-				mt = os.path.getmtime(fp)
+				mt = once.stat(fp).st_mtime
 				if mt >= cut:
 					recent.append((mt, fp))
 			except OSError:
@@ -1025,12 +1101,15 @@ class ClaudeProvider(Provider):
 				if d.get("type") == "assistant" and d.get("isApiErrorMessage") is not True and msg.get("model") != "<synthetic>":
 					usage = msg.get("usage")
 					if isinstance(usage, dict):
-						tok_sum = (
-							int(usage.get("input_tokens") or 0)
-							+ int(usage.get("output_tokens") or 0)
-							+ int(usage.get("cache_read_input_tokens") or 0)
-							+ int(usage.get("cache_creation_input_tokens") or 0)
-						)
+						try:
+							tok_sum = (
+								int(usage.get("input_tokens") or 0)
+								+ int(usage.get("output_tokens") or 0)
+								+ int(usage.get("cache_read_input_tokens") or 0)
+								+ int(usage.get("cache_creation_input_tokens") or 0)
+							)
+						except (TypeError, ValueError, OverflowError):	# a damaged count proves nothing
+							continue
 						if tok_sum > 0 and (latest_ok_ts is None or ts > latest_ok_ts):
 							latest_ok_ts = ts
 
@@ -1158,6 +1237,13 @@ class ClaudeProvider(Provider):
 				doc = {}
 			else:
 				windows = self._parse_usage_text(json.loads(proc.stdout).get("result"), now)
+		except Exception:
+			pass
+		try:	# statusline.py may have saved a newer reading meanwhile
+			with open(path, encoding="utf-8") as f:
+				newer = json.load(f)
+			if float(newer.get("fetched_at") or 0.0) > max(now, last):
+				doc, windows = newer, []
 		except Exception:
 			pass
 		if windows:
@@ -1308,7 +1394,7 @@ class ClaudeProvider(Provider):
 						if event["trigger"] == "manual" and row[1] in asked:
 							event["kind"] = "self" if asked[row[1]] else "manual"
 						events.append(event)
-				return events
+				return self.mark_self_compactions(events, log_path, session_id)
 		return super().compaction_events(project_dir, session_id, log_path=log_path)
 
 	def compaction_transcript(self, project_dirs, session_id):
@@ -1424,8 +1510,8 @@ class ClaudeProvider(Provider):
 			if not isinstance(r, dict) or r.get("type") != "assistant":
 				continue
 			m = r.get("message") or {}
-			u = m.get("usage")
-			if u:
+			u = m.get("usage") if isinstance(m, dict) else None
+			if isinstance(u, dict) and u:
 				yield (m.get("id"), r.get("timestamp"), u.get("input_tokens"), u.get("cache_creation_input_tokens"), u.get("output_tokens"),
 				       u.get("cache_read_input_tokens"), *self._priced(u, m.get("model")))
 

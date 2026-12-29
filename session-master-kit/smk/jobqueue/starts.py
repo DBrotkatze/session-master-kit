@@ -13,6 +13,7 @@ import time
 
 from smk.agents import chain
 from smk.agents import listening
+from smk.agents import reviewers
 from smk.agents import workdirs
 from smk.base import platform_compat as PC
 from smk.copies import patches
@@ -34,10 +35,6 @@ PLACE = store.PLACE
 KINDS = ("agent", "next")
 SWITCHED_OFF = "agent jobs in the queue are switched off in the settings"
 BLIND_SECONDS = 600	# a reading that is missing so long wakes the master once
-# posts of these senders are written by the kit: the word stop in them is no order
-KIT_SENDERS = ("agent-report", "dashboard", "maintenance", "master-hooks", "question-answer", "queue", "script-button", "services",
-               "smk-server", "speed-watch", "task-loop")
-STOP = chain._STOP
 _ANSWER = re.compile(r"\(?([a-z])\)?(?:[ \t.:]+(.*))?", re.S | re.I)
 _NAMED = re.compile(r"[`\"']((?:/)[^`\"'\n]+)[`\"']|(?<![\w.~:/$}>*-])(/[\w.@+-]+(?:/[\w.@+-]+)+)(/?[*?<{\[$]?)")
 _FILE = re.compile(r"[`\"']([^`\"'\n]+)[`\"']|(?<![\w.~:/\\$}>*-])((?:[A-Za-z]:[\\/]|/|\.[\\/])?[\w.@+-]+(?:[\\/][\w.@+-]+)+|[\w.@+-]*\.\w+)([\\/]?[*?<{\[$]?)")
@@ -92,7 +89,7 @@ class Facts:
 
 	def __init__(self, state, now=None):
 		self.state, self.now = state, now or time.time()
-		self._posts = self._unread = self._values = self._threads = None
+		self._posts = self._unread = self._values = self._threads = self._rows = self._by_agent = None
 
 	def values(self):
 		if self._values is None:
@@ -120,7 +117,13 @@ class Facts:
 		return self._unread
 
 	def entry(self, job):
-		return next((e for e in agent_asks.rows() if e.get("agent") == job), None)
+		rows = agent_asks.rows()	# a new list once the registry file changed
+		if rows is not self._rows:
+			self._rows, self._by_agent = rows, None
+			return next((e for e in rows if e.get("agent") == job), None)
+		if self._by_agent is None:	# asked again: one index instead of a search each time
+			self._by_agent = {e.get("agent"): e for e in reversed(rows)}
+		return self._by_agent.get(job)
 
 	def version(self):
 		return submod("ledger").host.up("kit_version")()
@@ -180,7 +183,7 @@ def _answer(values, number):
 				break
 		elif kind == "answer":
 			answer = str(turn.get("text") or "")
-		elif kind != "reply" or turn.get("ask"):
+		elif kind != "reply" and not turn.get("no_answer") or turn.get("ask"):
 			break	# asked again, or the author wrote more
 	return answer, prompt
 
@@ -199,20 +202,26 @@ def _question(ref, row, facts):
 	question = values.get(number)
 	if not question:
 		return "never", "%s is not in the ledger" % number
+	from smk.ledger import item_facts
 	if question.get("turn") == "closed":
-		submod("ledger")
-		from smk.ledger import item_facts
 		if item_facts.unanswered(facts.threads(), int(number[1:])):
 			return "never", "%s was closed without an answer" % number
 	answer, prompt = _answer(values, number)
+	# consent is not a wait: any other decision starts nothing, whatever was written after it, and no release makes it one
+	if (answer is not None or question.get("turn") == "closed") and item_facts.refused(facts.threads(), int(number[1:])):
+		return "never", "%s asks an approval and was not approved: reopen it, or give the condition again" % number
 	if answer is None:
 		if question.get("turn") == "closed":
 			return ("never", "%s was closed without an answer" % number) if want else ("ok", "")
 		return "wait", "waits for your answer to " + number
-	if not want or row["start"]["passed"].get(ref) == answer:
+	if row["start"]["passed"].get(ref) == answer:
 		return "ok", ""
-	choice = clean_choice(answer, prompt)
-	if choice is None:
+	if not want:
+		return "ok", ""
+	approval = (facts.threads().get(int(number[1:])) or {}).get("approval")
+	approved = approval and re.match(r"(?i)approved? ([A-C])(?: \([^\n]*\))?[.!]?[ \t]*(?:$|(\n\s*\S))", answer.strip())
+	choice = approved[1].lower() if approved else clean_choice(answer, prompt)
+	if choice is None or choice == want and approved and approved[2]:	# a note under another picture's approval does not make it this one's
 		return "ask", "the answer to %s has a remark: %s" % (number, " ".join(answer.split())[:80])
 	if choice == want:
 		return "ok", ""
@@ -486,13 +495,15 @@ def room(r, cfg, now):
 def provider_block(name, lock, kind, cfg):
 	"""Why no agent of the provider NAME may start now, from the saved numbers only, or None."""
 	quota = submod("provider_quota")
-	before, quota.CACHE_ONLY[0] = quota.CACHE_ONLY[0], True
 	try:
-		seen = quota.probe_provider_quota(name, state_dir=home.STATE, config=home.CONFIG)
+		pq = home.CONFIG.get("provider_quotas") if isinstance(home.CONFIG, dict) else None
+		budgets = pq.get("budgets") if isinstance(pq, dict) else None
+		# the used tokens decide only against a budget of this provider: without one they are not counted
+		counted = not isinstance(home.CONFIG, dict) or isinstance(budgets, dict) and str(name).strip().lower() in budgets
+		with quota.cache_only_here():	# not for the other threads of this process
+			seen = quota.probe_provider_quota(name, state_dir=home.STATE, config=home.CONFIG, _stats=None if counted else {})
 	except Exception:
 		seen = None	# no saved number does not block: the launcher asks the provider itself
-	finally:
-		quota.CACHE_ONLY[0] = before
 	ok, why = quota.provider_usable(name, home.STATE, home.CONFIG, master_provider=lock.get("provider"), quota=seen, kind=kind)
 	if not ok:
 		return why
@@ -500,6 +511,14 @@ def provider_block(name, lock, kind, cfg):
 	if left is not None and left <= cfg["min_quota_pct"]:
 		return "%s %g percent left, %g kept" % (name, left, cfg["min_quota_pct"])
 	return None
+
+
+def review_block(start, name):
+	"""Why the provider NAME may not run the review START, or None (also for every other job)."""
+	if not (start.get("review") or submod("agent_context").is_review(start["options"].get("kind"))):
+		return None
+	allowed = reviewers.reviewers()
+	return None if allowed is None or name in allowed else reviewers.refusal(name, allowed)
 
 
 # ---- the approval ----
@@ -572,7 +591,7 @@ def seen_master(lock=None, now=None):
 
 def resume(now=None):
 	"""At a claim: when the same name is back within RESUME_SECONDS, the agent rows which were free for it before stay free (rows held on
-	their own, the hold of all rows and stop orders stay). -> the numbers of the waiting rows which need a release for this master."""
+	their own, the hold of all rows stays). -> the numbers of the waiting rows which need a release for this master."""
 	lock, now = live_lock(), now or time.time()
 	if not lock:
 		return []
@@ -602,11 +621,6 @@ def lost_to_signal(row, code, why, gone, entry):
 	return code in LOST_CODES or rc in LOST_CODES or bool(gone and code is None and silent)
 
 
-def mark_since(state, newest):
-	"""A stop order of this installation counts from the post NEWEST."""
-	state.setdefault("agents_since_by", {})[home.STATE] = newest
-
-
 def hold_all(why, only_waiting=False):
 	"""Hold all agent rows. ONLY_WAITING: not when none waits. True when they are held now."""
 	if only_waiting:
@@ -626,14 +640,6 @@ def release_all(seen=None):
 	if seen:
 		done = PC.state_files().read_json(store.path(_released_name()), {}, dict)
 		store.write(_released_name(), {**done, **seen})
-
-
-def stop_post(state, facts):
-	"""The first post with the word stop since the rows were approved that is neither of an agent job nor of the kit, or None."""
-	jobs = {e.get("agent") for e in agent_asks.rows()}
-	since = state.get("agents_since_by", {}).get(home.STATE, state.get("agents_since", 0))
-	return next((p for p in facts.posts() if p.get("inbox_id", 0) > since and not p.get("run_id") and p.get("from") not in jobs
-	             and p.get("from") not in KIT_SENDERS and STOP.search(str(p.get("text") or ""))), None)
 
 
 # ---- the verdict on one row ----
@@ -756,7 +762,7 @@ def blocked(row, facts, cfg, look):
 		return "wait", "agent %s still runs" % start["job"]
 	if by_hand(row, facts):
 		return "tell", "held: agent %s was started by hand meanwhile" % start["job"]
-	whys = [look["provider"](name, start["options"].get("kind")) for name in start["providers"]]
+	whys = [review_block(start, name) or look["provider"](name, start["options"].get("kind")) for name in start["providers"]]
 	if all(whys):
 		return "wait", "; ".join(whys)
 	if look["room"]:

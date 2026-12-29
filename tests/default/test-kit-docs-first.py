@@ -3,9 +3,11 @@ or opened a document. The real hook of a copy of the kit in a temporary project.
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import sys
 import tempfile
+import time
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -52,9 +54,43 @@ class DocsFirst(unittest.TestCase):
 		"""An edit-tool write of PATH."""
 		return self.call("Write", {"file_path": str(self.root / path), "content": "x"}, **kw)
 
-	def shell(self, command, **kw):
-		"""A shell call."""
-		return self.call("Bash", {"command": command}, **kw)
+	def shell(self, command, completes=True, **kw):
+		"""A shell call; COMPLETES: a search in it that passed also ran to its end."""
+		refused = self.call("Bash", {"command": command}, **kw)
+		if completes and not refused and "search.py" in command:
+			named = re.search(r"--project[ =](\S+)", command)
+			key = named[1] if named else "home"
+			for one in ("home", "other") if key == "all" else (key,):
+				self.ran(one, "doc-search" if "doc-search" in command else "code-search")
+		return refused
+
+	def ran(self, key="home", tool="code-search", ok=True):
+		"""The row that a search tool records when its query has run."""
+		state = Path(self.project.env["CLAUDE_MASTER_DIR"])
+		state.mkdir(parents=True, exist_ok=True)
+		row = {"ts": time.time(), "tool": tool, "op": "q", "ok": ok, "project_id": key}
+		with open(state / "sqlite-metrics.jsonl", "a", encoding="utf-8") as stream:
+			stream.write(json.dumps(row) + "\n")
+
+	def test_a_search_counts_only_when_it_completed(self):
+		"""A started search, a failed one and one of another project free nothing."""
+		self.assertEqual(self.shell("python3 -I session-master-kit/code-search.py def x", completes=False), "")
+		self.assertIn("BLOCKED", self.write())
+		self.ran(ok=False)
+		self.ran("elsewhere")
+		self.assertIn("BLOCKED", self.write())
+		self.ran()
+		self.assertEqual(self.write(), "")
+
+	def test_the_search_tools_name_the_agent_job(self):
+		"""The row of a query holds the job that ran it, none without one."""
+		path = Path(self.project.env["CLAUDE_MASTER_DIR"]) / "sqlite-metrics.jsonl"
+		for script, words in (("doc-search.py", ("q", "x")), ("code-search.py", ("def", "x"))):
+			for env in ({"SMK_AGENT_JOB": "job-a"}, {}):
+				before = path.read_text(encoding="utf-8") if path.exists() else ""
+				tkit.run_script(str(self.kit / script), *words, env=dict(self.project.env, **env), cwd=str(self.root))
+				row = json.loads(path.read_text(encoding="utf-8")[len(before):].splitlines()[-1])
+				self.assertEqual((row["tool"] + ".py", row.get("agent")), (script, env.get("SMK_AGENT_JOB")))
 
 	def test_refused_without_a_search(self):
 		"""The planted breach: one line that names the rule and the search."""

@@ -56,7 +56,7 @@ with fx.Env(Q) as env:
 	small = until(lambda: "queue_waiter.py" in shown(done)[1])
 	ok(small, "the client that waits becomes the small waiter")
 	owner = store.job(store.load(), first)["waiter"]
-	ok(owner["pid"] == done.pid and Q.service._waiter_alive({"waiter": owner}), "the job still knows it as its waiter")
+	ok(owner["pid"] == done.pid and Q.service._waiter_alive({"id": first, "waiter": owner}), "the job still knows it as its waiter")
 
 	failed = client("wait", str(first))
 	until(lambda: "queue_waiter.py" in shown(failed)[1])
@@ -88,7 +88,7 @@ with fx.Env(Q) as env:
 
 	# no note was written (the job is gone, or a service of another version ended it): the waiter asks for one
 	gone = subprocess.run([sys.executable, "-I", "-S", os.path.join(Q.kit, "smk", "cli", "queue_waiter.py"), store.log_file(99), store.note_file(99),
-	                       "0", sys.executable, "-I", MASTER, "queue", "note", "99"], capture_output=True, text=True, timeout=30)
+	                       store.log_file(99) + ".beat-1", "0", sys.executable, "-I", MASTER, "queue", "note", "99"], capture_output=True, text=True, timeout=30)
 	ok(gone.returncode == 1 and "queue job 99 is not in the queue" in gone.stderr, "a job that is gone ends the wait")
 print("FAILS: %d" % tkit.failures())
 sys.exit(1 if tkit.failures() else 0)

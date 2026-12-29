@@ -53,6 +53,8 @@ kit-folder file wins per key), see INSTRUCTIONS.md.
 	"agent-done": """  python3 -I session-master-kit/master.py agent-done AGENT [--force] [--run-id ID] [--tokens N --model M --kind K] [--task N[,N]] [--seconds S | --duration-ms MS] [--result good|fixed|partial|bad] [--rework N] [--note TEXT]
                                                  [--files F --plus P --minus M --assets A]   # finished (+ token ledger line;
                                                  # 10.2.0: + "tokens" events (tokens, time, model id) of the linked tasks, split evenly)""",
+	"finish": """  python3 -I session-master-kit/master.py finish JOB --patch FILE [--result TEXT]   # master, after the install:
+	                                                 # the project's finish_steps, agent-done and, with --result, t-done""",
 	"models": """  python3 -I session-master-kit/master.py models [--kind K] [--json]   # agent results by provider, model and kind, with medians and recent notes""",
 	"tokens": """  python3 -I session-master-kit/master.py tokens [--days D]   # token ledger: per kind/model totals, biggest agents (10.2.0: + per task)""",
 	"procs": """  python3 -I session-master-kit/master.py procs [--all] # registered processes + agents: owner, state, what, log tail""",
@@ -67,7 +69,7 @@ kit-folder file wins per key), see INSTRUCTIONS.md.
                                                # (several projects: the demos of the project of the working folder; from the home: of every project)
                                                # (9.3.0: the watcher runs DETACHED, own log; a COMMAND starting with "-" is refused)""",
 	"after-demo-list": """python3 -I session-master-kit/master.py after-demo-list | after-demo-clear | demo-open [--any]   # demo-open: exit 0 while a demo is open, projects as for after-demo""",
-	"q-add": """python3 -I session-master-kit/master.py q-add --title T [--newlines] [--topic LABEL [--new-topic]] [--approval [--all-pictures]] [--picture PATH ...] [--board B] [--where "x,y"] [--asked D] [--default a|TEXT] [--supersedes N] "QUESTION"   # docs/open-questions.md; 9.9.0: label each option (a), (b), … on its own line. --newlines expands \\n in the question; --supersedes N closes Q N as superseded
+	"q-add": """python3 -I session-master-kit/master.py q-add --title T [--newlines] [--topic LABEL [--new-topic]] [--approval [--all-pictures]] [--picture PATH ...] [--board B] [--where "x,y"] [--asked D] [--default a|TEXT] [--supersedes N] [--no-answer-needed] "QUESTION"   # a question offers two or more real one-click choices as (a) (b), or none; a confirmation or status update takes --no-answer-needed; docs/open-questions.md; 9.9.0: label each option (a), (b), … on its own line. --newlines expands \\n in the question; --supersedes N closes Q N as superseded
   Topic: REUSE a topic of the project (q-topic lists them); --new-topic only when none fits, never to reword one""",
 	"q-picture": """python3 -I session-master-kit/master.py q-picture N PATH [PATH ...]  # attach pictures to an open question without sending a notification""",
 	"q-edit": """python3 -I session-master-kit/master.py q-edit N [--newlines] [--title T] [--default D] [--project NAME] [--text "QUESTION"] [--picture PATH ...] [--add-picture PATH ...]  # edit supplied fields of an open question; --picture replaces its pictures, --add-picture adds; both count as new in this round""",
@@ -75,9 +77,9 @@ kit-folder file wins per key), see INSTRUCTIONS.md.
                                                # q-list shows unhandled answers; use q-handled after acting on them
                                                # q-promises [--project NAME]: questions whose announced message no open task will send""",
 	"q-handled": """python3 -I session-master-kit/master.py q-handled N[,N] [NOTE]   # acknowledge answers after acting on them; q-reply, q-write, q-reopen, q-handled, q-done and q-edit --text print and refuse (exit 1) an author message this session was not shown yet""",
-	"q-reply": """python3 -I session-master-kit/master.py q-reply N [--newlines] [--project NAME] [--ask [--default a|TEXT]] [--picture PATH ...] "RESPONSE"  # --note: a plain message, the state stays (also answered and closed questions); --task links the tasks whose completion adds a message; --ask waits for the author's answer; --picture names pictures new in this round""",
-	"q-reopen": """python3 -I session-master-kit/master.py q-reopen N [--newlines] [--default a|TEXT] [--picture PATH ...] ["MORE DETAILS?"]  # ask the author again on the same number; --picture names pictures new in this round""",
-	"q-write": """python3 -I session-master-kit/master.py q-write N [--replace] [--note] [--task N[,N]] [--newlines] [--ask] [--default a|TEXT] [--picture PATH ...] [--project NAME] [--] "TEXT"  # one command to write into a question: reply when the author wrote last, reopen when answered or closed, edit while it waits for the author (only with --replace); prints the action it took""",
+	"q-reply": """python3 -I session-master-kit/master.py q-reply N [--newlines] [--project NAME] [--ask [--default a|TEXT]] [--picture PATH ...] [--clear-buttons] [--no-button-check WHY] [--no-answer-needed] "RESPONSE"  # --ask needs two or more real choices or none; --no-answer-needed: a confirmation or status update; --note: a plain message, the state stays (also answered and closed questions); --task links the tasks whose completion adds a message; --ask waits for the author's answer; --picture names pictures new in this round""",
+	"q-reopen": """python3 -I session-master-kit/master.py q-reopen N [--newlines] [--default a|TEXT] [--no-answer-needed] [--picture PATH ...] ["MORE DETAILS?"]  # two or more real choices or none, or --no-answer-needed; ask the author again on the same number; --picture names pictures new in this round""",
+	"q-write": """python3 -I session-master-kit/master.py q-write N [--replace] [--note] [--task N[,N]] [--newlines] [--ask] [--default a|TEXT] [--picture PATH ...] [--project NAME] [--clear-buttons] [--no-button-check WHY] [--no-answer-needed] [--] "TEXT"  # to be answered: two or more real choices or none; a confirmation or status update: --no-answer-needed; one command to write into a question: reply when the author wrote last, reopen when answered or closed, edit while it waits for the author (only with --replace); prints the action it took""",
 	"q-action": """python3 -I session-master-kit/master.py q-action N (--clear | --action 'LABEL' SCRIPT [ARGS...] [--action ...])   # master-only: the script buttons of a question in the dashboard; also as `--action ...` at the end of q-add and q-write
                                                # replaces the whole list. Stored: label, script path, arguments, SHA-256 of the script (bash, sh or Python, inside the question's project or the state folder, at most 100 kB; a changed script is refused until attached again)
                                                # the page runs it (one run at a time, Stop button); at its end one post from script-button and one line in the question's chat""",
@@ -164,7 +166,9 @@ python3 -I session-master-kit/master.py archive --orphaned-before YYYY-MM-DD [--
                                                # built-in MCP server switches (--only windows,output-style,builtin-mcp picks items); `--history [N] [--provider P]` prints the compactions per kind and the trend""",
 	"self-compact": """python3 -I session-master-kit/master.py self-compact --provider NAME --session ID [--tokens N | --done | --failed TEXT]
                                                # used by the Stop hook (Codex), the OpenCode plugin and the Copilot extension""",
-	"self-compaction": """python3 -I session-master-kit/master.py self-compaction   # "on" or "off": the dashboard's "Self-compaction" switch (Context window panel), on unless switched off""",
+	"self-compaction": """python3 -I session-master-kit/master.py self-compaction   # "on" or "off": the dashboard's "Self-compaction" switch (Context window panel), on unless switched off
+# the prompt cache lasts 60 minutes: 50 quiet minutes are 10 minutes before it ends
+python3 -I session-master-kit/master.py self-compaction --safety-net --session ID   # quiet seconds and smallest context of the compaction before the cache runs out, or "off\"""",
 	"compact-ready": """python3 -I session-master-kit/master.py compact-ready [--json] [--self] [--transcript FILE]   # 10.10.0: READY / DEFERRED + reasons (running agents or processes,
                                                # unread inbox, stale handover, git merge in progress, recent activity) for the hard-limit compaction""",
 	"copy": """python3 -I session-master-kit/master.py copy JOB [--source DIR] [--dest DIR] | copies [--overlap]   # 10.10.0: own local copy per agent (any
@@ -222,7 +226,7 @@ python3 -I session-master-kit/master.py gate --person NAME         # started by 
 	"sweep-work": """python3 -I session-master-kit/master.py sweep-work [--dry-run] [--grace-hours H] [--audit | --disposable | --dedupe]
                                                # removes work folders and project copies of finished agents (also at agent-done and once per
                                                # interval by the master's task loop); --dry-run lists every folder with size and reason;
-                                               # config "work_sweep": enabled, interval_hours (24), grace_hours (24), per_round (25); master-only unless --dry-run""",
+                                               # config "work_sweep": enabled (default false), interval_hours (24), grace_hours (24), per_round (25); master-only unless --dry-run""",
 	"results": """python3 -I session-master-kit/master.py results [JOB] [--run N]     # list saved job results and dated runs, or show one run""",
 	"recurring": """python3 -I session-master-kit/master.py recurring [list] | recurring dry-run [ID] | recurring run ID
                                                # opt-in recurring tasks of the task loop (config task_loop.recurring: id, every_hours (at least 0.0833 = 5 minutes,

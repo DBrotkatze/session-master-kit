@@ -167,12 +167,15 @@ def _master_close(e):
 	return e.get("event") == "close" and _master_closure(e)
 
 
-def report_data(lo, hi, overlap=False, events=None, stats_rows=None, own=None):
+def report_data(lo, hi, overlap=False, events=None, stats_rows=None, own=None, providers_only=False):
 	"""All report numbers of the window [lo, hi) (epoch seconds) as {section: {metric: {label: value}}} + rates + overview.
 
 	With overlap, count the whole transcript run when it overlaps the window.
 	The dashboard can supply task events with reconciled tokens and its current stats rows. OWN collects, per category, the tokens
-	of the task events that no run produced."""
+	of the task events that no run produced.
+
+	PROVIDERS_ONLY, for the two dashboard windows: only the provider section and the counts, tokens, cost and unpriced names of the
+	overview are filled; no agent run is read and no target is unpacked."""
 	inw = lambda t: t is not None and lo <= t < hi
 	num = M._num	# one facade lookup instead of one per number
 	evs = events if events is not None else (M.ledger_events(False) if os.path.exists(M.ledger_path()) else [])
@@ -241,7 +244,7 @@ def report_data(lo, hi, overlap=False, events=None, stats_rows=None, own=None):
 			add("category", "usd", cat(n), num(e.get("usd")))
 	undated = sum(1 for e in evs if e.get("kind") in ("t", "q") and not e.get("imported") and timefmt.parse_local(e.get("ts")) is None
 	              and e.get("event") in ("add", "done", "reopen", "tokens", "spend", "answer", "superseded"))	# records no window can hold
-	for r in _jsonl(M.LEDGER):	# token ledger: agents
+	for r in ([] if providers_only else _jsonl(M.LEDGER)):	# token ledger: agents
 		if not inw(timefmt.parse_local(r.get("time"))):
 			undated += timefmt.parse_local(r.get("time")) is None
 			continue
@@ -270,7 +273,7 @@ def report_data(lo, hi, overlap=False, events=None, stats_rows=None, own=None):
 		ov["rereads"] += sum(max(int(num(c)) - 1, 0) for c in (r.get("reread") or {}).values())
 		for pth, c in (r.get("reread") or {}).items():	# files read again (count - 1 extra reads)
 			ov["reread_files"][pth] = ov["reread_files"].get(pth, 0) + max(int(num(c)) - 1, 0)
-		for b in reuse.field(r, "targets") or []:	# largest single command / tool outputs
+		for b in [] if providers_only else reuse.field(r, "targets") or []:	# largest single command / tool outputs
 			if b.get("result_tokens"):
 				k = f"{b.get('tool')}: {str(b.get('what'))[:70]}"
 				ov["outputs"][k] = max(ov["outputs"].get(k, 0), int(num(b.get("result_tokens"))))
@@ -288,6 +291,8 @@ def report_data(lo, hi, overlap=False, events=None, stats_rows=None, own=None):
 		add("provider", "time", prov, int(num(r.get("duration_s"))))
 		add("provider", "usd", prov, row_usd)
 		add("provider", "count", prov, 1)
+		if providers_only:
+			continue
 		if r.get("base_context"):
 			ov["base"].append(int(r["base_context"]))
 			ov["base_x_req"] += int(r["base_context"]) * int(num(r.get("requests")))
@@ -316,6 +321,8 @@ def report_data(lo, hi, overlap=False, events=None, stats_rows=None, own=None):
 			k = f"{b.get('tool')}: {str(b.get('what'))[:70]}"
 			add("file", "tokens", k, int(num(b.get("cost_weight"))))
 			add("file", "time", k, num(b.get("seconds")))
+	if providers_only:
+		return sec, {}, ov
 	# questions: provenance counts, answer types; tasks: rework, waits
 	rates = {"closed": 0, "reworked": 0, "rework_events": 0, "answers": 0, "default_ok": 0, "wait": 0, "work": sum(sec["task"]["time"].values()),
 	         "q_waits": [], "q_open": 0, "undated": undated, "outcomes": {}, "closed_reopened": 0, "reopened": 0, "reopened_open": 0,
@@ -625,6 +632,12 @@ def size_band(seconds):
 	return next(label for limit, label in SIZE_BANDS if limit is None or seconds < limit)
 
 
+def _revision(path):
+	"""What changes when the file at PATH is written or replaced, also with its old time kept."""
+	st = os.stat(path)
+	return st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino
+
+
 def estimate_rows(lo=0):
 	"""[(task id, category, size band, first estimate s, actual s)] of finished tasks (state done) that have both: the FIRST estimate
 	(initial_est_seconds) and recorded active time (accumulated_seconds)."""
@@ -632,9 +645,10 @@ def estimate_rows(lo=0):
 	from smk.ledger import progress
 	if not os.path.isfile(path):
 		return []
-	key = (path, os.stat(path).st_mtime_ns, lo)
-	if key in _EST_CACHE:
-		return _EST_CACHE[key]
+	key = (path, _revision(path), lo)
+	hit = _EST_CACHE.get(key)	# one look: another thread may clear the cache at any time
+	if hit is not None:
+		return hit
 	state = progress.load()
 	rows = []
 	for r in progress.rows(state):
@@ -707,9 +721,10 @@ def active_rows():
 	from smk.ledger import progress
 	if not os.path.isfile(path):
 		return []
-	key = (path, os.stat(path).st_mtime_ns)
-	if key in _ACTIVE_CACHE:
-		return _ACTIVE_CACHE[key]
+	key = (path, _revision(path))
+	hit = _ACTIVE_CACHE.get(key)
+	if hit is not None:
+		return hit
 	rows = active_rows_from(progress.load())
 	_ACTIVE_CACHE.clear()
 	_ACTIVE_CACHE[key] = rows

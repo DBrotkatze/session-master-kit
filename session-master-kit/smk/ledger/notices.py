@@ -156,9 +156,10 @@ def for_events(old, evs):
 		if ev.get("kind") == "t" and ev.get("event") == "link" and ev.get("answers"):
 			only.setdefault(int(ev["id"]), set()).update(_numbers(ev["q"]))
 	if only:
-		finished, last = completed(old), {}
+		last = {}
+		wanted = only.keys() & completed(old).keys()
 		for ev in old:
-			if ev.get("kind") == "t" and ev.get("event") in (*_COMPLETING, "release") and int(ev["id"]) in set(only) & set(finished):
+			if ev.get("kind") == "t" and ev.get("event") in (*_COMPLETING, "release") and int(ev["id"]) in wanted:
 				if ev["event"] == "release":
 					released.add(int(ev["id"]))
 				else:
@@ -213,8 +214,7 @@ def _linked(n, tasks):
 	for t in tasks:
 		print(f"T{t} linked to Q{n}")
 	if tasks:
-		views.write_view("t")
-		views.write_view("q")
+		views.write_view("q", "t")	# one refresh: the task list needs the replayed questions
 
 
 def _results(events, n, tasks):
@@ -264,9 +264,9 @@ def q_promises(project=None):
 	print(f"{count} question(s) with an open promise")
 
 
-def q_message(n, text, tasks=()):
+def q_message(n, text, tasks=(), also=()):
 	"""Write TEXT into question N as a plain message: unread for the author, the turn and an open choice stay as they are. The links to
-	TASKS are part of the same write."""
+	TASKS and the events ALSO are part of the same write."""
 	if not text.strip() or len(text) > 4000 or "\0" in text:
 		raise KitError("A message needs 1 to 4000 characters.")
 	seen.refuse([n])
@@ -276,9 +276,16 @@ def q_message(n, text, tasks=()):
 	if any(m.get("notice") and m["text"] == text for m in thread["messages"]):
 		raise KitError(f"Q{n} already has this message; nothing written")
 	key = "N-" + hashlib.sha256(text.encode()).hexdigest()[:10]
-	from smk.ledger import append, views	# append imports this module
-	append.ledger_append([{"kind": "q", "id": n, "event": "notice", "key": key, "text": text}, *_link_events(n, tasks)])
-	views.write_view("q")
+	from smk.ledger import append, places, revisions, views	# append imports this module
+
+	def unsaved():
+		"""Another writer can have saved the same message since the look above; checked under the ledger lock."""
+		if f"Q{n}/notice/{key}" in revisions.load(places.ledger_path()).values:
+			raise KitError(f"Q{n} already has this message; nothing written")
+
+	append.ledger_append([{"kind": "q", "id": n, "event": "notice", "key": key, "text": text}, *_link_events(n, tasks), *also], condition=unsaved)
+	if not tasks:	# else the links refresh it with the task list
+		views.write_view("q")
 	print(f"Q{n} saved (state unchanged)")
 	_linked(n, tasks)
 	_warn(n, text, tasks)

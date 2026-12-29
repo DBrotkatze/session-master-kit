@@ -4,6 +4,7 @@ import os
 import re
 import sys
 from smk.base import bounds
+from smk.base import once
 from smk.base.errors import KitError
 from smk.base import timefmt
 from smk.base import platform_compat as PC
@@ -102,7 +103,11 @@ def tokens_saved(new, evs, agent, model, model_id, agent_kind, note, run_id):
 	"""Refresh task totals and notify plugins after the charge has been committed."""
 	k = len(new)
 	views.write_view("t")
-	summ = token_sums.task_token_summary(store.ledger_events(False))
+	events = store.ledger_events(False)
+	if not once.reading():	# else the whole summary is kept already
+		charged = {str(ev["id"]) for ev in new}
+		events = [e for e in events if e.get("event") == "tokens" and str(e.get("id")) in charged]
+	summ = token_sums.task_token_summary(events)
 	titles = {int(e["id"]): e.get("title", "") for e in evs if e.get("kind") == "t" and e.get("event") == "add" and str(e.get("id")).isdigit()}
 	for ev in new:
 		n = ev["id"]
@@ -316,8 +321,9 @@ def project_cmd(cmd, args):
 	return ids
 
 
-def item_reopen(kind, n, reason=None, note=None, text=None, default=None, pictures=()):
-	"""Reopen an item, optionally recording a new question and default or a task rework reason and note."""
+def item_reopen(kind, n, reason=None, note=None, text=None, default=None, pictures=(), no_answer=False, also=()):
+	"""Reopen an item, optionally recording a new question and default or a task rework reason and note. ALSO: further events of the item for
+	the same write."""
 	if not places.ledger_mode():
 		raise KitError("reopen needs the ledger: run `master.py ledger-import` first")
 	if kind == "q":
@@ -326,7 +332,7 @@ def item_reopen(kind, n, reason=None, note=None, text=None, default=None, pictur
 	opn, closed = replay.ledger_replay(kind, evs)
 	pat = "### %s%d " % (kind.upper(), n)
 	thread = replay.question_threads(evs).get(n) if kind == "q" else None
-	author_chat = thread and thread["chat"] and thread["turn"] in ("answered", "closed")
+	author_chat = thread and (thread["chat"] or thread.get("info")) and thread["turn"] in ("answered", "closed")
 	if not author_chat and not any(b.startswith(pat) for b in closed):
 		raise KitError(f"{kind.upper()}{n} is not closed (nothing to reopen)" + (f"; master.py q-write {n} \"TEXT\" picks the action the question allows" if kind == "q" else ""))
 	ev = {"kind": kind, "id": n, "event": "reopen", "date": timefmt.format_local(fmt="%Y-%m-%d")}
@@ -339,10 +345,12 @@ def item_reopen(kind, n, reason=None, note=None, text=None, default=None, pictur
 			raise KitError("A message needs 1 to 4000 characters.")
 		ev["text"] = text
 		replay._set_prompt_default(ev, default)
+	if no_answer:
+		ev["no_answer"] = True
 	if pictures and kind == "q":
 		ev["pictures"] = chat._event_pictures(n, pictures)
 	ev.update({k: v for k, v in (("reason", reason), ("note", note)) if v})
-	append.ledger_append([ev])
+	append.ledger_append([ev, *also])
 	views.write_view(kind)
 	if kind == "t":
 		host.up("plugin_event")("ledger_event", kind=kind, id=n, type="reopen", fields=json.dumps({"note": note or ""}),

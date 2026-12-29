@@ -55,7 +55,7 @@ if not os.path.isfile(path):
 	sys.exit(0)
 lines = open(path, encoding="utf-8", errors="replace").read().split("\n")
 if "--all" in sys.argv:
-	print("\n".join(lines))
+	sys.stdout.write("\n".join(lines))
 	sys.exit(0)
 items = []
 for l in lines:
@@ -79,8 +79,6 @@ def flush_done():
 for kind, ls in items:
 	if kind == "head":
 		flush_done()
-		out.extend(ls)
-		continue
 	keep, last_audit, in_audit = [], None, False
 	for l in ls:
 		if audit_re.match(l):
@@ -91,8 +89,8 @@ for kind, ls in items:
 		else:
 			in_audit = False
 			keep.append(l)
-	if last_audit and re.match(r"AUDIT\s+[\d-]+:\s*(done|closed)\b", last_audit, re.I):
-		done.append(keep[0].lstrip("- ").strip()[:70])
+	if kind == "item" and last_audit and re.match(r"AUDIT\s+[\d-]+:\s*(done|closed)\b", last_audit, re.I):
+		done.append((keep or ["(no title)"])[0].lstrip("- ").strip()[:70])
 	else:
 		flush_done()
 		out.extend(keep)

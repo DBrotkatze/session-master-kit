@@ -6,23 +6,30 @@ A lookup counts for the project it was made for: `--project KEY` of a search, el
 document that was read; `--project all` for every one. What frees an agent: a search or a read of docs/ in a shell command (noted here when the call passes), or a Read / Grep of docs/ found in
 the agent's own transcript (looked up only when it would be refused). One empty file per agent in <state folder>/docs-first keeps the
 answer, so it survives a compaction and a resumed session. A call is refused only after a file proved that this note can be saved; no link
-is followed when writing. A search counts when it is run, whatever it finds. The caller lets the call go on
+is followed when writing. A search counts once it has completed (a row of the tools in
+sqlite-metrics.jsonl since the call, not one of another agent job), whatever it finds; whether it was about the change stays a matter of judgement. The caller lets the call go on
 when this check raises (INSTRUCTIONS.md "When a safety check cannot run")."""
 import hashlib
+import json
 import os
 import re
 import shlex
 
 from smk.base import platform_compat as PC
+from smk.base import search_ops
 from smk.project import folders
 from smk.session import agent_commands, home, shell_commands, write_places
 
 CODE_FILE = re.compile(r"(?:\.(?:java|kt|scala|sbt|py|pyw|sh|bash|zsh|command|js|mjs|cjs|ts|jsx|tsx|vue|svelte|html?|css|scss|xml|properties|sql"
                        r"|c|h|cc|cpp|hpp|cs|go|rs|rb|php|pl|ps1|bat|cmd|swift|gd|lua|dart|gradle)|(?:^|/)(?:Makefile|Dockerfile))$", re.I)
 SEARCH_TOOLS = ("doc-search.py", "code-search.py")
-QUERIES = {"q", "section", "outline", "def", "callers", "uses", "refs", "hier"}	# not `index` and not help
+QUERIES = {*search_ops.CODE, *search_ops.DOCS}	# not `index` and not help
 READERS = {"cat", "head", "tail", "sed", "awk", "nl", "less", "more", "bat", "grep", "egrep", "fgrep", "rg"}
 FOLDER = "docs-first"	# in the state folder
+PENDING = ".asked"	# behind a note: a search was started; its time
+ROUNDING = 0.02	# seconds the clock of a file time may be ahead of the saved end of a search
+DISORDER = 60	# seconds a row may stand behind the rows of later searches: longer than a search waits for the file
+METRICS = "sqlite-metrics.jsonl"	# in the state folder: one row for every query that the search tools ran
 # Which words of a reading command are files. PATTERNS take a pattern or script as their first operand; FLAGS are their options without a
 # value; VALUES the options that take the next word. Every other short option of a pattern program leaves the files unknown.
 PATTERNS = {"grep", "egrep", "fgrep", "rg", "sed", "awk"}
@@ -54,6 +61,9 @@ def refusal(P, data, edit_paths, cwd, scratch, indexes):
 		command = str((data.get("tool_input") or {}).get("command", "")).replace("\0", "")
 		commands = shell_commands.read(command, cwd, os.environ)
 		paths = [shell_commands.plain(w.path) for w in write_places.shell_writes(commands)]
+	if os.path.lexists(marker + PENDING) and _completed(marker, "all"):
+		_mark(marker)
+		return None
 	code = [p for p in paths if p and _is_project_code(p) and not _in_work(p) and not scratch(p)]
 	missing = []	# (project, its note, one of its files) of the changed code without a look-up
 	for path in code:
@@ -66,12 +76,15 @@ def refusal(P, data, edit_paths, cwd, scratch, indexes):
 	if not missing:
 		if not code:
 			for command in commands:
-				for key in _looked_up(command, cwd):
-					_mark(marker if key == "all" else "%s-%s" % (marker, key))
+				searched, read_keys = _looked_up(command, cwd)
+				for key in read_keys:
+					_mark("%s-%s" % (marker, key))
+				for key in searched:	# it counts once the search has completed
+					_pend(marker, key)
 		return None
 	read = _read_before(P, transcript, native)
 	for key, note, path in missing:
-		if key in read:
+		if key in read or _completed(marker, key):
 			_mark(note)
 			continue
 		probe = "%s.%d" % (note, os.getpid())
@@ -79,6 +92,54 @@ def refusal(P, data, edit_paths, cwd, scratch, indexes):
 		os.remove(probe)
 		return _message(_search_dir(path), indexes, key)
 	return None
+
+
+def _note(marker, key):
+	"""The record of the project KEY ("all": every one) beside MARKER."""
+	return marker if key == "all" else "%s-%s" % (marker, key)
+
+
+def _pend(marker, key):
+	"""Note that a search for KEY ("all": every project) was started now: the time of a file. An earlier one that has completed is kept as
+	the answer first, so that a later one which fails does not take it away."""
+	note = _note(marker, key)
+	if os.path.exists(note):
+		return
+	path = note + PENDING
+	if os.path.lexists(path) and _completed(marker, key):
+		_mark(note)
+		return
+	try:
+		if not os.path.lexists(path):
+			_create(path)
+		elif not os.path.islink(path):
+			os.utime(path)
+	except OSError:
+		pass
+
+
+def _completed(marker, key):
+	"""True when a search noted as started for KEY ("all": every project) has completed since: the search tools record each query
+	that ran, with its end and the agent job that ran it, in sqlite-metrics.jsonl of the state folder. Parallel searches can save their
+	rows in another order than they ended."""
+	job = os.environ.get("SMK_AGENT_JOB")
+	try:
+		since = os.stat(_note(marker, key) + PENDING).st_mtime - ROUNDING
+		with open(os.path.join(home.STATE, METRICS), encoding="utf-8", errors="replace") as stream:
+			lines = stream.readlines()
+	except OSError:
+		return False
+	for line in reversed(lines):
+		try:
+			row = json.loads(line)
+			if row["ts"] < since - DISORDER:
+				return False
+			if row["ts"] >= since and row.get("agent") in (None, job) and row["ok"] is True and row["op"] in QUERIES and row["tool"] + ".py" in SEARCH_TOOLS \
+			   and (key == "all" or row.get("project_id", "home") == key):
+				return True
+		except (ValueError, KeyError, TypeError):
+			continue
+	return False
 
 
 def _project(path):
@@ -160,24 +221,25 @@ def _is_document(path):
 
 
 def _looked_up(command, cwd):
-	"""The project keys that the shell COMMAND looks up: by a query of a search tool or by reading a document. "all": every one."""
+	"""(the project keys that the shell COMMAND asks a search tool about, "all": every one; those of the documents it reads)."""
 	words = [shell_commands.plain(w) for w in command.words]
 	if command.remote or not words:
-		return set()
+		return set(), set()
 	program = os.path.basename(words[0])
 	base = command.cwd and shell_commands.plain(command.cwd) or cwd
 	at = next((i for i, w in enumerate(words) if os.path.basename(w) in SEARCH_TOOLS), None)
 	if at is not None and (at == 0 or program.lower().startswith("py")):
 		rest = words[at + 1:]
-		if not QUERIES & set(rest) or "--help" in rest or "-h" in rest:
-			return set()
+		tool = os.path.join(base, os.path.expanduser(words[at]))
+		if not QUERIES & set(rest) or "--help" in rest or "-h" in rest or not os.path.isfile(tool):
+			return set(), set()
 		named = [w.split("=", 1)[1] for w in rest if w.startswith("--project=")]
 		named += [rest[i + 1] for i, w in enumerate(rest[:-1]) if w == "--project"]
 		projects = home.PROJECTS
-		return {named[-1] if named else projects and (projects.selected or projects.of(base)) or "home"}
+		return {named[-1] if named else projects and (projects.selected or projects.of(base)) or "home"}, set()
 	files = [*_operands(program, words[1:]), shell_commands.plain(command.reads)] if program in READERS else []
 	found = [os.path.join(base, os.path.expanduser(w)) for w in files if w]
-	return {_project(path) for path in found if _is_document(path)}
+	return set(), {_project(path) for path in found if _is_document(path)}
 
 
 def _operands(program, args):

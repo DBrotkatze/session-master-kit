@@ -176,12 +176,14 @@ def of(config, home):
 
 
 def _set_field(text, key, value):
-	"""TEXT (a JSON5 object) with the top-level field KEY set to VALUE; everything outside that value stays as it is."""
+	"""TEXT (a JSON5 object) with the top-level field KEY set to VALUE; everything outside that value stays as it is.
+	A field that stands there twice is changed at its last place, the one every reader takes."""
 	bom = "\ufeff" if text.startswith("\ufeff") else ""
 	parser = config_mod._Json5Parser(text)
 	body = parser.s
 	parser.ws()
 	parser.i += 1	# the opening brace of an object that was parsed before
+	place = None
 	while True:
 		parser.ws()
 		if body[parser.i] == "}":
@@ -193,14 +195,17 @@ def _set_field(text, key, value):
 		start = parser.i
 		parser.value()
 		if found == key:
-			line = body[body.rfind("\n", 0, start) + 1:start]
-			indent = line[:len(line) - len(line.lstrip(" \t"))]
-			newline = "\r\n" if "\r\n" in body else "\n"
-			dumped = json.dumps(value, ensure_ascii=False, indent="\t" if "\t" in indent else 2).replace("\n", newline + indent)
-			return bom + body[:start] + dumped + body[parser.i:]
+			place = start, parser.i
 		parser.ws()
 		if body[parser.i] == ",":
 			parser.i += 1
+	if place:
+		start, end = place
+		line = body[body.rfind("\n", 0, start) + 1:start]
+		indent = line[:len(line) - len(line.lstrip(" \t"))]
+		newline = "\r\n" if "\r\n" in body else "\n"
+		dumped = json.dumps(value, ensure_ascii=False, indent="\t" if "\t" in indent else 2).replace("\n", newline + indent)
+		return bom + body[:start] + dumped + body[end:]
 	return config_mod.insert_first_field(text, config_mod.json5_loads(body), key, value)
 
 

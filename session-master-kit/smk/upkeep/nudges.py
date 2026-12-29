@@ -206,10 +206,11 @@ def effective_config(config, settings):
 	if not any(k.startswith("task:") for d in (loop.get("nudges"), settings.get("task_loop_nudges")) for k in _mapping(d)):
 		return config
 	by_id = {r["id"]: r for r in rows(config, settings)}
-	entries = []
+	entries, seen = [], set()
 	for i, raw in enumerate(loop["recurring"]):
 		entry, _ = recurring_nudges._entry(raw, i)
-		if entry:
+		if entry and entry["id"] not in seen:	# the edited fields belong to the first entry of an id; the reader leaves a second one out
+			seen.add(entry["id"])
 			row = by_id.get("task:" + entry["id"])
 			if not row:
 				continue

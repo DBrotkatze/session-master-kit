@@ -336,7 +336,8 @@ def agent_context_ceiling(config, model=None, provider=None, asked=0):
 def brief_context_limit(text):
 	"""Recover an assigned limit from the generated CONTEXT line, leaving default limits unset."""
 	match = BRIEF_CONTEXT_LINE.search(text)
-	if match and match[2].startswith(("manual override", "estimate: ", "research limit", "model maximum", "largest window")):
+	if match and match[2].startswith(("manual override", "estimate: ", "research limit", "model maximum", "largest window",
+	                                          "review limit (")):
 		tokens = safe_int(match[1].replace(",", ""), 0)
 		if tokens > 0:
 			return {"tokens": tokens, "reason": match[2]}
@@ -438,6 +439,12 @@ def _rates_on(model, pricing_cfg, day):
 	return _default_rates(key, day) if key else None
 
 
+def _has_price(model, pricing_cfg):
+	"""True when model_rates() has a price for MODEL; a built-in key has one on every day."""
+	model = str(model or "").lower()
+	return _config_rates(model, pricing_cfg) is not None or _default_price_key(model) is not None
+
+
 def _config_rates(model, pricing_cfg):
 	"""The rates of the config "pricing" row that matches the lower-case model id MODEL, or None."""
 	if isinstance(pricing_cfg, dict):
@@ -496,8 +503,8 @@ def unpriced(row, pricing_cfg=None):
 	"""The models of the usage ROW that have tokens and no price (its model and those of price_unlisted), else []. Free and local
 	models cost 0 and are not named."""
 	model = str(row.get("model") or "")
-	names = [m for m in row.get("price_unlisted") or () if m != model and model_rates(m, pricing_cfg) is None]
-	if model in ("", "?") or model.startswith("<") or model_rates(model, pricing_cfg) is not None:
+	names = [m for m in row.get("price_unlisted") or () if m != model and not _has_price(m, pricing_cfg)]
+	if model in ("", "?") or model.startswith("<") or _has_price(model, pricing_cfg):
 		return names
 	if not any(row.get(k) for k in ("input", "cache_read", "cache_creation", "output", "fresh", "total_in")):
 		return names

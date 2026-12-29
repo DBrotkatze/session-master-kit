@@ -12,6 +12,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -211,8 +212,8 @@ class Ledger(unittest.TestCase):
 		error = sqlite3.OperationalError("database or disk is full")
 		error.sqlite_errorcode = code
 		with self.assertRaises(KitError) as caught:
-			with busy.refusal(path, "DB", 1) as write:
-				write.size = os.path.getsize(path)
+			with busy.refusal("DB", 1), closing(sqlite3.connect(":memory:", autocommit=True)) as con, \
+			     busy.transaction(con, undo=lambda ex: busy.cut_back(path, 5, "DB", ex)):
 				with open(path, "a") as f:
 					f.write("half\n")
 				raise error
@@ -350,8 +351,8 @@ class Merge(unittest.TestCase):
 		put(os.path.join(copy, "name.txt"), "ours")
 		sha = copies.hashlib.sha256(b"base").hexdigest()
 		info = {"path": copy, "manifest": {"files": {"Name.txt": [sha, 4, 0, 0o644]}}}
-		changes = [{"path": "Name.txt", "kind": "D", "mode": 0o644}, {"path": "name.txt", "kind": "A", "mode": 0o644}]
-		with mock.patch.object(copies, "_base_text", return_value=None):
+		changes = [{"path": "Name.txt", "kind": "D", "sha": None, "mode": 0o644}, {"path": "name.txt", "kind": "A", "sha": copies.hashlib.sha256(b"ours").hexdigest(), "mode": 0o644}]
+		with mock.patch.object(copies, "_base_zip_path", return_value=os.path.join(work, "none.zip")):
 			actions = copies.plan_merge("job", info, changes, work)[0]
 		self.assertIn(("name.txt", "write"), [(a["path"], a["op"]) for a in actions])
 

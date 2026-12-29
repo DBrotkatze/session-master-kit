@@ -47,6 +47,10 @@ def hook():
 	if not isinstance(raw, dict):
 		return 0
 	proto, data = P.normalize_hook_payload(raw)
+	# not left to the path functions: which of them fail on half a character differs between the systems. pre_tool_hook blocks the call
+	command = (data.get("tool_input") or {}).get("command")
+	for text in [path for path, _ in edit_paths.targets(data, home.REPO)] + [command if isinstance(command, str) else ""]:
+		text.encode("utf-8")
 	if home.PROJECTS:
 		data["project_id"] = home.PROJECTS.on_disk(common._hook_cwd(data)) or "home"
 		paths = common._edit_paths(data)
@@ -72,7 +76,6 @@ def hook():
 	except Exception:
 		pass
 	default_dec = P.shell_default(proto, data, home.CONFIG) or "allow"
-	command = (data.get("tool_input") or {}).get("command")
 	if data.get("tool_name") == "Bash" and home.CONFIG.get("index_hints", True) and isinstance(command, str) and re.search(r"\b(?:[ef]?grep|rg)\s|\.(?:claude.projects|codex.(?:archived_)?sessions)\b", command):
 		try:
 			hint = _submod("index_use").hint(data)
@@ -364,7 +367,7 @@ def _git_reason(command, args, agent):
 
 def _home_git(data, command, agent):
 	"""Apply the home policy to every call of git that COMMAND makes, after other checks. Only a single direct call can spend a permit."""
-	denied, guard = "BLOCKED: git policy for home", _submod("git_guard")
+	denied, guard = "BLOCKED: git policy for home%s. Ask the master with master.py post.", _submod("git_guard")
 	commands = shell_commands.read(command, common._hook_cwd(data), os.environ)
 	calls = [(c, words) for c, words, _, reads in _git_calls(commands) if not reads]
 	if not calls:
@@ -374,7 +377,7 @@ def _home_git(data, command, agent):
 		return None
 	call, args = calls[0]
 	wrong = why or git_repos.problem()
-	denied += " (git_write_repos: %s)" % wrong if wrong else " (%s)" % _git_reason(command, args, agent)
+	denied %= " (git_write_repos: %s)" % wrong if wrong else " (%s)" % _git_reason(command, args, agent)
 	if (agent or len(commands) != 1 or call.writes or call.reads or call.text or "$(" in command or "`" in command
 	    or not re.match(r"\s*['\"]?(?:[\w.:/\\-]*[/\\])?git(?:\.exe)?['\"]?\s", command, re.I) or re.search(r"[;&|()]\s*$", command)):
 		return denied
@@ -394,7 +397,7 @@ def _home_git(data, command, agent):
 	if not args or args[0] not in ("commit", "push") or not home.under(cwd, home.REPO):
 		return denied
 	if why := git_gate.why_not(args):
-		return denied if wrong else "BLOCKED: git policy for home (%s)" % why
+		return denied if wrong else "BLOCKED: git policy for home (%s). Ask the master with master.py post." % why
 	return None if git_gate.consume(args, data.get("session_id")) else denied
 
 
@@ -462,7 +465,7 @@ def _hook_builtin_reason(data):
 		return "BLOCKED (agent): the write check failed on this call (%s): report it to the master." % type(ex).__name__
 	words = re.sub(r"\\\n|[\"'\\]", "", str((data.get("tool_input") or {}).get("command", "")))	# quoting does not hide a word
 	if not reason and data.get("tool_name") == "Bash" and (agent or data.get("agent_id") or data.get("agentId")) and _changes_buttons(words):
-		return "BLOCKED (agent): only the master attaches, changes or removes script buttons of a question."
+		return "BLOCKED (agent): only the master attaches, changes or removes script buttons of a question. Ask it with master.py post."
 	# a sub-agent is named by the host. A started agent is known by its variables: master.py checks them too, but a command can take
 	# them away (`env -u`, `unset`) before it starts master.py
 	if not reason and data.get("tool_name") == "Bash" and (agent or data.get("agent_id") or data.get("agentId") or agent_commands.started_agent()):
@@ -475,10 +478,10 @@ def _hook_builtin_reason(data):
 	try:
 		agent = agent or data.get("agent_id") or data.get("agentId")
 		if agent and re.search(r"\bmaster\.py\b.*\bgit-gate\b", cmd):
-			return "BLOCKED (agent): only the master can open the Git gate."
+			return "BLOCKED (agent): only the master can open the Git gate. Ask it with master.py post."
 		return _home_git(data, cmd, agent)
 	except Exception:
-		return "BLOCKED: cannot verify home Git policy"
+		return "BLOCKED: cannot verify home Git policy. Try again; if it stays, report it to the master."
 
 
 def _moved_folder(data):
@@ -490,10 +493,11 @@ def _moved_folder(data):
 
 
 def _git_values(text):
-	"""The git fields of the settings text TEXT: (`git` of the home, `git_write_repos`, {project: `git`}); None when it is not a settings object."""
+	"""The fields of the settings text TEXT that only the master changes: (`git_write_repos`, {(project, field): value}); None when it is not a settings object."""
 	try:
 		data = config_mod.json5_loads(text.lstrip("\ufeff"))
-		return data.get("git"), data.get("git_write_repos"), {k: v["git"] for k, v in (data.get("projects") or {}).items() if isinstance(v, dict) and "git" in v}
+		return data.get("git_write_repos"), {(k, name): v[name] for k, v in [("", data), *(data.get("projects") or {}).items()] if isinstance(v, dict)
+		                                     for name in ("git", "finish_steps") if name in v}
 	except Exception:
 		return None
 
@@ -515,6 +519,11 @@ def _edited(text, data):
 	return text
 
 
+def _only_reads(cmd, cwd):
+	"""True when the shell command CMD, started in CWD, is sure to only read."""
+	return write_places.plain_reads(cmd, cwd) or write_places.sure_reads(cmd)
+
+
 def _writes_git_setting(data, cmd, commands, writes):
 	"""True when a sub-agent's tool call may change a `git` field of a settings file of the home: an edit that changes one or whose result
 	cannot be computed, or a shell command that names the file and is not sure to only read."""
@@ -529,7 +538,7 @@ def _writes_git_setting(data, cmd, commands, writes):
 		named = write_places.changed_pipelines(left, write_places.quiet_patterns)
 		return (write_places.writes_to(writes, files, home.REPO)
 		        or (write_places.names_file(named, commands, cwd, files, home.REPO) or write_places.expands_to(commands, cwd, files))
-		        and not write_places.plain_reads(cmd, cwd) and not write_places.sure_reads(cmd))
+		        and not _only_reads(write_places.unrolled(cmd), cwd))
 	for path in (os.path.realpath(p) for p in common._edit_paths(data)):
 		if path.casefold() not in folded:
 			continue
@@ -636,12 +645,12 @@ def _tool_restriction(data, agent):
 			except (OSError, KitError) as ex:	# no answer is not a permission
 				from smk.agents.registry import LEDGER
 				if os.path.realpath(os.path.join(common._hook_cwd(data), path)) != os.path.realpath(LEDGER):	# the edit that can repair it
-					return "BLOCKED (file lock): the claims are not known (%s), so %s is not changed." % (ex, rp)
+					return "BLOCKED (file lock): the claims are not known (%s), so %s is not changed. Report it to the master." % (ex, rp)
 				flocks = {}
 			fl = flocks.get(rp)
-			me_fl = processes.session_pid()
-			hook_sid = str(data.get("session_id") or "")
 			if fl:
+				me_fl = processes.session_pid()	# a walk over the process tree: only a claimed file needs it
+				hook_sid = str(data.get("session_id") or "")
 				diff_sid = bool(fl.get("session_id") and hook_sid and fl["session_id"] != hook_sid)
 				diff_pid = bool(fl.get("pid") and me_fl and fl["pid"] != me_fl)
 				if diff_sid or diff_pid or not common._hook_agent_owns(data, fl):
@@ -653,11 +662,11 @@ def _tool_restriction(data, agent):
 		text = write_places.unread(cmd, cwd)	# the text of the line that may run: without what it only stores
 		ran = write_places.may_run(cmd, cwd) if checked else ""
 		if checked and write_places.permits_itself(ran):
-			return "BLOCKED (agent): only the master can allow another place."
+			return "BLOCKED (agent): only the master can allow another place. Ask it with master.py post."
 		if checked and (write_places.permits_itself(ran, "git-commit") or write_places.names_code(ran, "git_commit", cwd)):
-			return "BLOCKED (agent): only the master can commit and push."
+			return "BLOCKED (agent): only the master can commit and push. Ask it with master.py post."
 		if checked and (write_places.names_code(ran, "git-setting", cwd) or write_places.names_code(ran, "projects_panel", cwd)):
-			return "BLOCKED (agent): only the user can change the git setting, in the dashboard."
+			return "BLOCKED (agent): only the user can change the git setting, in the dashboard. Ask for it with master.py post."
 		home_cmd = text
 		if home.PROJECTS:
 			away = []
@@ -731,7 +740,7 @@ def pre_tool_hook():
 		try:
 			return hook()
 		except UnicodeError as ex:	# half a character in a path or command: the host replaces it, so the check would see another path
-			print("BLOCKED: the call holds text that is not valid (%s)" % ex, file=sys.stderr)
+			print("BLOCKED: the call holds text that is not valid (%s). Write the text again without half characters." % ex, file=sys.stderr)
 			return 2
 		except Exception as ex:
 			pending = home.install_pending()

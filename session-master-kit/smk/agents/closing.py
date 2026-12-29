@@ -1,4 +1,5 @@
 """Closing of finished agents' status."""
+import math
 import os
 import re
 import sys
@@ -64,7 +65,7 @@ def close_proven_statuses(dry):
 			for field in ("pid", "launcher_pid", "worker_pid"):
 				pid = e.get(field)
 				start = e.get(field.replace("pid", "lstart"))
-				if pid and (processes.proc_alive(dict(pid=pid, lstart=start)) if start else PC.pid_alive(pid) is not False):
+				if pid and (not processes.proc_ended(dict(pid=pid, lstart=start)) if start else PC.pid_alive(pid) is not False):
 					if e.get("status"):
 						path = status_files._norm_status(e)
 						live_paths.add(os.path.realpath(status_files._status_parent(path, entries) or path))
@@ -134,7 +135,7 @@ def close_candidates(days=None):
 			why.append("quiet %d h" % ((now - t) // 3600))
 		if why:
 			out.append((job, p, why))
-	return sorted(out, key=lambda x: os.path.getmtime(x[1]), reverse=True)
+	return sorted(out, key=lambda x: PC.safe_mtime(x[1]), reverse=True)	# a file may be moved away while this runs
 
 
 def _nag_once(rows):
@@ -168,8 +169,7 @@ def _close_one(job, path, why, reason, dry):
 		print("would close %s%s (%s)" % (status_files.project_tag(path), job, ", ".join(why)))
 		return True
 	try:
-		close_status(path, reason)
-		return True
+		return close_status(path, reason)
 	except (OSError, KitError) as ex:
 		print("WARNING: could not close %s: %s" % (status_files.shown(path), ex), file=sys.stderr)
 		return False
@@ -218,10 +218,16 @@ def close_lines(claim_view=False, show=None):
 
 def close_all(reason, min_hours=24.0, dry=False):
 	"""9.7.0: close-status for every close_candidates() row not updated for MIN_HOURS or more. Returns how many."""
+	if not math.isfinite(min_hours):	# NaN compares false with every age: everything would be closed
+		raise KitError("close-status: --min-hours needs a finite number")
 	now = time.time()
 	n = 0
 	for j, p, w in close_candidates():
-		if now - os.path.getmtime(p) < min_hours * 3600:
+		try:
+			age = now - os.path.getmtime(p)
+		except OSError:
+			continue	# moved or removed since the list was made
+		if age < min_hours * 3600:
 			continue
 		n += _close_one(j, p, w, reason, dry)
 	print("%s %d status file(s)" % ("would close" if dry else "closed", n))

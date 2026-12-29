@@ -64,11 +64,11 @@ def status_file(name, text, age_s=0):
 
 
 # ---- group 2: q-add --default, q-list / q-asked "OK = ...", q-note ----
-rc, out, err = run("q-add", "--title", "Keep rocks", "--default", "keep as is", "Keep the rocks on Board_1?", split=True)
+rc, out, err = run("q-add", "--title", "Keep rocks", "--default", "a", "Keep the rocks on Board_1? (a) keep as is (b) remove them", split=True)
 ok(rc == 0 and "added Q1" in out, "q-add --default adds the question")
-ok("- Default (OK =): keep as is" in open(Q, encoding="utf-8").read(), "questions file stores '- Default (OK =): keep as is'")
+ok("- Default (OK =): (a) keep as is" in open(Q, encoding="utf-8").read(), "questions file stores '- Default (OK =): (a) keep as is'")
 rc, out = run("q-list")
-ok("OK = keep as is" in out, "q-list shows 'OK = keep as is'")
+ok("OK = (a) keep as is" in out, "q-list shows 'OK = (a) keep as is'")
 rc, out, err = run("q-add", "--title", "Spiders", "--default", "b", "Spiders at the web? (a) yes, add them; (b) no, keep that web empty.", split=True)
 ok(rc == 0 and "- Default (OK =): (b) no, keep that web empty" in open(Q, encoding="utf-8").read(), "--default b picks option (b) with its text")
 rc, out, err = run("q-add", "--title", "Strips", "Open the strips? (a) keep blocked (b) open them", split=True)
@@ -78,7 +78,7 @@ ok("OK = ? (options, no default" in out and "OK = (b) no, keep that web empty" i
 rc, out = run("q-asked", "2")
 ok(rc == 0 and "OK = (b)" in out, "q-asked prints what OK means")
 rc, out = run("q-note", "1,2,3")
-ok("Q1 OK = keep as is" in out and "Q2 (a)/(b); OK = (b)" in out and "Q3 (a)/(b): say the letter" in out, "q-note: turn-log text for demos")
+ok("Q1 (a)/(b); OK = (a) keep as is" in out and "Q2 (a)/(b); OK = (b)" in out and "Q3 (a)/(b): say the letter" in out, "q-note: turn-log text for demos")
 rc, out = run("q-add", "--title", "T", "Plain question without default?")
 ok(rc == 0, "q-add without --default and without options still works")
 

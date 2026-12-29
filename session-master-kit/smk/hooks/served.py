@@ -56,7 +56,7 @@ def run_here(kit, name, stdin_bytes, args=()):
 		rc = entry.fail_open("served." + name)
 		if name in SAFETY:
 			rc = 2
-			sys.stderr.write("BLOCKED: the safety check '%s' failed to run.\n" % name)
+			sys.stderr.write("BLOCKED: the safety check '%s' failed to run. Try again; if it stays, report it to the master.\n" % name)
 	finally:
 		for stream in wrappers:
 			try:

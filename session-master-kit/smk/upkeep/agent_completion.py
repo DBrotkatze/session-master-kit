@@ -38,7 +38,10 @@ def reason(entry, rows, closed, now):
 	if path:
 		if not os.path.isfile(path) or os.path.realpath(path) != os.path.abspath(path):
 			return None
-		stamp = os.stat(path).st_mtime
+		try:
+			stamp = os.stat(path).st_mtime
+		except OSError:	# moved or removed meanwhile: the next run looks again
+			return None
 	else:
 		stamp = timefmt.parse_local(entry.get("added"))
 	if not stamp:

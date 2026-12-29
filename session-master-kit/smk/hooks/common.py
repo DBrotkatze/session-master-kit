@@ -48,10 +48,10 @@ def _patch_counts(patch, path):
 			cur = sections.setdefault(m.group(1).strip(), [0, 0])
 		elif cur is not None and line[:1] in ("+", "-") and not line.startswith(("+++", "---")):
 			cur[0 if line[0] == "+" else 1] += 1
-	norm = PC.posix_path(path)
-	for name, pm in sections.items():
-		if norm.endswith(PC.posix_path(name)):
-			return pm[0], pm[1]
+	norm = "/" + PC.posix_path(path)
+	names = [name for name in sections if norm.endswith("/" + PC.posix_path(name).lstrip("/"))]	# whole names only
+	if names:
+		return tuple(sections[max(names, key=len)])	# x.py and sub/x.py: the longer one is the file
 	return (sum(v[0] for v in sections.values()), sum(v[1] for v in sections.values()))
 
 

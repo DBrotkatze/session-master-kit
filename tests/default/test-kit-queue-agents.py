@@ -2,10 +2,13 @@
 """Agent jobs in the queue without its service and without any agent (any OS but Windows, stdlib only): conditions, approval, room, brief
 and base, order and holds, the hand-in, the wrapper before the launcher, what became of a start, the posts to the master.
 Usage: python3 -I tests/default/test-kit-queue-agents.py [KIT_ROOT]"""
+import contextlib
+import io
 import json
 import os
 import subprocess
 import sys
+import threading
 import time
 from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -163,6 +166,26 @@ with Env(Q):
 	answered(asked, {"turn": "answer", "side": "author", "text": "(a), but never"})
 	ok(said("Q8=a", kept) == "ask", "another remark later does not")
 
+	# a question that asks an approval: consent is given by an approval only, and by no release of another decision
+	def by_decision(*turns):
+		thread = [{"side": t["side"], "text": t["text"], **({"followup": True} if t["turn"] == "followup" else {})} for t in turns]
+		facts._values = {"Q8": {"last": len(turns), "turn": "closed" if closed else "master"}, **{"Q8/%d" % (i + 1): t for i, t in enumerate(turns)}}
+		facts._threads = {8: {"approval": True, "starter": "master", "turn": "closed" if closed else "master", "messages": [dict(thread[0], asks=True), *thread[1:]]}}
+		return said("Q8"), said("Q8=a"), starts.accepts("Q8=a", row(number=50), facts)
+	says = lambda kind, text: {"turn": kind, "side": "author", "text": text}
+	redo, more = says("answer", "Redo requested\nbrighter"), says("followup", "and one more thing")
+	for closed in (False, True):
+		for name, turns, want in (
+				("approved", [says("answer", "Approved A (a.png)")], ("ok", "ok", None)),
+				("approved by its letter alone", [says("answer", "Approved A")], ("ok", "ok", None)),
+				("approved with a note", [says("answer", "Approved A (a.png)\nthinner next time")], ("ok", "ask", "Approved A (a.png)\nthinner next time")),
+				("another picture with a note", [says("answer", "Approved B (b.png)\nthinner")], ("ok", "never", None)),
+				("a redo", [redo], ("never", "never", None)),
+				("a redo and a message after it", [redo, more], ("never", "never", None) if closed else ("wait", "wait", None))):	# open: the talk goes on
+			ok(by_decision(asked, *turns) == want, "approval, %s%s" % (name, ", closed" if closed else ""), str(by_decision(asked, *turns)))
+	ok(said("Q8=a", row(number=50, passed={"Q8=a": redo["text"]})) == "never", "a redo accepted by an earlier release does not count")
+	facts._threads = None
+
 	# a merged question: the condition follows to the open one, unless the merged one had its answer
 	def merged(*source):
 		answered(asked)
@@ -304,8 +327,8 @@ with Env(Q):
 	out = decided()
 	ok(out["start"] == c and out["why"][a] == "held: by hand", "a held row lets the others pass", str(out))
 	store.action("release", a)
-	starts.hold_all("the word stop")
-	ok(decided()["start"] is None and "the word stop" in decided()["why"][a], "a hold of all")
+	starts.hold_all("a reason")
+	ok(decided()["start"] is None and "a reason" in decided()["why"][a], "a hold of all")
 	ok(starts.stopped(row(number=9), {}, starts.live_lock()), "the hold is read again right before the start")
 	starts.release_all()
 	store.action("pause")
@@ -318,15 +341,6 @@ with Env(Q):
 	out = decided()
 	ok("by hand" in out["tell"].get(a, ""), "the job was started by hand meanwhile: the master is asked", str(out))
 
-	# the word stop in posts
-	def posted(*posts):
-		facts = starts.Facts(store.load())
-		facts._posts = [dict({"inbox_id": i + 1, "text": "stop"}, **p) for i, p in enumerate(posts)]
-		return starts.stop_post(facts.state, facts)
-	ok(posted({"from": "one"}, {"from": "services"}, {"from": "x", "run_id": "r"}, {"from": "bob", "text": "nonstopping"}) is None, "stop of agents and of the kit is no order")
-	ok(posted({"from": "bob", "text": "please STOP all"})["from"] == "bob", "stop of another session is one")
-	store.update(lambda s: s.update(agents_since_by={home.STATE: 1}))
-	ok(posted({"from": "bob"}) is None, "a stop before the release is over")
 
 # ---- brief and base ----
 with Env(Q):
@@ -452,12 +466,9 @@ with Env(Q) as env:
 	with mock.patch.object(home, "STATE", os.path.join(HERE, "other-installation")):
 		starts.hold_all("theirs")
 	ok(not starts.held_all(), "the hold of another installation is not this one's")
-	before = store.load().get("agents_since_by")
 	with mock.patch.object(home, "STATE", os.path.join(HERE, "third-installation")):
 		ok(env.cli("release", "all")[0] == 0 and env.cli("hold", "agents")[0] == 0, "release all without own rows")
 		starts.release_all()
-	mine_since = (store.load().get("agents_since_by") or {}).get(home.STATE)
-	ok(mine_since == (before or {}).get(home.STATE), "it does not move this installation's stop mark", str(mine_since))
 	with mock.patch.object(home, "STATE", os.path.join(HERE, "other-installation")):
 		ok(starts.held_all().get("why") == "theirs", "release all of one installation keeps another's hold", str(starts.held_all()))
 		starts.release_all()
@@ -721,9 +732,6 @@ with Env(Q):
 	ok(starts.section(store.load())["rows"][0]["why"] == "memory cannot be read", "the list says it")
 	starter.look(False)
 	ok("switched off" in starts.section(store.load())["rows"][0]["why"], "switched off: the list says it")
-	with mock.patch.object(starts.Facts, "posts", lambda self: [{"inbox_id": 3, "from": "bob", "text": "stop"}]):
-		out = starter.look(True)
-		ok(out["start"] is None and "stop in post 3 of bob" in starts.held_all()["why"], "a stop order holds the rows", str(out))
 
 # ---- keeping: a job that a row waits for ----
 with Env(Q):
@@ -735,41 +743,19 @@ with Env(Q):
 	ok([r["id"] for r in view["agents"]["rows"]] == [2] and view["counts"]["waiting"] == 0 and view["jobs"][0]["allowed"] == [starts.PLACE], "the view", str(view["agents"]))
 	ok(starts.followers(store.load(), "one") == [2], "who waits for an agent")
 
-# ---- the word stop in a message of the user to the master ----
+# ---- the word "stop" holds nothing ----
 from smk.hooks import common, prompt as hook  # noqa: E402
 
-
-def said(text, **more):
-	"""The extra lines of the prompt hook for a message TEXT to the session SESSION."""
-	got = []
-	with mock.patch.object(common, "_read_hook_json", lambda: dict({"session_id": "s", "prompt": text, "hook_event_name": "UserPromptSubmit"}, **more)), \
-	     mock.patch.object(common, "_context_hook", lambda *a, extra=(), **kw: got.extend(x for x in extra if x)), \
-	     mock.patch.object(processes, "session_pid", os.getpid), mock.patch.object(common, "guard_reasons", lambda d: None):
-		hook.prompt_hook()
-	return [x for x in got if "queue" in x]
-
-
 with Env(Q):
-	ok(said("stop") == [] and not starts.held_all(), "stop with no waiting agent row: nothing to hold")
-	put(row("one"))
-	for name, text, more in (("a sub-agent's prompt", "Stop when done", {"agent_id": "a1"}), ("a notice of the host", "<task-notification>stop</task-notification>", {}),
-	                         ("another word", "the stopper and the bus stops", {})):
-		ok(said(text, **more) == [] and not starts.held_all(), "no hold: " + name, str(starts.held_all()))
-	lock(5, 99999999)
-	ok(said("stop") == [] and not starts.held_all(), "no hold: this session is not the master")
-	lock()
-	settings(hold_on_stop=False)
-	ok(said("stop") == [] and not starts.held_all(), "no hold: switched off")
-	settings()
-	ok(said("Please STOP all agents") == ["queue held: `queue release all`"] and "the word stop" in starts.held_all().get("why", ""), "stop holds all agent rows")
-	ok(decided()["start"] is None, "and none starts")
-	starts.release_all()
-	began = time.monotonic()
-	held = store.update(lambda s: bool(said("stop") and starts.held_all()))
-	ok(held and time.monotonic() - began < 2, "stop holds while the queue file is locked")
-	starts.release_all()
-	with mock.patch.object(starts, "hold_all", side_effect=OSError("disk full")):
-		ok(said("stop") == [], "a hold that cannot be written does not break the hook")
+	number, = put(row("one"))
+	with mock.patch.object(common, "_read_hook_json", lambda: {"session_id": "s", "prompt": "stop", "hook_event_name": "UserPromptSubmit"}), \
+	     mock.patch.object(common, "_context_hook", lambda *a, **kw: None), mock.patch.object(processes, "session_pid", os.getpid), \
+	     mock.patch.object(common, "guard_reasons", lambda d: None):
+		hook.prompt_hook()
+	inbox.post("bob", "stop all agents")
+	with mock.patch.object(starts, "look_now", lambda *a: look()):
+		agent_job.Starter().look(True)
+	ok(not starts.held_all() and decided()["start"] == number, "a message and a post with the word leave the queue running", str(starts.held_all()))
 
 # ---- what the claim, the listener and the task loop say ----
 from smk.jobqueue import cli as queue_cli  # noqa: E402
@@ -831,7 +817,24 @@ with Env(Q) as env:
 	with mock.patch.object(processes, "session_pid", lambda *a: os.getpid()):
 		none_raises("release all", lambda: agent_job.release("all"))
 		code, out = env.cli("release", str(numbers[0]))
-		ok(code == 2 and "is no waiting agent job" in out, "an ordinary job is not released", out)
+		ok(code == 2 and "is not held" in out, "an ordinary job which is not held is not released", out)
+
+# ---- queue hold and release of an ordinary job: no master is needed, the job keeps its place ----
+with Env(Q) as env:
+	a, = put(row("one"))
+	store.update(lambda s: (store.job(s, a).pop("start"), store.job(s, a).update(argv=["echo", "hi"])) and None)
+	before = {k: store.job(store.load(), a)[k] for k in ("priority", "waiting_since")}
+	code, out = env.cli("hold", str(a))
+	ok(code == 0 and store.job(store.load(), a).get("hold") is True, "a waiting command job is held", out)
+	code, out = env.cli("release", str(a))
+	got = store.job(store.load(), a)
+	ok(code == 0 and not got.get("hold") and {k: got[k] for k in before} == before, "release gives it back its place", out)
+	env.cli("hold", str(a))
+	env.cli("cancel", str(a))
+	code, out = env.cli("release", str(a))
+	ok(code == 2 and "does not wait" in out, "an ended job is not released", out)
+	env.cli("retry", str(a))
+	ok(not store.job(store.load(), a).get("hold"), "a retried job is not held any more", out)
 
 # ---- a queue service of 15.5.1: it plans every waiting job, and knows no queue finish and no order by hand ----
 with Env(Q) as env:
@@ -1008,13 +1011,10 @@ with Env(Q):
 		store.update(lambda s: store.job(s, n).update(state="done"))
 
 # ---- a launcher of the settings that takes over SMK_QUEUE_RUN_ID: cancel ends its detached run, and no other ----
-# the launcher returns at once; its copy, in a session of its own, registers the run and stays
-TAKES = file("takes.py", """import os, subprocess, sys, time
-if sys.argv[1] == "--copy":
-	time.sleep(60)
-else:
-	copy = subprocess.Popen([sys.executable, "-I", __file__, "--copy"], start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-	print(copy.pid, os.environ.get("SMK_QUEUE_RUN_ID", "") if sys.argv[1] == "take" else "")
+# the launcher returns at once. Its detached run is started by the test, as its own child in a session of its own: the signal
+# guard (guard_signals.py) lets a test end only its children
+TAKES = file("takes.py", """import os, sys
+print(os.environ.get("SMK_QUEUE_RUN_ID", "") if sys.argv[1] == "take" else "")
 """)
 with Env(Q):
 	for take in (True, False):
@@ -1033,8 +1033,10 @@ with Env(Q):
 		ok(offer and offer != "inherited" and "--run-id" not in argv, "a launcher of the settings is handed a fresh run id in the environment", str((offer, argv)))
 		ok("SMK_QUEUE_RUN_ID" not in agent_job._environment(store.job(store.load(), n)), "its --check is handed none")
 		out = subprocess.run([sys.executable, "-I", TAKES, "take" if take else "ignore"], env=env, stdout=subprocess.PIPE, text=True, check=True).stdout.split()
-		child = int(out[0])
-		registry(ran("one", added=time.time(), run=out[1] if len(out) > 1 else "own", launcher_pid=child, launcher_lstart=start_of(child)))
+		copy = subprocess.Popen([sys.executable, "-I", "-c", "import time\ntime.sleep(60)"], start_new_session=True)
+		threading.Thread(target=copy.wait, daemon=True).start()	# reaped at once, as a detached run is
+		child = copy.pid
+		registry(ran("one", added=time.time(), run=out[0] if out else "own", launcher_pid=child, launcher_lstart=start_of(child)))
 		try:
 			def settled():
 				starts.agent_asks._procs[0] = None
@@ -1051,10 +1053,8 @@ with Env(Q):
 			else:
 				ok(not fx.gone(child, 1) and "nothing was ended" in str(now["why"]), "a launcher that ignores the variable: as before, nothing ended", str(now))
 		finally:
-			try:
-				os.kill(child, 9)
-			except OSError:
-				pass
+			copy.kill()
+			copy.wait()
 			store.update(lambda s: store.finish(store.job(s, n), "cancelled"))
 
 # ---- the three parts of the check for a handed run id: run id, process id, start time ----
@@ -1119,6 +1119,42 @@ with Env(Q):
 	argv = agent_job._command(kit, "claude", cfg)
 	ok(argv[-4:] == ["--run-id", "r1", "one", BRIEF], "the kit's launcher gets the run id", str(argv))
 	ok("--run-id" not in agent_job._command(kit, "claude", dict(cfg, launchers={"claude": ["x"]})), "a launcher of the settings does not")
+
+# ---- reviews: only the providers ticked "Use for reviews" ----
+from smk.agents import registry as agent_registry, reviewers  # noqa: E402
+with Env(Q):
+	lock()
+	settings()
+	with mock.patch.dict(home.CONFIG, {"reviews": {"prefer_codex": True}}), mock.patch.object(reviewers, "enabled", lambda *a: ["claude", "gpt"]), \
+			mock.patch.object(home.P.get_provider("gpt"), "agent_executable", lambda name: name), \
+			mock.patch.object(agent_job, "_master", lambda: {"fence_token": 5}), mock.patch.object(agent_job, "_ready", store.agent_settings), \
+			mock.patch.object(agent_job, "_checked", lambda *a: (0, "")), mock.patch.object(agent_registry, "project_for_tasks", lambda tasks: "home"):
+		review = row("rv", options={"kind": "review"})
+		found = starts.blocked(review, starts.Facts(store.load()), store.agent_settings(), look(FREE))
+		ok(found and found[0] == "wait" and "Use for reviews" in found[1], "a queued review of a provider not ticked waits with that reason", str(found))
+		ok(starts.review_block(row("code", options={"kind": "code"})["start"], "claude") is None, "another kind is not held")
+
+		def hand(job, *more):
+			err = io.StringIO()
+			with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+				agent_job.hand_in([job, BRIEF, "--task", "1", *more])
+			return next(j["start"] for j in store.load()["jobs"] if j.get("start", {}).get("job") == job), err.getvalue()
+
+		start, _ = hand("t1-rv", "--kind", "review")
+		ok(start["providers"] == ["gpt"] and start.get("review"), "without --provider a review is queued for a ticked one", str(start))
+		for more in (("--provider", "claude"), ("--model", "claude-sonnet-5-6")):
+			try:
+				hand("t1-rv2", "--kind", "review", *more)
+				ok(False, "another provider or model is refused", str(more))
+			except ValueError as ex:
+				ok("Use for reviews" in str(ex), "another provider or model is refused", str(ex))
+		record = {"agent": "t1-old", "job_kind": "review", "agent_run": {"provider": "gpt"}}
+		with mock.patch.object(reviewers, "reviewers", lambda *a: ["claude", "gpt"]), mock.patch.object(home.P.get_provider("claude"), "agent_executable", lambda name: name), \
+				mock.patch.object(agent_job.agent_asks, "rows", lambda: [record]):
+			start, _ = hand("t1-old", "--follow-up")
+			ok(start["providers"] == ["gpt"], "a follow-up review goes on with the provider of its saved session", str(start["providers"]))
+		start, err = hand("t1-gate", "--kind", "code")
+		ok(not start.get("review") and "use --kind review" in err, "a job that sounds like a review gets a warning, no refusal", err)
 
 print("FAILS: %d" % tkit.failures())
 sys.exit(1 if tkit.failures() else 0)

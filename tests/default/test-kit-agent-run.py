@@ -602,14 +602,59 @@ print("diagnostic output", file=sys.stderr)
 		self.assertTrue((self.work / "faults.md").is_file())
 		self.assertEqual(self.registry()[-1]["job_kind"], "review")
 
-	def test_reviews_can_prefer_codex(self):
-		"""With reviews.prefer_codex a review without --provider goes to Codex; a code job and a kit without it do not change."""
+	def test_reviews_run_only_on_ticked_providers(self):
+		"""`reviews.prefer_codex` reads as only gpt ticked: a review without --provider goes there, another provider or model is refused."""
 		self.env["CODEX_HOME"] = str(self.root / "codex-home")
-		launch = (self.brief, "--kind", "review")
-		result = self.run_job("job", *launch, config={"reviews": {"prefer_codex": True}})
+		only = {"reviews": {"prefer_codex": True}, "general_settings": {"enabled_providers": ["claude", "gpt"], "follow_master_only": False}}
+		for args in (("--provider", "claude"), ("--model", "claude-sonnet-5-6"), ("--provider", "gpt", "--model", "claude-sonnet-5-6")):
+			result = self.run_job("job", self.brief, "--kind", "review", *args, config=only)
+			self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+			self.assertIn("Use for reviews", result.stderr)
+		result = self.run_job("job", self.brief, "--kind", "review", config=only)
 		self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 		self.assertEqual(self.stats()[-1]["provider"], "gpt")
 
+
+	def test_joint_reviews_of_a_project(self):
+		"""With batch.review a single review needs its reason, the run records its changes, the review effort applies to a briefed
+		review, and a coding job with a patch goes on the list."""
+		self.env["CODEX_HOME"] = str(self.root / "codex-home")
+		config = {"batch": {"review": True, "review_every_minutes": 1440, "auto_check": False},
+		          "agent_kind_efforts": {"gpt": {"review": "xhigh"}}}
+		self.brief.write_bytes(b"MODEL: gpt-6.3-astra (reason: a review of the whole change)\nDo it.\n")
+		launch = (self.brief, "--provider", "gpt", "--kind", "review", "--model-reason", "a review of the whole change")
+		refused = self.run_job("job", *launch, config=config)
+		self.assertNotEqual(refused.returncode, 0, refused.stdout)
+		self.assertIn("batch.review", refused.stderr)
+		self.assertFalse((self.work / "codex.log").is_file())
+		for job, line, changes in (("single", b"SINGLE REVIEW: it blocks another task\n", 1), ("release", b"PRE-RELEASE REVIEW: 1.2.3\n", 1),
+		                           ("joint", b"JOINT REVIEW: batch 1; changes: a b c\n", 3)):
+			self.brief.write_bytes(b"MODEL: gpt-6.3-astra (reason: a review of the whole change)\n" + line)
+			result = self.run_job(job, *launch, config=config)
+			self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+			self.assertEqual(self.stats()[-1]["changes"], changes)
+			self.assertIn('model_reasoning_effort="xhigh"', " ".join(self.codex_args(job)))
+		config["model_tiers"] = {"gpt": {"top": "gpt-6.3-astra,high", "deep": "gpt-6.3-astra,high", "mid": "gpt-6.2-sol,medium"}}
+		for job, effort, used in (("tier", b"high", "xhigh"), ("asked", b"low", "low")):	# what the tier of the brief's model gives, and another one
+			self.brief.write_bytes(b"MODEL: gpt-6.3-astra (reason: a review of the whole change)\nEFFORT: " + effort + b".\nSINGLE REVIEW: it blocks another task\n")
+			result = self.run_job(job, *launch, config=config)
+			self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+			self.assertIn('model_reasoning_effort="%s"' % used, " ".join(self.codex_args(job)))
+		source = self.root / "src"
+		source.mkdir()
+		work = self.root / ".smk" / "agents" / "coder"
+		for step in (("base", "coder", str(source)), ("make", "coder")):
+			if step[0] == "make":
+				(work / "tree" / "new.py").write_text("x = 1\n", encoding="utf-8")
+			made = subprocess.run([sys.executable, "-I", self.kit / "master.py", "job-patch", *step], cwd=self.root, env=self.env,
+			                      capture_output=True, timeout=60, encoding="utf-8")
+			self.assertEqual(made.returncode, 0, made.stdout + made.stderr)
+		self.brief.write_bytes(b"Do it.\n")
+		result = self.run_job("coder", self.brief, "--provider", "gpt", "--kind", "code", config=config)
+		self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+		batches = json.loads((self.state / "batches.json").read_text(encoding="utf-8"))["batches"]
+		self.assertEqual([c["job"] for b in batches.values() for c in b["changes"]], ["coder"], result.stdout + result.stderr)
+		self.assertNotIn("changes", self.stats()[-1])
 
 	def test_a_follow_up_keeps_the_files_of_the_first_brief(self):
 		"""They come from the record of the job. A list in the work folder grants nothing and is not written."""

@@ -10,6 +10,7 @@ import threading
 import time
 
 from smk.base import platform_compat as PC
+from smk.base import reuse
 from smk.project import folders
 from smk.session import home, locking
 
@@ -39,10 +40,13 @@ def folder_bytes(top, old, new, now):
 				own, subs = 0, []
 				with os.scandir(path) as entries:
 					for entry in entries:
-						if entry.is_dir(follow_symlinks=False) and not os.path.isjunction(entry.path):
-							subs.append(entry.name)
-						else:
-							own += _size(entry)
+						try:
+							if entry.is_dir(follow_symlinks=False) and not os.path.isjunction(entry.path):
+								subs.append(entry.name)
+							else:
+								own += _size(entry)
+						except OSError:	# gone meanwhile: the others count, and the next run reads the folder again
+							stamp = 0
 		except OSError:
 			continue
 		new[path] = [stamp, own, subs]
@@ -66,7 +70,7 @@ def smk_folders():
 def _children(path):
 	try:
 		with os.scandir(path) as entries:
-			return sorted((e for e in entries if e.is_dir(follow_symlinks=False)), key=lambda e: e.name)
+			return sorted((e for e in entries if e.is_dir(follow_symlinks=False) and not os.path.isjunction(e.path)), key=lambda e: e.name)
 	except OSError:
 		return []
 
@@ -101,10 +105,27 @@ def scan(full=False):
 	return data
 
 
+def _summary():
+	"""(time, {project: total and largest folders}) of the last scan; the dashboard keeps it while the file is unchanged."""
+	path = os.path.join(home.STATE, CACHE)
+
+	def compute():
+		"""The numbers of the file; LookupError without any, so that a failed read is not kept."""
+		data = read()
+		if not data.get("at"):
+			raise LookupError(path)
+		return data["at"], {key: {"total": sum(rows.values()), "largest": sorted(rows.items(), key=lambda r: -r[1])[:10]}
+		                    for key, rows in (data.get("projects") or {}).items()}
+	try:
+		return reuse.kept(("disk-use", path), reuse.stamp(path), compute)
+	except LookupError:
+		return None, {}
+
+
 def panel():
 	"""The last numbers for the dashboard; a scan starts in the background when they are old, so a page never waits."""
-	data = read()
-	if time.time() - (data.get("at") or 0) > STALE_S and _BUSY.acquire(blocking=False):
+	at, projects = _summary()
+	if time.time() - (at or 0) > STALE_S and _BUSY.acquire(blocking=False):
 		def run():
 			try:
 				scan()
@@ -113,9 +134,7 @@ def panel():
 			finally:
 				_BUSY.release()
 		threading.Thread(target=run, name="disk-use", daemon=True).start()
-	projects = data.get("projects") or {}
-	return {"at": data.get("at"), "projects": {key: {"total": sum(rows.values()), "largest": sorted(rows.items(), key=lambda r: -r[1])[:10]}
-	                                           for key, rows in projects.items()}}
+	return {"at": at, "projects": {key: dict(numbers, largest=list(numbers["largest"])) for key, numbers in projects.items()}}
 
 
 def _mb(n):

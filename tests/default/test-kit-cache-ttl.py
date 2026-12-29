@@ -3,6 +3,7 @@ import contextlib
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -447,8 +448,8 @@ class Tuning(Folder):
         self.assertEqual(always["cache"]["claude"]["agent"]["sessions"], 2)
 
 
-class Dialog(Folder):
-    """The provider limits of the dashboard."""
+class Limits(Folder):
+    """A dashboard on the test folders with a saved measurement."""
 
     def setUp(self):
         """Point the dashboard at the test folders and save a measurement of one row."""
@@ -465,6 +466,10 @@ class Dialog(Folder):
         """Return the limit rows of a provider by role."""
         saved = P.saved_settings(self.state, self.config)
         return {r["role"]: r for r in provider_limits._role_limit_rows(provider, saved)}
+
+
+class Dialog(Limits):
+    """The provider limits of the dashboard."""
 
     def test_rows(self):
         """The limit rows show the choice, recommendation and reason of the cache lifetime for each provider."""
@@ -621,6 +626,141 @@ class Dialog(Folder):
         self.assertEqual(provider_limits._context_rule({"master_cache_ttl": "2h"}), {})
 
 
+class Badge(Limits):
+    """A new recommended cache lifetime is shown once."""
+
+    def agent(self):
+        """The cache entry of the sub-agent row."""
+        return self.rows()["agent"]["cache"]
+
+    def recommend(self, value):
+        """Change the saved recommendation of the sub-agent lifetime."""
+        doc = context_tuning.load_tuned(self.state)
+        doc["cache"]["claude"]["agent"]["recommended"] = value
+        context_tuning.save_tuned(self.state, doc, P.write_atomic)
+
+    def test_new_until_shown(self):
+        """New while it differs from the lifetime in use and from the value last shown."""
+        self.assertIs(self.agent()["new"], True)
+        self.assertIs(self.rows()["master"]["cache"]["new"], False)	# nothing recommended
+        self.assertIs(self.rows("gemini")["agent"]["cache"]["new"], False)	# the kit cannot set it
+        self.assertEqual(provider_limits._mark_limits_seen("claude"), (True, {"roles": ["agent"]}))
+        self.assertIs(self.agent()["new"], False)
+        self.assertEqual(context_tuning.load_seen(self.state)["claude/agent"]["lifetime"], "1h")
+        self.recommend("5m")
+        self.assertIs(self.agent()["new"], True)
+        self.write(self.settings, {"subagentPromptCacheTtl": "5m"})
+        self.assertIs(self.agent()["new"], False)	# already in use
+
+    def test_older_seen_file(self):
+        """An entry without a lifetime is read; marking keeps the limit it holds."""
+        path = os.path.join(self.state, "context-limits-seen.json")
+        self.write(path, {"roles": {"claude/agent": {"recommended": 150000, "time": "2026-01-01T00:00:00"}}})
+        self.assertIs(self.agent()["new"], True)
+        provider_limits._mark_limits_seen("claude")
+        entry = self.read(path)["roles"]["claude/agent"]
+        self.assertEqual((entry["recommended"], entry["lifetime"]), (150000, "1h"))
+
+    def test_why(self):
+        """One short line holds the measured reason."""
+        self.assertEqual(self.agent()["why"], "Cache writes cost $2.65 with 5m, $2.20 with 1h; 3 pause(s) of 5 to 60 minutes")
+        self.assertEqual(self.rows()["master"]["cache"]["why"], "")
+
+
+class Daily(Folder):
+    """The task loop computes the recommendations without a prompt."""
+
+    def setUp(self):
+        """A ledger in the state folder and the task loop's module pointed at it."""
+        super().setUp()
+        self.config = {"context_tuning": True}
+        for name, value in (("STATE", self.state), ("CONFIG", self.config)):
+            patcher = patch.object(M, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.maintenance = M._submod("maintenance")
+        self.ledger = os.path.join(self.state, context_tuning.LEDGER_FILE)
+        with open(self.ledger, "w", encoding="utf-8") as f:
+            f.write(json.dumps(ledger_row()) + "\n")
+
+    def computed(self):
+        """When the saved recommendations were computed, or None."""
+        return context_tuning.load_tuned(self.state).get("computed_ts")
+
+    def test_once_per_age(self):
+        """Computed by the loop, again only after max_age_hours and with a changed ledger."""
+        self.maintenance._tuning_step(NOW)
+        self.assertEqual(self.computed(), int(NOW))
+        self.maintenance._tuning_step(NOW + 3600)
+        self.assertEqual(self.computed(), int(NOW))
+        later = NOW + 25 * 3600
+        os.utime(self.ledger, (later, later))
+        self.maintenance._tuning_step(later)
+        self.assertEqual(self.computed(), int(later))
+
+    def test_switched_off(self):
+        """Without context_tuning.enabled the loop computes nothing and the dialog is told so."""
+        self.config["context_tuning"] = False
+        self.maintenance._tuning_step(NOW)
+        self.assertIsNone(self.computed())
+        self.assertEqual(context_tuning.status(self.state, self.config), {"enabled": False, "computed": None, "window_days": 7, "max_age_hours": 24})
+
+    def test_one_of_two_computes(self):
+        """While another process computes, this one does not."""
+        with context_tuning.PC.state_files().locked(context_tuning.tuned_path(self.state), 0, suffix=".retune"):
+            self.assertIsNone(context_tuning.retune_if_stale(self.state, self.config, P, now=NOW))
+        self.assertIsNone(self.computed())
+
+    def test_failure_is_not_repeated_every_round(self):
+        """A recompute that fails is tried again only after an hour, and never stops the round."""
+        calls = []
+
+        def broken(*args, **kw):
+            """Stand in for a recompute that cannot save."""
+            calls.append(1)
+            raise OSError("no room")
+
+        self.addCleanup(self.maintenance._TUNE_FAILED.__setitem__, 0, 0.0)
+        with patch.object(M._submod("context_tuning"), "retune_if_stale", broken), contextlib.redirect_stderr(open(os.devnull, "w")):
+            for when in (NOW, NOW + 5, NOW + 3601):
+                self.maintenance._tuning_step(when)
+        self.assertEqual(len(calls), 2)
+
+
+@unittest.skipUnless(shutil.which("node"), "node is not installed")
+class PageText(unittest.TestCase):
+    """The texts of the badge and the Limits dialog."""
+
+    def test_texts(self):
+        """Badge tooltip, the line about the computing and the lifetime line."""
+        script = """
+const p = page(), posts = [];
+p.d = () => ({settings: {}});
+p.openModal = function (kind, data) { this.modal = Object.assign({kind: kind}, data); };
+p.refresh = () => {};
+answer = async (m, u) => { posts.push(u); return {}; };
+const pc = {id: 'x', limits: [], new_limits: [], new_lifetimes: [{role: 'agent', label: 'sub-agent', recommended: '5m'}]};
+p.openRules(pc);
+p.openRules({id: 'y', limits: []});
+const at = new Date(); at.setHours(21, 39, 0, 0);
+const t = {enabled: true, computed: at.getTime() / 1000, window_days: 7, max_age_hours: 24};
+print({count: p.newCount(pc), title: p.newLimitsTitle(pc), posts: posts, on: p.tuningText(t),
+  off: p.tuningText(Object.assign({}, t, {enabled: false, computed: null})), none: p.tuningText(Object.assign({}, t, {computed: null, window_days: 0, max_age_hours: 6})),
+  why: p.cacheText({offered: true, chosen: '1h', in_use: '1h', recommended: '5m', reason: 'long', why: 'short'})});
+"""
+        out = subprocess.run(["node", "-", str(ASSETS / "app.js")], input=PANEL_TEST.HARNESS + script, capture_output=True, text=True, timeout=30)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        got = json.loads(out.stdout)
+        self.assertEqual(got["count"], 1)
+        self.assertEqual(got["title"], "New recommendations (open Limits to see them): Sub-agent cache lifetime 5m")
+        self.assertEqual(got["posts"], ["/providers/x/context-limits-seen"])
+        self.assertEqual(got["on"], "Recommendations: computed today 21:39, daily, from the last 7 days.")
+        self.assertEqual(got["off"], "Recommendations: none computed yet. Automatic computing is switched off (context_tuning.enabled); "
+                                     "master.py context-tune computes them.")
+        self.assertEqual(got["none"], "Recommendations: none computed yet; computed every 6 hours, from all sessions.")
+        self.assertEqual(got["why"], "In use: 1h. Recommended: 5m.")
+
+
 class Command(Folder):
     """context-tune and --apply-host."""
 
@@ -767,7 +907,11 @@ class Page(unittest.TestCase):
         """The dashboard page has the controls of the cache lifetime choice."""
         page = (ASSETS / "index.html").read_text(encoding="utf-8")
         for part in ('x-model="r.cacheValue" :disabled="!r.cache.offered"', 'x-text="cacheText(r.cache)"', '@click="applyCache(r)"',
-                     '<option value="">Default (1 hour)</option><option value="5m">5 minutes</option><option value="1h">1 hour</option>'):
+                     '<option value="">Default (1 hour)</option><option value="5m">5 minutes</option><option value="1h">1 hour</option>',
+                     'x-show="newCount(pc)" :title="newLimitsTitle(pc)">New recommendations</span>', 'x-show="r.cache.new"', 'x-text="r.cache.why"',
+                     "x-text=\"tuningText((d('providers').settings || {}).tuning)\"",
+                     "'quiet minutes (' + (60 - c().self_compaction.safety_net.minutes) + ' minutes before the cache ends),'",
+                     "' minutes before the cache ends (60 minus the set minutes).'"):
             self.assertIn(part, page)
 
 

@@ -150,7 +150,10 @@ def docs_q(index, question, k):
 
 def docs_section(index, name, heading):
 	"""(lines, parts) of one section of a document."""
-	rows = index.db.execute("select path, l1, l2, heading, text from chunks where instr(lower(heading), lower(?)) order by path, l1, id", (heading,))
+	paths = [r["path"] for r in index.db.execute("select path from files where path=? or substr(path, -length(?)-1)='/'||? limit 17", (name,) * 3)]
+	few = len(paths) <= 16	# only the parts of these files are looked at; for a name that many files have, all parts in their order
+	rows = index.db.execute("select path, l1, l2, heading, text from chunks where %sinstr(lower(heading), lower(?)) order by path, l1, id"
+	                        % ("path in (%s) and " % ",".join("?" * len(paths)) if few else ""), (*(paths if few else ()), heading))
 	found = index.shown((r for r in rows if r["path"] == name or r["path"].endswith("/" + name)), SCAN)
 	found = [r for r in found if r["heading"].lower() == heading.lower()] or found
 	if not found:

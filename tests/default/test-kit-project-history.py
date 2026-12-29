@@ -697,7 +697,8 @@ class Damage(Case):
 			raise KeyboardInterrupt
 		for i, (compare, owner) in enumerate(((True, "two"), (False, "one"), (True, "home"))):
 			with self.subTest(owner):
-				with mock.patch.object(database, "_append", stop), self.assertRaises(KeyboardInterrupt):
+				with mock.patch.object(database, "_append", stop), mock.patch.object(database.busy, "cut_back"), \
+				     self.assertRaises(KeyboardInterrupt):	# an ended process takes nothing back
 					self.write({"T2": task(owner, "text of one")})
 				if compare:
 					self.assertEqual(self.compare(), [])
@@ -911,6 +912,9 @@ class Restore(Case):
 		cases = {"version": line.replace(b'"v":2', b'"v":1'), "merge marker": b"<<<<<<< " + line, "no keys": line[:line.index(b'"put":')] + b'"put":{}}',
 		         "note with number 0": b'{"moved":{"T2":"two"},"n":0}', "note with more": b'{"moved":{"T2":"two"},"n":3,"by":"me"}',
 		         "note without a name": b'{"moved":{"T2":2},"n":3}'}
+		pair = json.loads(self.saved()[3])
+		cases["one place twice"] = self.revisions.encode(dict(pair, part=[2, [1, 1]]))[:-1]
+		cases["places out of order"] = self.revisions.encode(dict(pair, part=[2, [1, 0]]))[:-1]
 		for at in (b"[2,[0,1]]", b"[2,[]]", b"[2,[2]]", b"[2,[-1]]", b"[2,[true]]", b"[1,[1]]", b"[2]", b"2"):
 			cases["part " + at.decode()] = cut.replace(b"[2,[0]]", at)
 		for name, data in cases.items():
@@ -1013,10 +1017,32 @@ class Restore(Case):
 				one.write_bytes(data)
 				with self.assertRaisesRegex(Exception, "The copies disagree about revision 4"):
 					self.restore()
+		whole = self.saved()[3] + b"\n"
 		one.write_bytes(good.replace(b"both, one", b"BOTH, one"))
-		two.write_bytes(other + self.saved()[3] + b"\n")
+		two.write_bytes(other + whole)
 		with self.assertRaisesRegex(Exception, "The copies disagree about revision 4"):
 			self.restore()
+
+	def test_parts_that_contradict_the_revision(self):
+		"""One key at two places, or a part with another head, count or place than the whole line, is no complete revision."""
+		together, encode = self.module("project_lines")._together, self.revisions.encode
+		whole = dict(v=2, n=4, by="me", project="home", ts=STAMP, op="add", put={"T1": {"a": 1}, "T2": {"b": 2}})
+
+		def part(at, put, **head):
+			return ("place", b"", dict(whole, put=put, part=[2, at], **head))
+		line = ("place", encode(whole)[:-1], whole)
+		first, second = part([0], {"T1": {"a": 1}}), part([1], {"T2": {"b": 2}})
+
+		def copy(rows):
+			return [(place, raw, json.loads(json.dumps(row))) for place, raw, row in rows]
+		for rows in ([first, second], [second, first], [first, first, second], [line, first], [second, line]):
+			self.assertEqual(together(copy(rows)), ({4: line[1]}, []))
+		self.assertEqual(together(copy([second]))[1], [4])
+		for rows in ([first, part([1], {"T1": {"a": 2}})], [line, part([0], {"T1": {"a": 1}}, by="you")], [line, part([1], {"T1": {"a": 1}})],
+		             [line, ("place", b"", dict(first[2], part=[3, [0]]))]):
+			for order in (rows, rows[::-1]):
+				with self.assertRaisesRegex(Exception, "The copies disagree about revision 4"):
+					together(copy(order))
 
 
 class Commands(Case):

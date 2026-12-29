@@ -62,6 +62,17 @@ def new_text(path, offset):
     return data.decode("utf-8", "replace"), offset + len(data)
 
 
+def is_missing(start):
+    """True when the shell knows no command of the name with which the command line START begins. A name or a search path which only the shell
+    can work out counts as known: its launcher may be there and have failed."""
+    words = shlex.split(start)
+    while words and re.match(r"\w+=", words[0]):
+        if words.pop(0).startswith("PATH="):
+            return False
+    return bool(words) and not re.search(r"[$`~*?\[]", words[0]) and subprocess.run(["sh", "-c", 'command -v "$1"', "sh", words[0]], stdout=subprocess.DEVNULL,
+                                          stderr=subprocess.DEVNULL).returncode != 0
+
+
 def main():
     """Parse arguments, copy the clone, start the .bat, wait for DONE, print the verdict."""
     ap = argparse.ArgumentParser()
@@ -94,7 +105,13 @@ def main():
     if a.dry_run:
         print(bat.read_text())
         return 0
-    subprocess.run(a.start.replace("{bat}", "kit-ci.bat"), shell=True, check=True)
+    started = subprocess.run(a.start.replace("{bat}", "kit-ci.bat"), shell=True).returncode
+    if started == 127 and is_missing(a.start):  # no Windows machine on this host; a launcher which is there and ends with 127 failed
+        print("SKIP: the command that starts the Windows side was not found: %s" % a.start)
+        return 0
+    if started:
+        print("FAIL the start command ended with exit %d" % started)
+        return 1
     end = time.time() + a.timeout
     offset, seen = 0, ""
     while time.time() < end and "\nDONE" not in "\n" + seen:

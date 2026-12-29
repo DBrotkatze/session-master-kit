@@ -9,6 +9,7 @@ from smk.dashboard import metrics_sqlite
 from smk.dashboard import metrics_usage_rows
 from smk.dashboard import metrics_windows
 from smk.dashboard import shared
+from smk.usage import session_roles
 
 
 def _project_usage(stats_rows, usage_events):
@@ -122,8 +123,11 @@ def _native_runs(events, pricing, project_id="", now=None):
 	return runs
 
 
-def _collect_hourly_tokens_24h(stats_rows, now=None, window_days=1, agent_rows=None, bucket_seconds=3600, usage_events=None, project_id=None, owners=None, request_windows=None, rolling_series=None):
-	"""Return token buckets of BUCKET_SECONDS (default one hour; 900 = 15 min) for a trailing window, cached per range for dashboard refreshes."""
+def _collect_hourly_tokens_24h(stats_rows, now=None, window_days=1, agent_rows=None, bucket_seconds=3600, usage_events=None, project_id=None, owners=None, request_windows=None, rolling_series=None, roles=None, unknown=None):
+	"""Return token buckets of BUCKET_SECONDS (default one hour; 900 = 15 min) for a trailing window, cached per range for dashboard refreshes.
+
+	The keys "master:<provider>" hold the same buckets of the master sessions only (ROLES: session_roles.usage_index()). UNKNOWN is filled
+	with {(provider, session): last request} of the runs that are neither master nor registered agent."""
 	now_ts = time.time() if now is None else float(now)
 	window_days = max(1, int(window_days))
 	bucket_seconds = max(60, int(bucket_seconds))
@@ -137,9 +141,12 @@ def _collect_hourly_tokens_24h(stats_rows, now=None, window_days=1, agent_rows=N
 	if usage_events is None:
 		usage_events = metrics_usage_rows._store_usage_events(start_hour)
 	pricing = getattr(shared.bound("M"), "CONFIG", {}).get("pricing")
-	inputs_key = (len(stats_rows or ()), repr((stats_rows or [None])[-1]),
+	if roles is None:
+		roles = _roles(stats_rows)
+	inputs_key = (len(stats_rows or ()), sum(float(r.get("fresh") or 0) for r in stats_rows or ()), repr((stats_rows or [None])[-1]),
 	              repr(sorted(stats_rows or [], key=lambda r: -float(r.get("fresh") or 0))[:1]), hash(usage_events), hash(tuple((owners or {}).items())),
-	              request_windows is not None, rolling_series is not None, repr(pricing))
+	              request_windows is not None, rolling_series is not None, repr(pricing),
+	              hash(frozenset(roles["masters"])), hash(frozenset(roles["agents"])))
 	cache = metrics_usage_rows._HOURLY_CACHE.get(cache_key)
 	if now is None and cache and cache.get("key") == inputs_key and (now_ts - cache["ts"]) < 15.0:
 		if agent_rows is not None:
@@ -148,6 +155,8 @@ def _collect_hourly_tokens_24h(stats_rows, now=None, window_days=1, agent_rows=N
 			request_windows.update(cache["window_rows"])
 		if rolling_series is not None:
 			rolling_series.update(cache["rolling_series"])
+		if unknown is not None:
+			unknown.update(cache["unknown"])
 		return cache["data"]
 
 	reg = metrics_sqlite._registry()
@@ -158,10 +167,12 @@ def _collect_hourly_tokens_24h(stats_rows, now=None, window_days=1, agent_rows=N
 		charts.update({"24h": (cuts[0][1], 900, {}), "7d": (cuts[1][1], 3600, {})})
 	labels = ["all"] + [provider.NAME for provider in reg.iter_providers() if provider.CHART_LABEL]
 	for lo, step, chart in charts.values():
-		chart.update({provider: _chart_buckets(lo, now_ts, step) for provider in labels})
+		chart.update({prefix + provider: _chart_buckets(lo, now_ts, step) for prefix in ("", MASTER) for provider in labels})
+	unsure = {}
 
-	def _add(prov, ts_epoch, inp, cc, out, cr, reqs=1, model=None, measured=None, hour=0, extra=None):
-		"""Add one request's token counts to the hour bucket of `ts_epoch` for the provider and for "all"."""
+	def _add(prov, ts_epoch, inp, cc, out, cr, reqs=1, model=None, measured=None, hour=0, extra=None, who=("agent", "")):
+		"""Add one request's token counts to the hour bucket of `ts_epoch` for the provider and for "all". WHO = (role, session):
+		a master's request counts in the "master:" keys too, one of an unknown run is noted."""
 		if ts_epoch is None or not cutoff <= ts_epoch <= now_ts:
 			return
 		p = str(prov or reg.DEFAULT_PROVIDER).lower()
@@ -177,13 +188,14 @@ def _collect_hourly_tokens_24h(stats_rows, now=None, window_days=1, agent_rows=N
 					part["est_usd"] += cost
 					shared.P.mark_unpriced(part, reg.unpriced(dict(model=model, provider=p, input=inp, cache_creation=cc, output=out, cache_read=cr), pricing))
 					part["sessions"] = 1
+		keys = ("all", p, MASTER + "all", MASTER + p) if who[0] == "master" else ("all", p)
 		for lo, step, chart in charts.values():
 			if ts_epoch < lo:
 				continue
 			if p not in chart:
-				chart[p] = _chart_buckets(lo, now_ts, step)
+				chart[p], chart[MASTER + p] = _chart_buckets(lo, now_ts, step), _chart_buckets(lo, now_ts, step)
 			h = int(ts_epoch // step) * step
-			for key in ("all", p):
+			for key in keys:
 				b = chart[key][h]
 				b["input"] += inp
 				b["cache_creation"] += cc
@@ -191,10 +203,16 @@ def _collect_hourly_tokens_24h(stats_rows, now=None, window_days=1, agent_rows=N
 				b["cache_read"] += cr
 				b["fresh"] += inp + cc + out
 				b["requests"] += reqs
+		if who[0] == "unknown":
+			run = (p, who[1])
+			unsure[run] = max(ts_epoch, unsure.get(run, ts_epoch))
+
+	def _who(sid):
+		return session_roles.run_role(sid, roles), session_roles.session_key(sid)
 
 	for prov, (_mid, stamp, _sid, _cwd, _model, inp, cc, out, cr, _usd) in usage_events:
 		if start_hour <= stamp <= now_ts:
-			_add(prov, stamp, inp, cc, out, cr)
+			_add(prov, stamp, inp, cc, out, cr, who=_who(_sid))
 
 	metrics_usage_rows._load_usage_rows()
 	parsed_paths = set()
@@ -218,32 +236,35 @@ def _collect_hourly_tokens_24h(stats_rows, now=None, window_days=1, agent_rows=N
 			if os.path.abspath(path) in parsed_paths:
 				continue
 			try:
-				if os.path.getmtime(path) < start_hour - 3600:
+				st = once.stat(path)
+				if st.st_mtime < start_hour - 3600:
 					continue
 			except OSError:
 				continue
-			fmt = shared.P.detect_transcript_format(path)
+			fmt = metrics_usage_rows._transcript_format(path, st)
+			# only the session's own file can be a master's: every other file belongs to a sub-agent
+			who = _who(s.get("sid", "")) if kind == "session" else ("agent", "")
 			measured = None if request_windows is None else {
 				key: dict(fresh=0, total_in=0, est_usd=0.0, sessions=0) for key, _ in cuts}
 			try:
 				if not shared.P.has_usage_lines(fmt):
-					events = metrics_usage_rows._parsed_events(path, fmt, lambda pth, f=fmt: shared.P.parse_transcript(f, pth, include_agents=True))
+					events = metrics_usage_rows._parsed_events(path, fmt, lambda pth, f=fmt: shared.P.parse_transcript(f, pth, include_agents=True), st)
 					metrics_usage_rows._agent_context(events, contexts, launches, bindings, s.get("sid", ""), s_prov)
 					for ev in events:
 						if ev.get("kind") == "request":
 							_add(s_prov, metrics_usage_rows._iso_to_utc_epoch(ev.get("ts")),
 							     ev.get("input"), ev.get("cache_creation"),
-							     ev.get("output"), ev.get("cache_read"), model=ev.get("model"), measured=measured, extra=ev.get("price_extra"))
+							     ev.get("output"), ev.get("cache_read"), model=ev.get("model"), measured=measured, extra=ev.get("price_extra"), who=who)
 				else:
-					for ts_epoch, inp, cc, out, cr, model, hour, extra in metrics_usage_rows._claude_usage_rows(path, fmt):
-						_add(s_prov, ts_epoch, inp, cc, out, cr, model=model, measured=measured, hour=hour, extra=extra)
+					for ts_epoch, inp, cc, out, cr, model, hour, extra in metrics_usage_rows._claude_usage_rows(path, fmt, st):
+						_add(s_prov, ts_epoch, inp, cc, out, cr, model=model, measured=measured, hour=hour, extra=extra, who=who)
 			except Exception:
 				continue
 			parsed_paths.add(os.path.abspath(path))
 			if measured is not None:
 				window_rows[os.path.abspath(path)] = dict(provider=s_prov, kind=kind, file=os.path.abspath(path),
 				                                          session=s.get("sid"), project_id=s.get("project_id", "home"),
-				                                          start=timefmt.format_utc(os.path.getmtime(path), "%Y-%m-%dT%H:%M"),
+				                                          start=timefmt.format_utc(st.st_mtime, "%Y-%m-%dT%H:%M"),
 				                                          _request_windows=measured)
 
 	if not project_id:
@@ -251,15 +272,20 @@ def _collect_hourly_tokens_24h(stats_rows, now=None, window_days=1, agent_rows=N
 	metrics_usage_rows._save_usage_rows()
 
 	# Fallback for stats_rows whose transcript file was not parsed on disk (e.g. synthetic fixtures or moved logs)
+	# Thousands of rows with relative paths: the working folder is asked once, not twice per row as os.path.abspath does.
+	cwd = None if metrics_sqlite._registry().PC.is_windows() else os.getcwd()
+	def full(p):
+		"""os.path.abspath(p) with the working folder asked above."""
+		return os.path.abspath(p) if cwd is None else os.path.normpath(os.path.join(cwd, p))
 	for r in stats_rows or []:
 		fp = r.get("file") or ""
 		r_prov = r.get("provider") or shared.P.DEFAULT_PROVIDER
 		for lo, step, chart in charts.values():
 			if r_prov not in chart:
-				chart[r_prov] = _chart_buckets(lo, now_ts, step)
-		if fp and os.path.abspath(fp) in parsed_paths:
+				chart[r_prov], chart[MASTER + r_prov] = _chart_buckets(lo, now_ts, step), _chart_buckets(lo, now_ts, step)
+		if fp and full(fp) in parsed_paths:
 			continue
-		if fp and os.path.abspath(os.path.join(shared.M.PROJECT, fp)) in parsed_paths:
+		if fp and full(os.path.join(shared.M.PROJECT, fp)) in parsed_paths:
 			continue
 		# 10.8.1: session-stats stores Claude rows relative to ~/.claude/projects/<mangled>/ ("<sid>.jsonl",
 		# "<sid>/subagents/agent-x.jsonl"): such a row is the same transcript as a parsed path ending in it (no second count)
@@ -279,7 +305,9 @@ def _collect_hourly_tokens_24h(stats_rows, now=None, window_days=1, agent_rows=N
 			r_out = r.get("output")
 			if r_in is None and r_cc is None and r_out is None and r.get("fresh"):
 				r_in = r.get("fresh")
-			_add(r_prov, st_ep, r_in, r_cc, r_out, r.get("cache_read"), r["requests"] if "requests" in r else 1)
+			role = session_roles.session_role(r, roles) or "agent"	# a row that is no session is not the master's
+			_add(r_prov, st_ep, r_in, r_cc, r_out, r.get("cache_read"), r["requests"] if "requests" in r else 1,
+			     who=(role, session_roles.session_key(r.get("session") or fp)))
 
 	ordered = {p: list(buckets.values()) for p, buckets in charts["main"][2].items()}
 	res = (ordered["all"], ordered)
@@ -294,6 +322,8 @@ def _collect_hourly_tokens_24h(stats_rows, now=None, window_days=1, agent_rows=N
 		agent_rows.extend(agents)
 	if request_windows is not None:
 		request_windows.update(window_rows)
+	if unknown is not None:
+		unknown.update(unsure)
 	rolling = {}
 	if rolling_series is not None:
 		rolling = {key: {p: list(buckets.values()) for p, buckets in charts[key][2].items()}
@@ -302,8 +332,34 @@ def _collect_hourly_tokens_24h(stats_rows, now=None, window_days=1, agent_rows=N
 		rolling_series.update(rolling)
 	if now is None:
 		metrics_usage_rows._HOURLY_CACHE[cache_key] = {"ts": now_ts, "key": inputs_key, "data": res, "agents": agents,
-		                          "window_rows": window_rows, "rolling_series": rolling}
+		                          "window_rows": window_rows, "rolling_series": rolling, "unknown": unsure}
 	return res
+
+
+MASTER = "master:"	# prefix of the chart keys that hold the master sessions only
+
+
+def _roles(stats_rows):
+	"""The roles of the recorded sessions, read once within one collection."""
+	state = getattr(shared.bound("M"), "STATE", None)
+	if state is None:
+		return {"agents": {}, "masters": set()}
+	return once.shared(("usage-roles", id(stats_rows)), lambda: session_roles.usage_index(state, stats_rows or ()))
+
+
+def _unknown_runs(unknown, ledger_rows=()):
+	"""{provider: [last request of each run that cannot be told apart]}, "all" holds every provider; token records of the ledger
+	name no session, so each of them is such a run."""
+	found = {"all": []}
+	for (provider, _sid), stamp in unknown.items():
+		found["all"].append(stamp)
+		found.setdefault(provider, []).append(stamp)
+	for row in ledger_rows:
+		stamp = metrics_usage_rows._iso_to_utc_epoch(row.get("start"))
+		if stamp is not None:
+			found["all"].append(stamp)
+			found.setdefault(row["provider"], []).append(stamp)
+	return found
 
 
 def _chart_buckets(lo, hi, step):

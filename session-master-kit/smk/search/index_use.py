@@ -3,14 +3,17 @@ import json
 import ntpath
 import os
 import re
+import shlex
 import sys
 
 if "M" not in globals():
     from smk.base.flat import MASTER as M
+from smk.base import search_ops
+from smk.search import grep_words
 
 WARNING_AT = 10
-SEARCHES = {"doc-search.py": {"q", "section", "toc", "tool", "usage", "local"},
-            "code-search.py": {"q", "def", "outline", "callers", "callees", "uses", "hier", "str", "writers", "local"}}
+SEARCHES = {"doc-search.py": set(search_ops.DOCS), "code-search.py": set(search_ops.CODE)}
+LINE_RANGES = re.compile(r"(?:\s*(?:\d+|\$)(?:\s*,\s*[+~]?(?:\d+|\$))?\s*p?\s*(?:[;\n]|$))+")	# of sed: `10,20p`
 RANGES = ("offset", "limit", "StartLine", "EndLine", "start_line", "end_line", "pages", "range")
 
 
@@ -43,6 +46,19 @@ def commands(raw, powershell=False):
         yield words
 
 
+def _shows_lines(args):
+    """True for `sed -n 10,20p FILE`: it reads known lines and searches nothing."""
+    scripts, words, rest = [], [], iter(args)
+    for arg in rest:
+        script = re.fullmatch(r"(?:-[a-zA-Z]*?e|--expression=?)(.*)", arg, re.S)
+        if script:
+            scripts.append(script[1] or next(rest, ""))
+        elif not arg.startswith("-"):
+            words.append(arg)
+    scripts = scripts or words[:1]
+    return any(re.fullmatch("-[a-zA-Z]*n[a-zA-Z]*", a) for a in args) and bool(scripts) and all(map(LINE_RANGES.fullmatch, scripts))
+
+
 def shell_calls(raw, nested=False, powershell=False):
     """Classify commands by executable and subcommand, including literal shell commands."""
     for words in commands(raw, powershell):
@@ -59,6 +75,8 @@ def shell_calls(raw, nested=False, powershell=False):
                 if arg.lower() in ("-command", "-c"):
                     yield from shell_calls(" ".join(args[i + 1:]), nested=True, powershell=True)
                     break
+        elif exe == "sed" and _shows_lines(args):
+            continue
         elif exe.lower() in ("grep", "rg", "egrep", "fgrep", "select-string", "findstr") or (exe == "sed" and any(re.fullmatch("-[a-zA-Z]*n[a-zA-Z]*", a) for a in args)):
             yield "greps", exe, args
         elif exe == "cat" and any(not a.startswith(("-", ">", "<")) for a in args) and ">" not in args:
@@ -222,25 +240,26 @@ def scan_kinds(command, cwd):
     sources = {"src", "source", "lib", "session-master-kit", *code.get("roots", [])} - {"."}
     folders = {"docs", "doc", *(g.split("/")[0] for g in docs.get("globs", []) if "/" in g)}
     for _, exe, args in shell_calls(command):
-        if exe != "rg" and not (exe in ("grep", "egrep", "fgrep") and any(
-                a in ("--recursive", "--dereference-recursive") or re.fullmatch("-[a-zA-Z]*[rR][a-zA-Z]*", a) for a in args)):
+        if exe not in ("rg", "grep", "egrep", "fgrep"):
             continue
-        if any(a in ("--files", "--help", "--version") for a in args):
+        search = grep_words.read(exe, args)
+        if not grep_words.recursive(exe, search) or grep_words.lists_only(search):
             continue
-        paths = [a for a in args if not a.startswith("-")]
-        if not any(a.startswith("--regexp=") for a in args):
-            paths = paths[1:]
-        for arg in paths or ["."]:
+        word = "|".join(search.patterns)
+        prose = [bool(grep_words.PROSE.search(g)) for g in search.globs]
+        wanted = {"doc"} if prose and all(prose) else {"code"} if prose and not any(prose) else {"code", "doc"}
+        for arg in search.paths or ["."]:
             path = os.path.relpath(os.path.join(cwd, arg), M.PROJECT).replace(os.sep, "/")
             if path.startswith("../") or os.path.isfile(os.path.join(M.PROJECT, path)):
                 continue
             if path == ".":
-                yield "code"
-                yield "doc"
+                yield from ((kind, word) for kind in ("code", "doc") if kind in wanted)
             elif any(part in folders for part in path.split("/")):
-                yield "doc"
+                if "doc" in wanted:
+                    yield "doc", word
             elif any(part in sources for part in path.split("/")) or any(path.startswith(d + "/") or path == d for d in sources):
-                yield "code"
+                if "code" in wanted:
+                    yield "code", word
 
 
 TRANSCRIPTS = re.compile(r"\.(?:claude[\\/]projects|codex[\\/](?:archived_)?sessions)\b")
@@ -268,6 +287,12 @@ def log_hint(command, sid):
         return ""
 
 
+def search_folder():
+    """The full path of the folder of the search tools: `reread_guard.search_dir` of this project, else the kit."""
+    configured = (M.CONFIG.get("reread_guard") or {}).get("search_dir")
+    return M.P.PC.posix_path(os.path.join(M.PROJECT, str(configured)) if configured else M.KIT_DIR).rstrip("/")
+
+
 def hint(data):
     """Claim each indexed kind once per session with an exclusive marker. Never open SQLite in the hook."""
     import hashlib
@@ -278,20 +303,24 @@ def hint(data):
     if logs:
         return logs
     from smk.project import folders
-    from smk.search import paths
+    from smk.search import grep_hint, paths
     rag = folders.index_folder(M.PROJECT, M.STATE)
     projects = getattr(M, "PROJECTS", None)
     files = paths.indexes(M.PROJECT, M.CONFIG, rag, projects, projects.current() if projects else "home")
     folder = os.path.join(M.STATE, "index-hints")
-    search_dir = (M.CONFIG.get("reread_guard") or {}).get("search_dir") or M.KIT_REL
     hints = []
-    for kind in dict.fromkeys(scan_kinds(data["tool_input"]["command"], data.get("cwd") or M.PROJECT)):
+    found = {}
+    for kind, word in scan_kinds(data["tool_input"]["command"], data.get("cwd") or M.PROJECT):
+        found.setdefault(kind, word)
+    for kind, word in found.items():
         if not os.path.isfile(files[kind]):
             continue
         try:
             os.makedirs(folder, exist_ok=True)
             with open(os.path.join(folder, hashlib.sha256(sid.encode()).hexdigest() + "-" + kind), "x"):
-                hints.append("python3 -I %s/%s-search.py q QUERY" % (search_dir.rstrip("/"), kind))
+                script = "%s/%s-search.py" % (search_folder(), kind)
+                query = grep_hint.query(word) if kind == "code" else ""
+                hints.append("python3 -I %s %s" % (shlex.quote(script), query or "q " + ("-- " * word.startswith("-") + shlex.quote(word) if word else "QUERY")))
         except OSError:
             continue
     return "HINT: try " + " or ".join(hints) if hints else ""

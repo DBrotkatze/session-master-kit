@@ -15,9 +15,8 @@ def process_identity(pid, role, project):
 	"""Capture a fresh process start token. Never promote an incomplete observation to ownership."""
 	if type(pid) is not int or pid <= 1:
 		raise OSError("invalid process id")
-	row = PC.fresh_process_row(pid)
-	start = row and row.get("start")
-	if not isinstance(start, str) or not start or start == "0" or row.get("pid") != pid:
+	start = PC.process_start(pid, fresh=True)
+	if not isinstance(start, str) or not start or start == "0":
 		raise OSError("cannot determine start identity of pid %d" % pid)
 	rec = dict(pid=pid, lstart=start, role=role, project=PC.folder_key(project))
 	if pid == os.getpid() and sys.argv and sys.argv[0] and not os.path.isabs(sys.argv[0]):
@@ -35,10 +34,14 @@ def identity_state(pid, start, matches=None):
 			return "dead"
 		if not exists or not isinstance(start, str) or not start or start == "0":
 			return "unknown"
-		row = PC.fresh_process_row(pid)
-		if not row or row.get("pid") != pid or not row.get("start") or row["start"] == "0":
+		if matches is None:	# no command line is needed
+			row, now = None, PC.process_start(pid, fresh=True)
+		else:
+			row = PC.fresh_process_row(pid)
+			now = row.get("start") if row and row.get("pid") == pid else None
+		if not now or now == "0":
 			return "unknown"
-		if row["start"] != start:
+		if now != start:
 			return "dead"
 		return "alive" if matches is None or matches(row) else "unknown"
 	except (OSError, ValueError, OverflowError):

@@ -97,7 +97,7 @@ def _make(project):
 	C, home = _copies(), _home()
 	source = source_of(project)
 	tree = os.path.join(folder(project), "tree")
-	if C.fast_copies()["state"] != "on" and C.size_above(source, tree, FULL_COPY_MAX):
+	if C.fast_copies(target=folder(project))["state"] != "on" and C.size_above(source, tree, FULL_COPY_MAX):
 		return "the project is too large to copy without copy-on-write clones"
 	joining.copy_folder(source, tree, exclude=(home.STATE, C.copies_dir()))
 	_save(project, {"source": os.path.realpath(source), "made": time.strftime("%Y-%m-%d %H:%M:%S"), "rows": [], "warned": []})
@@ -113,27 +113,31 @@ def reset(project):
 		return _make(project)
 
 
-def _keep_patch(project, patch, job):
-	"""Keep the patch and its start versions: the work folder of the job is removed later."""
+def _keep_patch(project, patch, job, data=None):
+	"""Keep the patch (DATA: its bytes, when the caller has read them) and its start versions: the work folder of the job is removed later."""
 	top = Path(folder(project)) / "patches"
 	top.mkdir(parents=True, exist_ok=True)
 	kept, n = top / (job + ".patch"), 1
 	while kept.exists():
 		n += 1
 		kept = top / ("%s.%d.patch" % (job, n))
-	shutil.copyfile(patch, kept)
+	data = Path(patch).read_bytes() if data is None else data
+	joining.write_new(kept, data)
 	start = joining.start_folder(patch)
 	if start.is_dir():	# only the files the patch changes, never through a link: the folder is the agent's
 		joining.start_dir(kept).mkdir()
-		for old, _new, _mode, _hunks in P._file_patches(Path(patch).read_bytes()):
+		for old, _new, _mode, _hunks in P._file_patches(data):
 			if old is not None and (source := P._target_file(start, old)).is_file():
 				joining.write_new(P._target_file(joining.start_dir(kept), old), source.read_bytes())
 	return str(kept)
 
 
-def add(project, patch, job):
-	"""Join PATCH of JOB to the next version and warn running agents; return the report lines."""
-	sha = hashlib.sha256(Path(patch).read_bytes()).hexdigest()
+def add(project, patch, job, checked=None):
+	"""Join PATCH of JOB to the next version and warn running agents; return the report lines. CHECKED: the sha256 the patch must have."""
+	data = Path(patch).read_bytes()
+	sha = hashlib.sha256(data).hexdigest()
+	if checked and sha != checked:
+		return ["next: %s NOT joined: %s is not the file that `job-patch make` checked" % (job, patch)]
 	with _locked(project):
 		_recover(project)
 		state = _load(project)
@@ -146,7 +150,7 @@ def add(project, patch, job):
 		state.pop("swapping", None)
 		if any(r["sha"] == sha and r["status"] == "joined" for r in state["rows"]):
 			return ["next: %s is joined already" % job]
-		kept = _keep_patch(project, patch, job)
+		kept = _keep_patch(project, patch, job, data)
 		row = {"job": job, "patch": kept, "sha": sha, "files": [], "note": "", "date": time.strftime("%Y-%m-%d %H:%M:%S")}
 		join = joining.Join(tree)
 		join.project = project
@@ -231,7 +235,7 @@ def _job_patches(work, since):
 		names = sorted(os.listdir(work))
 	except OSError:
 		return []
-	paths = [os.path.join(work, n) for n in names if n.endswith(".patch") and n != job_patch.RESERVED]
+	paths = [os.path.join(work, n) for n in names if n.endswith(".patch") and n.lower() != job_patch.RESERVED]
 	return [p for p in paths if os.path.isfile(p) and (since is None or os.path.getmtime(p) >= since)]
 
 
@@ -251,15 +255,17 @@ def _candidates(job, work, project):
 	return get
 
 
-def at_agent_done(job, project, work, since=None):
-	"""Save the start versions of the job's patches and join its patch to the next version; return the report lines."""
+def at_agent_done(job, project, work, since=None, refused=None):
+	"""Save the start versions of the job's patches and join its patch to the next version; return the report lines. REFUSED: why this job's
+	work is not to be joined. With a record of `job-patch make` only a hand-over that is in order is joined, and only the checked bytes."""
 	found = _job_patches(work, since) if work else []
 	try:
 		known = job_patch.record(job, work) if found else None
 	except ValueError as ex:
 		return ["next: %s: none joined: %s" % (job, ex)]
-	if known:	# the checked patch of `job-patch make`, no other
-		found = [p for p in found if os.path.basename(p) == known.get("patch")]
+	if known:	# the checked patch of `job-patch make`, no other; asked by its name, as the file system compares names
+		path = os.path.join(work, known.get("patch") or "")
+		found = [path] if os.path.isfile(path) and (since is None or os.path.getmtime(path) >= since) else []
 	if not found:
 		return []
 	out = []
@@ -273,9 +279,12 @@ def at_agent_done(job, project, work, since=None):
 			out.append("next: %s: no start version for %s" % (os.path.basename(patch), ", ".join(missing[:5])))
 	if not enabled(project):
 		return out
+	why = refused or (job_patch.problem(job, work) if known else None)
+	if why:
+		return out + ["next: %s NOT joined: %s" % (job, why)]
 	if len(found) > 1:
 		return out + ["next: %d patches in %s, none joined; `master.py next add PATCH` joins one" % (len(found), work)]
-	return out + add(project, found[0], job)
+	return out + add(project, found[0], job, checked=known.get("sha") if known else None)
 
 
 def show(project):

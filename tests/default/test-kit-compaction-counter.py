@@ -136,7 +136,7 @@ class CompactionTests(unittest.TestCase):
 		self.assertEqual(summary(self.claude, self.folder, self.transcript, log=log)[1]['pre_tokens'], 120000)
 
 	def test_only_appended_lines_are_decoded(self):
-		"""An unchanged file is not reopened and a resumed file is read at the prior offset."""
+		"""An unchanged file is not reopened and a resumed file is read at the prior offset, after a look at the last bytes before it."""
 		padding = {'type': 'tool_result', 'content': 'x' * 32768}
 		write_rows(self.transcript, *([padding] * 64), boundary())
 		previous_end = self.transcript.stat().st_size
@@ -150,9 +150,10 @@ class CompactionTests(unittest.TestCase):
 		with self.transcript.open('rb') as stream, mock.patch('builtins.open', return_value=mock.MagicMock()) as opened:
 			reader = opened.return_value.__enter__.return_value
 			reader.seek.side_effect = stream.seek
+			reader.read.side_effect = stream.read
 			reader.readline.side_effect = stream.readline
 			count, latest = summary(self.claude, self.folder, self.transcript)
-			reader.seek.assert_called_once_with(previous_end)
+			reader.seek.assert_called_once_with(previous_end - min(256, len(json.dumps(boundary())) + 1))	# the last bytes read before are compared
 			reader.readline.assert_called_once()
 		self.assertEqual((count, latest['post_tokens']), (2, 22222))
 

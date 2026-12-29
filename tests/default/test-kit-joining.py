@@ -4,6 +4,7 @@
 Usage: python3 -I test-kit-joining.py [KIT_ROOT]"""
 import atexit
 import difflib
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -470,16 +471,87 @@ class NextVersion(unittest.TestCase):
 		rc, out = run("job-patch", "base", "made", source)
 		self.assertEqual(rc, 0, out)
 		write(work + "/tree/made.txt", edit(LINES, 5, b"five\n"))
-		for name in ("first.patch", "second.patch"):
+		for name, text in (("first.patch", b"five\n"), ("second.patch", b"the second\n")):
+			write(work + "/tree/made.txt", edit(LINES, 5, text))
 			rc, out = run("job-patch", "make", "made", name)
 			self.assertEqual(rc, 0, out)
 		write(work + "/unchecked.patch", b"")
 		rc, out = run("agent-done", "made")
 		self.assertIn("next: made joined, 1 file(s)", out)
+		tree = run("next", "show")[1].split("tree: ")[1].strip()
+		self.assertEqual(read(tree + "/made.txt"), edit(LINES, 5, b"the second\n"))
 		run("next", "reset")
+
+	def handed(self, job, name=None):
+		"""A job with a checked patch of one change in made.txt; return its work folder."""
+		self.addCleanup(run, "next", "reset")
+		source = folder({"made.txt": LINES})
+		write(PROJ + "/made.txt", LINES)
+		run("next", "reset")
+		work = os.path.join(T, "work", job)
+		rc, out = run("agent-add", "--from", "boss", job, "work", "--status", os.path.join(PROJ, job + ".md"), "--work-dir", work)
+		self.assertEqual(rc, 0, out)
+		rc, out = run("job-patch", "base", job, source)
+		self.assertEqual(rc, 0, out)
+		write(work + "/tree/made.txt", edit(LINES, 5, b"five\n"))
+		rc, out = run("job-patch", "make", job, name or job + ".patch")
+		self.assertEqual(rc, 0, out)
+		return work
+
+	def test_a_job_that_did_not_deliver_joins_nothing(self):
+		for job, args, status in (("bad", ("--result", "bad"), None), ("part", ("--result", "partial"), None),
+		                          ("failed", ("--force",), b"STATUS: FAILED no\n")):
+			self.handed(job)
+			if status:
+				write(os.path.join(PROJ, job + ".md"), status)
+			rc, out = run("agent-done", job, *args)
+			self.assertEqual(rc, 0, out)
+			self.assertIn("next: %s NOT joined" % job, out)
+			self.assertNotIn("next: %s joined" % job, out)
+			rc, out = run("agent-done", job, *(a for a in args if a == "--force"))	# again without a verdict: the first one stands
+			self.assertNotIn("next: %s joined" % job, out)
+
+	def test_only_the_checked_bytes_are_joined(self):
+		work = self.handed("edited")
+		write(work + "/edited.patch", read(work + "/edited.patch").replace(b"+five", b"+other"))
+		rc, out = run("agent-done", "edited", "--force")
+		self.assertIn("next: edited NOT joined", out)
+		self.assertNotIn("next: edited joined", out)
+
+	def test_a_patch_swapped_after_the_check_is_not_joined(self):
+		work = self.handed("swapped")
+		from smk.copies import job_patch
+		from smk.upkeep import next_version
+		path = work + "/swapped.patch"
+
+		def swap(job, folder_):
+			write(path, read(path).replace(b"+five", b"+other"))
+
+		class Joined(Exception):
+			"""The patch went on to the join."""
+
+		sha = hashlib.sha256(read(path)).hexdigest()
+		for problem, joins in ((lambda job, folder_: None, True), (swap, False)):
+			with mock.patch.object(job_patch, "problem", problem), \
+			     mock.patch.object(job_patch, "record", lambda job, folder_: {"patch": "swapped.patch", "sha": sha}), \
+			     mock.patch.object(next_version, "enabled", lambda project: True), \
+			     mock.patch.object(next_version, "_candidates", lambda *a: lambda rel: iter(())), \
+			     mock.patch.object(next_version, "_locked", side_effect=Joined):
+				if joins:
+					self.assertRaises(Joined, next_version.at_agent_done, "swapped", "home", work)
+				else:
+					self.assertIn("NOT joined", "\n".join(next_version.at_agent_done("swapped", "home", work)))
+
+	def test_a_patch_made_again_under_a_name_of_another_case_is_joined(self):
+		work = self.handed("cased", "TWO.patch")
+		rc, out = run("job-patch", "make", "cased", "two.patch")
+		self.assertEqual(rc, 0, out)
+		rc, out = run("agent-done", "cased")
+		self.assertIn("next: cased joined, 1 file(s)", out)
 
 	def test_agent_done_joins_and_leaves_out_a_conflict(self):
 		write(PROJ + "/src/a.txt", LINES)
+		run("next", "reset")
 		for job, line, text in (("first", 5, b"five\n"), ("second", 5, b"other\n")):
 			work = os.path.join(T, "work", job)
 			write(work + "/base/src/a.txt", LINES)

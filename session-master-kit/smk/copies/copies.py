@@ -213,8 +213,9 @@ def _next_base_path(job):
 
 
 def base_files(job):
-	"""Return the paths of all base data of JOB (manifest, text archive, refresh data, lock), for cleaning up."""
-	return [_manifest_path(job), _base_zip_path(job), _next_base_path(job), os.path.join(copies_dir(), "base", job + ".lock")]
+	"""Return the paths of all base data of JOB (manifest, text archive, refresh data), for cleaning up. The job's lock file is no part of
+	it: whoever holds or waits for it must hold the same file, so it is never removed."""
+	return [_manifest_path(job), _base_zip_path(job), _next_base_path(job)]
 
 
 @contextlib.contextmanager
@@ -380,10 +381,10 @@ _FAST_COPIES = {}	# (source volume, copies volume, folders) -> (time of the prob
 
 
 def _copies_target():
-	"""Return the folder `copy JOB` writes into: the config copies.dir (before any "{job}") or <state dir>/copies."""
+	"""Return the folder `copy JOB` writes into: the config copies.dir (before any "{job}"), else the root of the work folders."""
 	d = _cfg().get("dir")
 	if not d:
-		return copies_dir()
+		return M._work_root()
 	d = str(d)
 	return _abs(d.split("{job}")[0] if "{job}" in d else d)
 
@@ -401,18 +402,19 @@ def _existing_dev(path):
 			path = parent
 
 
-def fast_copies(clone=None, now=None):
+def fast_copies(clone=None, now=None, target=None):
 	"""Tell whether agent copies of the project can be copy-on-write clones: {"state": "on" | "off" | "unknown", "reason": text}.
 
-	The answer comes from a real probe with platform_compat.clone_file: a tiny file made in the state folder is cloned into the
-	copies folder and both are removed again. Nothing is written in the project sources. The answer is cached per pair of
+	The answer comes from a real probe with platform_compat.clone_file: a tiny file is made and cloned on the volume of the copies
+	folder and both are removed again. Nothing is written in the project sources. The answer is cached per pair of
 	volumes (source folder, copies folder) for FAST_COPIES_TTL seconds, so a dashboard refresh never probes again.
-	CLONE replaces clone_file (tests); NOW replaces the clock.
+	CLONE replaces clone_file (tests); NOW replaces the clock; TARGET: another folder than that of the agent copies.
 	"""
 	clone = clone or PC.clone_file
 	now = time.time() if now is None else now
 	src_dir, src_dev = _existing_dev(default_source())
-	dst_dir, dst_dev = _existing_dev(_copies_target())
+	target = target or _copies_target()
+	dst_dir, dst_dev = _existing_dev(target)
 	if src_dev is None or dst_dev is None:
 		return {"state": "unknown", "reason": "the project or the copies folder cannot be read."}
 	key = (src_dev, dst_dev, src_dir, dst_dir)
@@ -424,19 +426,21 @@ def fast_copies(clone=None, now=None):
 	elif PC.PLATFORM.startswith("win"):
 		state, reason = "off", "the kit makes full copies on Windows."
 	else:
-		state, reason = _probe_fast(clone)
+		state, reason = _probe_fast(clone, target, dst_dev)
 	if state != "unknown":
 		_FAST_COPIES[key] = (now, state, reason)
 	return {"state": state, "reason": reason}
 
 
-def _probe_fast(clone):
-	"""Clone one temporary file from the state folder into the copies folder (or the state folder when that does not exist yet)."""
-	dst_dir = _copies_target()
+def _probe_fast(clone, dst_dir, dev):
+	"""Clone one temporary file within the volume DEV of the copies folder DST_DIR: in the state folder when that lies on it, else in DST_DIR."""
+	place = M.STATE if _existing_dev(M.STATE)[1] == dev else dst_dir
 	if not os.path.isdir(dst_dir):
+		if place == dst_dir:
+			return "unknown", "the copies folder does not exist yet, so the check could not run."
 		dst_dir = M.STATE
 	try:
-		with _temporary_file(M.STATE, ".smk-probe-") as path:
+		with _temporary_file(place, ".smk-probe-") as path:
 			with open(path, "wb") as fh:
 				fh.write(b"copy-on-write\n")
 			out = os.path.join(dst_dir, os.path.basename(path) + ".clone")
@@ -446,7 +450,7 @@ def _probe_fast(clone):
 				with contextlib.suppress(OSError):
 					os.unlink(out)
 	except OSError:
-		return "unknown", "the state folder cannot be written, so the check could not run."
+		return "unknown", "%s cannot be written, so the check could not run." % ("the state folder" if place == M.STATE else "the copies folder")
 	if ok:
 		return "on", ""
 	return "off", "this file system cannot clone files, so agents get full copies."
@@ -876,6 +880,31 @@ def _base_text(job, rel):
 		return None
 
 
+class _BaseTexts:
+	"""_base_text() of many files of JOB: the archive is opened once, at the first text asked for, and closed at the end of the block."""
+
+	def __init__(self, job):
+		"""Remember the job; nothing is opened yet."""
+		self.job, self.archive = job, None
+
+	def __enter__(self):
+		return self
+
+	def __exit__(self, *_):
+		"""Close the archive: Windows cannot replace an open one."""
+		if self.archive:
+			self.archive.close()
+
+	def get(self, rel):
+		"""The base content of REL, or None like _base_text()."""
+		try:
+			if self.archive is None:
+				self.archive = zipfile.ZipFile(_base_zip_path(self.job))
+			return self.archive.read(rel)
+		except (OSError, KeyError, zipfile.BadZipFile):
+			return None
+
+
 def conflict_hunks(target, path):
 	"""Return the number of conflict markers (`<<<<<<< ours` lines) in the work-tree file PATH of TARGET."""
 	data = _read(os.path.join(target, *path.split("/")))
@@ -927,14 +956,21 @@ def _case_alias(top, rel):
 	return name.replace(os.sep, "/") if name else None
 
 
-def plan_merge(job, info, changes, target, keep_both=False, swap=False, record=True, memory=True):
-	"""Decide for every change what the target gets; return (actions, state, totals). Writes nothing.
+def plan_merge(job, info, changes, target, keep_both=False, swap=False, record=True, memory=True, count=True):
+	"""Decide for every change what the target gets; return (actions, state, totals). Writes nothing. COUNT False: no line totals.
 
 	An action is {"path", "op" write/delete/skip, "data", "mode", "conflicts", "kept", "details"}. SWAP: see merge3. A mode (permission
 	bits) that only the target changed is kept. Raise MergeStop (all problems listed) when
 	a file cannot be merged: changed in the copy but deleted in the target, new on both sides with different content, deleted in the
-	copy but changed in the target, or changed on both sides and binary/oversized/without base text.
+	copy but changed in the target, or changed on both sides and binary/oversized/without base text; also when a file of the copy is not
+	the one that CHANGES (scan_changes) names any more.
 	"""
+	with _BaseTexts(job) as texts:
+		return _plan_merge(job, info, changes, target, keep_both, swap, record, memory, count, texts)
+
+
+def _plan_merge(job, info, changes, target, keep_both, swap, record, memory, count, texts):
+	"""plan_merge() with the base texts TEXTS."""
 	base_files = info["manifest"]["files"]
 	deleted = {c["path"] for c in changes if c["kind"] == "D"}
 	actions, problems, plus, minus, state = [], [], 0, 0, "applied"
@@ -956,11 +992,16 @@ def plan_merge(job, info, changes, target, keep_both=False, swap=False, record=T
 		tmode = None if tdata is None else _mode(os.stat(tpath))	# one look: the plan and its check mean the same file
 		if c["kind"] == "M" and tdata is not None and mode == base_files[rel][3]:
 			mode = tmode
-		cdata = None if c["kind"] == "D" else _read(os.path.join(info["path"], *rel.split("/")))
-		bdata = _base_text(job, rel) if c["kind"] != "A" else None
+		cdata = _read(os.path.join(info["path"], *rel.split("/")))
+		if c["kind"] == "D" and cdata is not None and _case_alias(info["path"], rel):
+			cdata = None	# only its new spelling is there
+		if (None if cdata is None else hashlib.sha256(cdata).hexdigest()) != c["sha"]:
+			problems.append("%s changed in the copy while it was read; nothing was written, run the command again" % rel)
+			continue
+		bdata = texts.get(rel) if c["kind"] != "A" else None
 		if bdata is not None and hashlib.sha256(bdata).hexdigest() != bsha:
 			bdata = None	# the archived text is not the file the manifest hashed: never merge on a wrong base
-		a, d = _delta(bdata, cdata)
+		a, d = _delta(bdata, cdata) if count else (0, 0)
 		plus, minus = plus + a, minus + d
 		if c["kind"] == "A":
 			if tdata is None:
@@ -1454,6 +1495,15 @@ def _sha_now(top, rel):
 		return None
 
 
+def _state_now(top, rel):
+	"""(sha256, permission bits) of REL; (None, None) when that exact spelling does not exist."""
+	sha = _sha_now(top, rel)
+	try:
+		return sha, None if sha is None else _mode(os.stat(os.path.join(top, *rel.split("/"))))
+	except OSError:
+		return None, None
+
+
 def _adopt_base(job, done=None):
 	"""Make the base data prepared in JOB.next.zip the base of the copy; return the paths left on the old base.
 
@@ -1501,7 +1551,7 @@ def _plan_refresh(job, info, target, mine, new, keep_both):
 	merge-copies would merge them, so a later merge gives the same result. Raise MergeStop when a file cannot be merged.
 	"""
 	top, base = info["path"], info["manifest"]["files"]
-	actions = plan_merge(job, info, mine, target, keep_both, swap=True)[0]
+	actions = plan_merge(job, info, mine, target, keep_both, swap=True, count=False)[0]
 	mine, new = {c["path"]: c for c in mine}, {c["path"]: c for c in new}
 	nxt = {}
 	for rel in sorted(set(mine) | set(new)):
@@ -1521,12 +1571,12 @@ def _plan_refresh(job, info, target, mine, new, keep_both):
 		if a["op"] == "write" and (hashlib.sha256(a["data"]).hexdigest(), a["mode"]) != (own["sha"], own["mode"]):
 			a.pop("orig_mode", None)
 			a.pop("orig", None)	# the content of the target; this action writes the copy, checked against "old"
-			todo.append(dict(a, old=own["sha"]))
+			todo.append(dict(a, old=(own["sha"], own["mode"] if own["sha"] else None)))
 	for rel in sorted(set(new) - set(mine)):
 		why = _target_problem(top, rel).replace("the target", "the copy")
 		if why:
 			problems.append("%s %s; nothing was written" % (rel, why))
-		old = (base.get(rel) or [None])[0]
+		old = (base[rel][0], base[rel][3]) if base.get(rel) else (None, None)
 		todo.append({"path": rel, "op": "delete", "old": old} if nxt[rel][0] is None else
 		            {"path": rel, "op": "write", "data": nxt[rel][1], "mode": nxt[rel][0][3], "old": old})
 	if problems:
@@ -1604,11 +1654,11 @@ def _write_refresh(job, top, todo, nxt, rec):
 		if old:
 			# An earlier sibling may already have changed the parent folder's spelling.
 			actual = _case_alias(top, old) or old
-			if os.path.basename(actual) != os.path.basename(old) or _sha_now(top, actual) != before[old]:
+			if os.path.basename(actual) != os.path.basename(old) or _state_now(top, actual) != before[old]:
 				return True
 			if alias or rel == actual:
 				return (alias or rel) != actual
-		return bool(alias) or _sha_now(top, rel) != before[rel]
+		return bool(alias) or _state_now(top, rel) != before[rel]
 
 	changed = [a["path"] for a in todo if changed_now(a)]
 	if changed:

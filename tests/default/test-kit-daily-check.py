@@ -324,6 +324,12 @@ rc, out = run("daily-check", "--all")
 ok(rc == 0 and "wait" in out and "asked Q" in out, "--all shows the table", out)
 rc, out = run("daily-check")
 ok(rc == 0 and before == (open(LEDGER, "rb").read(), open(os.path.join(ST, "daily-check.json"), "rb").read()), "nothing written", out)
+# a review record without a number of changes counts as one, a week ends where the next one starts, a history that cannot be read is a warning
+odd = check("rows = [dict(ended=%r - days * 86400, kind='review', changes=n) for days, n in ((0, None), (1, '5'), (2, 3), (3, True), (7, 4))]\n"
+            "D._lines = lambda path: rows\nD._epoch = lambda stamp: stamp\nout = D.review_share(%r)" % (NOW, NOW))
+ok("3 individual, 1 joint (3 changes)" in odd[0] and "0 individual, 1 joint (4 changes)" in odd[1], "odd records and the edge of a week", odd)
+rc, out = run(py="D = m._submod('daily_check')\ndef broken(path):\n\traise OSError('no access')\nD._lines = broken\nprint('code', D.cli(['--all']))")
+ok(rc == 0 and "code 0" in out and "WARNING: review_share: not computed (no access)" in out, "an unreadable history is a warning", out)
 rc, out = run("daily-check", "--bogus")
 ok(rc != 0 and "usage" in out, "unknown option", out)
 

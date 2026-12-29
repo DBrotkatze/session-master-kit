@@ -15,6 +15,7 @@ from smk.base.platform_compat import RAG_READ_WINDOW
 from smk.dashboard import shared
 from smk.ledger import store
 from smk.project import folders
+from smk.search import log_config
 from smk.search import paths
 
 
@@ -155,6 +156,8 @@ def _configured_sqlite_files():
 			files[os.path.normcase(os.path.realpath(path))] = (name, path, key)
 	cache = paths.embedding(m.PROJECT, m.CONFIG, m.STATE)
 	files[os.path.normcase(os.path.realpath(cache))] = (paths.metric_name(cache, m.STATE, "helper"), cache, None)
+	logs = log_config.database(projects.folder("home") if projects else m.PROJECT, m.STATE, m.CONFIG)
+	files[os.path.normcase(os.path.realpath(logs))] = (paths.metric_name(logs, m.STATE, "logs", ""), logs, "home")
 	ledger = _ledger_database()
 	if ledger:
 		name = paths.metric_name(ledger, m.STATE, "helper")
@@ -179,11 +182,13 @@ def _describe(rel, full, used):
 	places = [p for root in roots for p in (root, folders.main_checkout(root)) if p]
 	real = os.path.normcase(os.path.realpath(full))
 	base = os.path.basename(full)
-	label = {"code.sqlite": "Code search", "docs.sqlite": "Docs search", "helper-embed.sqlite": "Embeddings"}.get(base, base)
+	label = {"code.sqlite": "Code search", "docs.sqlite": "Docs search", "helper-embed.sqlite": "Embeddings", "logs.sqlite": "Session logs"}.get(base, base)
 	if used and re.fullmatch(r"(?:.*/)?[0-9a-f]{16}\.sqlite", rel):
 		label = "Ledger"
 	elif used and rel.startswith("helper/"):
 		label = "Embeddings"
+	elif used and rel.startswith("rag/logs/"):
+		label = "Session logs"
 	shown, inside_db = rel, False
 	for root in places:
 		top = os.path.normcase(os.path.realpath(root))
@@ -259,15 +264,40 @@ def _is_database(path):
 		return "not a database" not in str(ex)
 
 
+def _index_folders():
+	"""(folder, panel name prefix, project key) of the database folder of every registered project."""
+	m = shared.M
+	projects = getattr(m, "PROJECTS", None)
+	if not projects:
+		return [(folders.index_folder(m.PROJECT, m.STATE), "", "home")]
+	found = []
+	for key in projects.rows:
+		try:
+			found.append((projects.index(key), "rag/" if key == "home" else "rag/projects/%s/" % key, key))
+		except (OSError, ValueError):	# a linked or unusable folder is not listed
+			pass
+	return found
+
+
+def _index_owner(full):
+	"""The project whose database folder holds the file FULL (the innermost one), or None."""
+	real = os.path.normcase(os.path.realpath(full))
+	held = [(len(top), key) for folder, _, key in _index_folders()
+	        for top in [os.path.normcase(os.path.realpath(folder))] if real.startswith(top + os.sep)]
+	return max(held)[1] if held else None
+
+
 def _walk_sqlite_dbs(shallow=False):
-	"""Walk M.STATE (and the external search index folder) for SQLite database files: ending `.sqlite` and the SQLite header."""
+	"""Walk M.STATE, the external search index folder and the database folder of every project for SQLite database files: ending
+	`.sqlite` and the SQLite header."""
 	found = []
 	seen = set()
-	roots = [shared.M.STATE]
+	roots = [(shared.M.STATE, None)]
 	rag_env = _registry().env_rag_dir()
 	if rag_env and os.path.isdir(rag_env):
-		roots.append(os.path.abspath(rag_env))
-	for root in roots:
+		roots.append((os.path.abspath(rag_env), None))
+	roots.extend((os.path.abspath(folder), prefix) for folder, prefix, _ in _index_folders())
+	for root, prefix in roots:
 		if not root or not os.path.isdir(root):
 			continue
 		for dirpath, dirnames, filenames in os.walk(root):
@@ -281,12 +311,16 @@ def _walk_sqlite_dbs(shallow=False):
 				seen.add(full)
 				try:
 					rel = _registry().PC.posix_path(os.path.relpath(full, shared.M.STATE))
-					if rel.startswith(".."):
-						rel = os.path.basename(full)
-				except Exception:
+					outside = rel.startswith("..")
+				except ValueError:	# another drive (Windows) has no relative path
+					outside = True
+				if outside:
 					rel = fn
 				if getattr(shared.M, "PROJECTS", None) and root != shared.M.STATE:
-					rel = "rag/" + _registry().PC.posix_path(os.path.relpath(full, root))
+					if prefix and outside:	# the name of this project's own folder
+						rel = prefix + _registry().PC.posix_path(os.path.relpath(full, root))
+					else:
+						rel = "rag/" + _registry().PC.posix_path(os.path.relpath(full, root))
 				found.append((rel, full))
 	return found
 
@@ -489,9 +523,8 @@ def _collect_sqlite_stats(project_id=None):
 			# Only project indexes are private. The coordination databases serve every registered folder.
 			entry = configured.get(os.path.normcase(os.path.realpath(full)))
 			owner = entry[2] if entry else None
-			if not entry and os.path.basename(full) in ("code.sqlite", "docs.sqlite"):
-				folder = os.path.normcase(os.path.realpath(os.path.dirname(full)))
-				owner = next((k for k in shared.M.PROJECTS.rows if folder == shared.M.PROJECTS.index(k)), None)
+			if not entry:
+				owner = _index_owner(full)
 				if owner is None and rel.startswith("rag/projects/"):
 					owner = rel.split("/")[2]
 			if project_id and owner and owner != project_id:

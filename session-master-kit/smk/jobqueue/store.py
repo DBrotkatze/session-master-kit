@@ -6,6 +6,7 @@ look at each machine), runners.json (the machine list of the project that has on
 SMK_QUEUE_DIR names another folder, SMK_QUEUE_SETTINGS a JSON file with the "machine" settings."""
 import hashlib
 import collections
+import glob
 import json
 import marshal
 import math
@@ -18,6 +19,7 @@ import time
 from smk.base import platform_compat as PC
 from smk.base import timefmt
 from smk.jobqueue import queue_text
+from smk.jobqueue import waiters
 from smk.session import home
 from smk.session.home import P
 
@@ -168,6 +170,9 @@ def write(name, value):
 	PC.state_files().write_file(path(name), json.dumps(value, ensure_ascii=False))
 
 
+_READ_AGAIN = object()	# no block given: read the settings now; None is a given block: there is none
+
+
 def _machine_config():
 	name = os.environ.get("SMK_QUEUE_SETTINGS")
 	if name:
@@ -182,9 +187,9 @@ def _machine_config():
 	return config.get("machine")
 
 
-def metrics_settings():
+def metrics_settings(block=_READ_AGAIN):
 	"""The settings "machine": {"metrics": {...}}: this project's, else those the project with the machine list published."""
-	raw = _machine_config()
+	raw = _machine_config() if block is _READ_AGAIN else block
 	if isinstance(raw, dict) and raw.get("runners"):
 		return raw.get("metrics")
 	return read("runners.json").get("metrics")
@@ -199,9 +204,9 @@ def metrics_path():
 PLACE = "@agents"	# the built-in place of this computer where agent jobs run; no machine of the settings may have this name
 
 
-def own_settings():
+def own_settings(block=_READ_AGAIN):
 	"""(runners, queue settings) of this project's config, both empty when it names no machine."""
-	raw = _machine_config()
+	raw = _machine_config() if block is _READ_AGAIN else block
 	raw = raw if isinstance(raw, dict) else {}
 	rows = raw.get("runners") if isinstance(raw.get("runners"), list) else []
 	runners, seen = [], set()
@@ -223,22 +228,22 @@ def _number(value, default):
 	return value if type(value) in (int, float) and 0 <= value <= 1e12 else default
 
 
-def agent_settings():
+def agent_settings(block=_READ_AGAIN):
 	"""The settings of the agent rows, of this project only: another project's service does not start this one's agents."""
-	raw = _machine_config()
+	raw = _machine_config() if block is _READ_AGAIN else block
 	raw = raw.get("agents") if isinstance(raw, dict) else None
 	raw = raw if isinstance(raw, dict) else {}
 	tooling = home.CONFIG.get("tooling")
 	load = _number(tooling.get("max_load") if isinstance(tooling, dict) else None, home.TOOLING["max_load"])
 	out = {k: _number(raw.get(k), v) for k, v in AGENTS.items()}
 	launchers = raw.get("launchers") if isinstance(raw.get("launchers"), dict) else {}
-	return dict(out, max_load=_number(raw.get("max_load"), load), enabled=raw.get("enabled") is True, hold_on_stop=raw.get("hold_on_stop") is not False,
+	return dict(out, max_load=_number(raw.get("max_load"), load), enabled=raw.get("enabled") is True,
 	            launchers={k: v for k, v in launchers.items() if isinstance(v, list) and v and all(isinstance(a, str) for a in v)})
 
 
-def settings():
+def settings(own=None):
 	"""(runners, queue settings with defaults): this project's, else those the project with a machine list published."""
-	runners, extra = own_settings()
+	runners, extra = own or own_settings()
 	if not runners:
 		shared = read("runners.json")
 		runners, extra = shared.get("runners") or [], shared.get("queue") or {}
@@ -316,10 +321,17 @@ def update(change):
 		state["id"] = state.get("id") or os.urandom(4).hex()
 		result.append(change(state))
 		ended[:] = [(j["id"], end_text(j["id"], j) if j["state"] in FINAL else None) for j in state["jobs"] if j.get("waiter")]
-		return state if marshal.dumps(state, 2) != before else None
+		if marshal.dumps(state, 2) != before:
+			return state
+		_end_notes(ended)	# nothing to write: repair the notes while the lock is held
+		return None
 
-	PC.state_files().update_json(path("queue.json"), apply, codec=queue_text.Codec)
-	_end_notes(ended)
+	def written(name, state, text):
+		queue_text.Codec.written(name, state, text)
+		_end_notes(ended)	# under the lock: an older update never follows a newer one
+
+	codec = type("Codec", (queue_text.Codec,), {"written": staticmethod(written)})
+	PC.state_files().update_json(path("queue.json"), apply, codec=codec)
 	return result[0]
 
 
@@ -403,17 +415,31 @@ def elapsed(job):
 def bound(job, cfg):
 	"""The one rule for a job not seen as ended: True while it stays with its machine although that one may be silent or gone from the list.
 	A start without an answer: until the machine answers. A confirmed one: until its time limit plus lost_after, unless it is --repeatable
-	(a reservation only when the process waiting for it has ended). `queue cancel ID --give-up` ends both."""
+	(a reservation only when every process waiting for it has ended). `queue cancel ID --give-up` ends both."""
 	if "start" in job or job["state"] not in ACTIVE:	# an agent row has a rule of its own (agent_job.py)
 		return False
 	if job.get("unsure"):
 		return True
-	if job["state"] != "running":
+	if job.get("abandoned") or job["state"] != "running":
 		return False
-	owner = job.get("waiter")
-	if job.get("repeatable") and not (reservation(job) and (not owner or PC.pid_alive(owner["pid"]) and PC.lock_process_start(owner["pid"]) == owner["start"])):
+	if job.get("repeatable") and not (reservation(job) and not waiters.abandoned(job, log_file(job["id"]))):
 		return False
 	return elapsed(job) < job["minutes"] * 60 + cfg["lost_after"]
+
+
+def leave_works(entry):
+	"""The attempt of ENTRY ends without its program having ended its work: the machines end what it declared (queue works). A row is
+	[machine, name, declared at, end of the attempt]: what began after that end is other work, whatever its name."""
+	if entry.get("started"):
+		entry["end_works"] = [*(entry.get("end_works") or ()), *([*row[:3], time.time()] for row in entry.pop("started"))]
+
+
+LEFT_DAYS = 30	# an ended job stays in the list so long while a machine still has to end its work
+
+
+def left_works(job, now):
+	"""True while a machine still has to end work of the ended JOB."""
+	return any(now - row[-1] < LEFT_DAYS * 86400 for row in job.get("end_works") or ())
 
 
 def finish(entry, state, code=None, why=None):
@@ -426,6 +452,11 @@ def finish(entry, state, code=None, why=None):
 	if entry["state"] == "waiting":
 		from smk.jobqueue import plan
 		plan.note_wait(entry, None, time.time())
+	if ended is None and (state == "cancelled" or why == "time limit" or code is None):	# no exit code: nobody saw its program end
+		leave_works(entry)
+	entry.pop("started", None)	# ended by its own program: a later attempt has nothing to end
+	if state == "cancelled" and entry.get("abandoned"):
+		why = why or "the process waiting for it has ended"
 	entry.pop("away", None)
 	entry.update(state=state, exit_code=code, why=why, ended_ts=time.time(), cancel=False)
 
@@ -436,6 +467,9 @@ def requeue(entry, why):
 	entry.pop("away", None)
 	entry.pop("started_mono", None)
 	entry.pop("works", None)
+	entry.pop("hold", None)
+	leave_works(entry)
+	entry.pop("abandoned", None)
 	if "declared" in entry:	# it asks again for what was declared: the measured need is found anew at the next start
 		entry["cpus"], entry["mem_gb"] = entry.pop("declared")
 	entry.update(state="waiting", machine=None, run=None, unsure=False, exit_code=None, why=why, started_ts=None, ended_ts=None, cancel=False,
@@ -493,12 +527,13 @@ def _end_notes(rows):
 
 def end_note(number):
 	"""Write or remove the note of job NUMBER as its state in the queue asks."""
-	entry = job(load(), number)
-	try:
-		os.remove(note_file(number))	# a failure may count as done later: written anew
-	except OSError:
-		pass
-	_end_notes([(number, None if entry and entry["state"] not in FINAL else end_text(number, entry))])
+	with PC.state_files().locked(path("queue.json")):	# the state and its note belong together
+		entry = job(load(), number)
+		try:
+			os.remove(note_file(number))	# a failure may count as done later: written anew
+		except OSError:
+			pass
+		_end_notes([(number, None if entry and entry["state"] not in FINAL else end_text(number, entry))])
 
 
 def log_file(number):
@@ -574,12 +609,13 @@ def tidy(state, cfg):
 	"""Drop finished jobs, and their logs, beyond the age and number limits."""
 	old = time.time() - cfg["keep_days"] * 86400
 	ended = sorted((j for j in state["jobs"] if j["state"] in FINAL), key=lambda j: j["ended_ts"] or 0, reverse=True)
-	wanted = needed(state)
-	gone = {j["id"] for i, j in enumerate(ended) if (i >= cfg["keep_jobs"] or (j["ended_ts"] or 0) < old) and j["id"] not in wanted}
+	wanted, now = needed(state), time.time()
+	gone = {j["id"] for i, j in enumerate(ended) if (i >= cfg["keep_jobs"] or (j["ended_ts"] or 0) < old) and j["id"] not in wanted
+	        and not left_works(j, now)}
 	keep_record([j for j in state["jobs"] if j["id"] in gone], time.time())
 	state["jobs"] = [j for j in state["jobs"] if j["id"] not in gone]
 	for number in gone:
-		for name in (log_file(number), note_file(number), path("logs", "%d.base" % number)):
+		for name in (log_file(number), note_file(number), path("logs", "%d.base" % number), *glob.glob(glob.escape(log_file(number)) + ".beat-*")):
 			try:
 				os.remove(name)
 			except OSError:
@@ -616,7 +652,7 @@ def _move(state, entry, where, other):
 
 
 def action(name, number=None, machine=None, where=None, other=None, code=None):
-	"""cancel, finish (with CODE), give_up, retry, first, move (a job; WHERE: up, down, top, before OTHER); hold, release (an agent row, by hand);
+	"""cancel, finish (with CODE), give_up, retry, first, move (a job; WHERE: up, down, top, before OTHER); hold, release (a waiting job, by hand);
 	pause_machine, resume_machine; pause, resume (the queue). Return a line; ValueError when impossible."""
 	if name == "move" and where == "top":
 		name = "first"
@@ -683,6 +719,8 @@ def action(name, number=None, machine=None, where=None, other=None, code=None):
 				if why:
 					raise ValueError("job %d is not retried, %s. A new run: `queue agent`" % (number, why))
 			requeue(entry, None)
+			waiters.clear(entry)	# else a dead one ends the new attempt
+			entry.pop("full", None)
 			entry.update(lost=0, tries=0, after=[])
 			if "start" in entry:
 				from smk.jobqueue import starts
@@ -691,15 +729,30 @@ def action(name, number=None, machine=None, where=None, other=None, code=None):
 		if name == "move":
 			return _move(state, entry, where, other)
 		if name == "works":
-			if not reservation(entry) or entry["state"] in FINAL:
+			there, slash, what = (where or "").rpartition("/")
+			if entry["state"] in FINAL or not (slash or reservation(entry)):
 				raise ValueError("job %d holds no place" % number)
-			if not re.fullmatch(r"pgid:[1-9]\d*|[A-Za-z0-9][A-Za-z0-9_.-]*", where or ""):
+			if not re.fullmatch(r"pgid:[1-9]\d*|[A-Za-z0-9][A-Za-z0-9_.-]*", what):
 				raise ValueError("not the name of a container or pgid:N: %s" % where)
-			entry["works"] = where
+			if slash and there not in [r["name"] for r in settings()[0]]:
+				raise ValueError("unknown machine: %s" % there)
+			if not (there or entry.get("machine")):
+				raise ValueError("job %d has no machine yet: name it as MACHINE/%s" % (number, what))
+			row = [there or entry["machine"], what, time.time()]
+			entry["started"] = [r for r in entry.get("started") or () if r[:2] != row[:2]] + [row]
+			if row[0] == entry.get("machine"):
+				entry["works"] = what
 			return "job %d: its work runs in %s" % (number, where)
 		if name in ("hold", "release"):
-			if "start" not in entry or entry["state"] != "waiting":
-				raise ValueError("job %d is no waiting agent job or reminder" % number)
+			if entry["state"] != "waiting":
+				raise ValueError("job %d does not wait" % number)
+			if "start" not in entry:	# a command job: its priority, rank and waited time stay, so its place does
+				if name == "release" and not entry.get("hold"):
+					raise ValueError("job %d is not held" % number)
+				entry["hold"] = name == "hold"
+				return "job %d %s" % (number, "held" if name == "hold" else "released")
+			if name == "release" and entry["state_dir"] != home.STATE:
+				raise ValueError("job %d belongs to another installation; release it there" % number)
 			held = entry["start"]["held"]
 			if name == "release" and (held or {}).get("by") != "hand":
 				raise ValueError("the master must release job %d" % number if held else "job %d is not held by hand" % number)

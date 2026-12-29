@@ -11,17 +11,46 @@ def _scalar(v):
     return str(v)
 
 
+class Keys(dict):
+    """A mapping that knows the line of each key."""
+
+    def __init__(self):
+        super().__init__()
+        self.lines = {}
+
+    def put(self, key, value, line):
+        """Set KEY, written on LINE, to VALUE; returns VALUE."""
+        self[key], self.lines[key] = value, line
+        return value
+
+
+class Items(list):
+    """A list that knows the line of each item."""
+
+    def __init__(self):
+        super().__init__()
+        self.lines = []
+
+    def put(self, value, line):
+        """Append VALUE, written on LINE; returns VALUE."""
+        self.append(value)
+        self.lines.append(line)
+        return value
+
+
 def _flatten(self, limit, obj, locate, dkind, out, path="", depth=0):
     """Depth-first flatten of a parsed JSON/YAML object into entries (scalars plus dict keys up to depth 2), bounded by the
-    configured depth and entry limits; LOCATE(key) gives the line of the next occurrence of that key."""
+    configured depth and entry limits; LOCATE(key) gives the line of the next occurrence of that key, unless the container knows its
+    LINES (see Keys and Items)."""
     if len(out) >= self.entries or depth > self.depth:
         return
+    lines = getattr(obj, "lines", None)
     items = obj.items() if isinstance(obj, dict) else enumerate(obj) if isinstance(obj, list) else ()
     for k, v in items:
         if len(out) >= self.entries:
             return
         key = str(k)
-        line = locate(key) if isinstance(obj, dict) else locate(None)
+        line = lines[k] if lines else locate(key) if isinstance(obj, dict) else locate(None)
         p = "%s.%s" % (path, key) if path else key
         leaf = key if isinstance(obj, dict) else "%s[%s]" % (path.rsplit(".", 1)[-1], key)
         s = _scalar(v)
@@ -43,8 +72,9 @@ def _locator(text):
     def locate(key):
         """Line of the next occurrence of KEY (None: keep the last line)."""
         if key is not None:
+            quoted = re.compile('"%s"\\s*:' % re.escape(str(key))).search(text, st["pos"])  # a key, not an equal value
             for pat in ('"%s"' % key, key + ":", key):
-                i = text.find(pat, st["pos"])
+                i = quoted.start() if quoted else text.find(pat, st["pos"])
                 if i >= 0:
                     st["pos"], st["line"] = i + 1, bisect.bisect_left(nl, i) + 1
                     break

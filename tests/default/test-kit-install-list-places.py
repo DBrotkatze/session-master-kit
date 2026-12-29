@@ -18,7 +18,7 @@ installer = master._submod("installer")
 from smk.project import config as project_config  # noqa: E402
 
 QUESTIONS, TASKS = "docs/tasks/open-questions.md", "docs/tasks/open-tasks.md"
-PLACES = {"docs_first": True,
+PLACES = {"docs_first": True, "git_guard": True, "plugins": {"project_checks": dict.fromkeys(("links", "loose_files", "large_files", "line_ends", "rule_checks", "demo_install"), True)},
           "tooling": {"questions_file": QUESTIONS, "tasks_file": TASKS},
           "protected_files": ["docs/handover.md", QUESTIONS, TASKS, "docs/tasks/ledger.jsonl"],
           "doc_search": {"exclude": ["docs/agent-status/", QUESTIONS, TASKS]}}
@@ -42,6 +42,17 @@ class Seed(unittest.TestCase):
 		with contextlib.redirect_stdout(out):
 			installer._seed_list_places(installer._project_upgrade(str(self.root), str(self.dest)), dry=dry)
 		return out.getvalue()
+
+	def test_state_folder_of_the_target(self):
+		"""The install looks for the programs of the project in its own state folder, also when the caller has another one."""
+		from smk.project import folders
+		root, dest = str(self.root), str(self.dest)
+		with mock.patch.dict(os.environ, SESSION_MASTER_DIR=str(self.root / "of-the-caller")):
+			states = installer._target_states(root, dest)
+			self.assertEqual(states[0], folders.state_dir(root, {}, use_environment=False))
+			self.path.write_text('{"state_dir": "own"}')
+			self.assertEqual(installer._target_states(root, dest)[0], str(self.root / "own"))
+		self.assertNotIn(str(self.root / "of-the-caller"), states)
 
 	def test_new_project(self):
 		"""A project without anything gets the three settings."""

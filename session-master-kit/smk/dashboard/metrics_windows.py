@@ -70,7 +70,7 @@ def _collect_window_breakdowns(stats_rows, project_id=None, ledger_rows=None, no
 	def breakdown(lo, window):
 		"""The usage per provider and the totals of one window."""
 		# No task events: only the provider split and the totals are used, and both come from the transcripts.
-		sec, _, totals = shared.M.report_data(lo, hi, overlap=True, events=[], stats_rows=transcripts)
+		sec, _, totals = shared.M.report_data(lo, hi, overlap=True, events=[], stats_rows=transcripts, providers_only=True)
 		split = sec["provider"]
 		for provider, tokens in split["tokens"].items():
 			provider_usage(provider, window, tokens, split["usd"].get(provider, 0.0), split["count"].get(provider, 0),

@@ -162,8 +162,18 @@ def _master_reason(path):
 	        % (path, _place(), os.path.join(_place(), "tmp")))
 
 
+def _alternatives(word):
+	"""The words that WORD stands for where the reader put the values of a loop variable in braces, `{a,b}/x`. An alternative whose start
+	only the running shell knows is left out, as such a word alone is."""
+	found = re.match(r"(.*?)\{([^{}]*)\}(.*)\Z", word, re.S)
+	if not found or shell_commands.UNKNOWN not in found[2] and os.sep not in found[2]:
+		return [word]
+	return [os.path.join(found[1], one) + found[3] for one in found[2].split(",") if not one.startswith(shell_commands.UNKNOWN)]
+
+
 def _full(word, cwd):
-	return shell_commands.plain(shell_commands.joined(cwd, word)) if word and not word.startswith(shell_commands.UNKNOWN) else None
+	path = shell_commands.joined(cwd, word) if word and not word.startswith(shell_commands.UNKNOWN) else None	# None: a relative word in an unknown folder
+	return shell_commands.plain(path) if path else None
 
 
 def _operands(words, valued):
@@ -241,9 +251,10 @@ def shared_copies(commands):
 			target = next((words[i + 1] for i, w in enumerate(words[:-1]) if w == "-t"), None)
 			target = target or next((w.split("=", 1)[1] for w in options if w.startswith("--target-directory=")), None)
 			target = target or (rest[-1] if len(rest) > 1 else None)
-			path = _full(target, command.cwd) if target else None
-			if path and (not plain_cp or _shares_blocks(path)):
-				out.append(path)
+			for one in _alternatives(target) if target else ():
+				path = _full(one, command.cwd)
+				if path and (not plain_cp or _shares_blocks(path)):
+					out.append(path)
 	return out
 
 
@@ -258,7 +269,7 @@ def refusal(writes, commands, paths, agent, master):
 			        "`--reflink` (GNU cp on a file system that shares blocks: --reflink=never)." % (os.path.join(os.environ.get(WORK_ENV) or _place(), "..."), path))
 	targets = [shell_commands.plain(w.path) for w in writes] + other_writes(commands) + [p for p in paths if p]
 	check = _agent_reason if agent else _master_reason
-	for path in targets:
+	for path in (one for target in targets for one in _alternatives(target)):
 		if shell_commands.UNKNOWN in path:
 			path = path.split(shell_commands.UNKNOWN)[0]
 		reason = check(path) if os.path.isabs(path) else None

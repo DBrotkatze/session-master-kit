@@ -69,12 +69,16 @@ def write_new(path, data):
 		fh.write(data)
 
 
+UNREAD_MOST = 64
+
+
 class Join:
 	"""The state of one join: what was merged three-way, which conflicts are left and which were solved from memory."""
 
 	def __init__(self, target, into=False, memory=True, record=True):
 		self.target, self.into, self.memory, self.record = Path(target), into, memory, record
-		self.threeway, self.remembered, self.conflicts, self.marked, self.names = [], [], [], set(), []
+		self.threeway, self.remembered, self.conflicts, self.marked = [], [], [], set()
+		self._names, self._unread = [], []	# removed names; changes not yet searched for them
 		self._project = None
 
 	@property
@@ -155,12 +159,29 @@ class Join:
 		return data
 
 	def note_names(self, patch, rel, before, after):
-		"""Remember the names which PATCH removes from the Python or Java file REL."""
+		"""Keep the change of REL by PATCH; the Python or Java file is analyzed only when `names` is asked."""
+		if rel.endswith((".py", ".java")):
+			self._unread.append((patch, rel, before, after))
+			if len(self._unread) >= UNREAD_MOST:	# a long series does not hold every version of its files
+				self._search_names()
+
+	@property
+	def names(self):
+		"""The removed names [(name, path, patch)]."""
+		self._search_names()
+		return self._names
+
+	def _search_names(self):
+		unread, self._unread = self._unread, []
+		for change in unread:
+			self._removed_names(*change)
+
+	def _removed_names(self, patch, rel, before, after):
 		old, new = defined(rel, before), defined(rel, after)
 		if old is None or new is None:	# a text which does not parse (conflict markers) removes no name
 			return
 		gone = old - new
-		self.names.extend((name, rel, Path(patch).name) for name in gone)
+		self._names.extend((name, rel, Path(patch).name) for name in gone)
 
 	def report(self, written=False):
 		"""Return the lines which name the conflicts. WRITTEN: the line numbers are those of the written files."""

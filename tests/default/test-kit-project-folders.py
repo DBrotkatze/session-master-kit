@@ -59,7 +59,7 @@ class Folders(unittest.TestCase):
 
 	def test_rules_template_names_the_folders(self):
 		"""The folder layout rule of the rules template names exactly the folders the kit uses (KINDS, TOOL_KINDS)."""
-		text = (Path(tkit.KIT) / "templates" / "hard-rules.md").read_text(encoding="utf-8")
+		text = (Path(tkit.KIT) / "templates" / "starter" / "docs" / "hard-rules.md").read_text(encoding="utf-8")
 		rule = text[text.index("FOLDER LAYOUT OF docs/ AND tools/"):]
 		self.assertEqual(set(re.findall(r"`docs/([a-z-]+(?:/briefs)?)/", rule)), set(folders.KINDS.values()))
 		self.assertLessEqual(set(folders.TOOL_KINDS.values()), set(re.findall(r"`tools/([a-z-]+)/", rule)))

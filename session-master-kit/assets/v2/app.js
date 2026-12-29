@@ -334,6 +334,30 @@ function fmtWhen(v) {
   if (/(Z|[+-]\d\d:?\d\d)$/i.test(raw)) return fmtStart(raw);
   return /^\d{4}-\d\d-\d\d[ T]\d\d:\d\d/.test(raw) ? raw.slice(0, 16).replace('T', ' ') : raw;
 }
+
+// Plain words for the drift codes of the task loop.
+const DRIFT_WORDS = {
+  'future-heartbeat': 'Heartbeat dated in the future',
+  'stale-heartbeat': 'No heartbeat for a minute or more',
+  'missing-heartbeat': 'Worker sends no heartbeat',
+  'worker-unverified': 'Worker process cannot be verified',
+  'missing-exit': 'Worker ended without an exit record',
+  'exit-conflict': 'Reported done, but the worker failed',
+  'missing-outcome': 'Closed without a result',
+  'missing-worker': 'Launcher ended before a worker started',
+  'unverified': 'No worker can be verified',
+  'unassigned': 'Running agent has no task',
+  'closed-or-unmatched': 'Running agent on a closed or foreign task',
+  'held-with-worker': 'Task on hold while an agent works on it',
+  'closed-task': 'Closed task still marked in progress',
+  'no-verified-worker': 'Task in progress with no working agent',
+};
+function driftText(reason) { return DRIFT_WORDS[reason] || reason; }
+function driftCounts(items) {
+  const counts = {};
+  for (const item of items) counts[item.reason] = (counts[item.reason] || 0) + 1;
+  return Object.entries(counts).map(([reason, count]) => ({ reason, count }));
+}
 // The last compaction tooltip uses the known details only.
 function compactionTitle(last) {
   if (!last) return null;
@@ -352,7 +376,7 @@ function compactionRow(e) {
            duration: e.duration_ms == null ? '—' : fmtDur(e.duration_ms / 1000) };
 }
 // The trigger of one history row in words; null when it is unknown.
-function compactionTrigger(e) { return { auto: 'Auto-compaction', manual: 'Manual', self: 'Self-compaction' }[e.kind] || null; }
+function compactionTrigger(e) { return { auto: 'Auto-compaction', manual: 'Manual', self: 'Self-compaction', 'safety-net': 'Safety-net' }[e.kind] || null; }
 // The first message shown when a question opens: the start of the fifth exchange from the end. An exchange is the messages of the
 // user and the answers of the master to them; a script line belongs to the exchange it stands in.
 function firstShownMessage(messages) {
@@ -366,7 +390,7 @@ function firstShownMessage(messages) {
   return starts[Math.max(0, starts.length - 5)];
 }
 function compactionHeadline(d) {
-  const s = d.summary, names = { auto: 'auto-compaction', manual: 'manual', self: 'self-compaction', unknown: 'unknown' };
+  const s = d.summary, names = { auto: 'auto-compaction', manual: 'manual', self: 'self-compaction', 'safety-net': 'safety-net', unknown: 'unknown' };
   const kinds = Object.keys(names).filter(function (k) { return s.kinds[k]; }).map(function (k) { return s.kinds[k] + ' ' + names[k]; });
   const head = s.count + (s.count === 1 ? ' compaction' : ' compactions') + (kinds.length ? ' (' + kinds.join(', ') + ')' : '');
   if (!s.measured) return head + ' · sizes unknown';
@@ -1033,7 +1057,7 @@ document.addEventListener('alpine:init', function () {
         if (id === 'questions' && key === 'project') delete this.layout.opts[id].topic;	// another project has other topics
         this.saveLayout();
         this.$nextTick(() => this.drawCharts());
-        if (key === 'range' && !this.loaded(id)) this.refresh();	// a range not loaded yet; every other filter works on the loaded data
+        if ((key === 'range' || key === 'masterOnly') && !this.loaded(id)) this.refresh();	// data not loaded yet; every other filter works on the loaded data
       },
       toggleTheme() {
         this.theme = this.theme === 'dark' ? 'light' : 'dark';
@@ -1199,7 +1223,7 @@ document.addEventListener('alpine:init', function () {
         }
       },
       spec(p) {
-        return p.data === 'usage' ? 'usage:' + this.opt(p.id, 'range', p.range) + ':*' : (p.data || p.id);	// '*': every provider
+        return p.data === 'usage' ? 'usage:' + this.opt(p.id, 'range', p.range) + ':*' + (this.opt(p.id, 'masterOnly', false) ? ':master' : '') : (p.data || p.id);	// '*': every provider
       },
       panelKey(p) { return this.spec(p); },	// one entry holds all projects
       refreshInterval() {
@@ -1470,7 +1494,7 @@ document.addEventListener('alpine:init', function () {
         const o = {
           questions: questions ? questions.open.length : null,
           unreadQuestions: questions ? questions.open.filter(q => q.read !== true).length : null,
-          answers: questions ? (questions.other || []).filter(q => q.turn === 'answered' && q.read !== true).length : null,
+          answers: questions ? (questions.other || []).filter(q => q.turn === 'answered' && !q.info && q.read !== true).length : null,
           blocked: tasks ? tasks.open.filter((t) => taskGroup(t) === 'blocked').length : null,
           inReview: tasks ? (tasks.in_review ?? tasks.ready_to_merge) : null,	// ready_to_merge: key of older servers
           running: tasks ? tasks.open.filter(function (t) { return t.live_workers ? t.live_workers.length > 0 : t.state === 'in_progress'; }).length : null,
@@ -2384,6 +2408,7 @@ document.addEventListener('alpine:init', function () {
         if (q.merged_into) return 'Closed (merged)';
         if (q.turn === 'author' && this.questionHasReply(q)) return 'Needs your choice';
         if (this.questionWaits(q)) return 'Waiting for master';
+        if (q.info && q.turn === 'answered') return 'For information';
         return { answered: 'Answered', author: 'Your turn', closed: 'Closed' }[q.turn];
       },
       earlierMessages() { return this.modal.showEarlier ? 0 : this.modal.from; },
@@ -2426,6 +2451,18 @@ document.addEventListener('alpine:init', function () {
         if (s.status === 'failed') return 'Failed ' + fmtWhen(s.ended) + (s.note ? ' · ' + s.note : s.exit == null ? '' : ' · exit ' + s.exit);
         return 'Start';
       },
+      // A follow-up of the author reopens an answered or closed question, so its script buttons work again.
+      async openAgain() {
+        const m = this.modal, q = m.question;
+        if (this.busy || this.hiding || !this.canWrite(q)) return;
+        m.error = '';
+        const saved = await this.act('POST', '/questions/' + q.id + '/followup', { text: 'Open again.', revision: q.revision });
+        if (!saved || this.modal !== m) return;
+        this.busy = true;
+        try { await this.refreshQuestion(true); }
+        finally { this.busy = false; }
+        this.showLastMessage(m);
+      },
       async runScript(s, verb) {
         const m = this.modal, q = m.question;
         if (this.busy || this.hiding) return;
@@ -2453,8 +2490,9 @@ document.addEventListener('alpine:init', function () {
       // The row button: a decision of the author comes before a reply that only waits to be read.
       questionUnreadReply(q) { return this.questionHasReply(q) && !q.read; },
       questionWantsAnswer(q) { return q.turn === 'author' && !(q.author_wrote && this.questionUnreadReply(q)); },	// the one rule of the blue "Answer" button
-      questionAction(q) { return this.questionWantsAnswer(q) ? 'Answer' : this.questionHasReply(q) ? 'Answered' : this.questionState(q); },
-      questionActionClass(q) { return this.questionWaits(q) ? 'btn-yellow' : this.questionWantsAnswer(q) ? 'btn-primary' : !this.questionHasReply(q) ? 'btn-outline-secondary' : q.read ? 'btn-primary' : 'btn-success'; },
+      questionAction(q) { return this.questionInforms(q) ? 'For information' : this.questionWantsAnswer(q) ? 'Answer' : this.questionHasReply(q) ? 'Answered' : this.questionState(q); },
+      questionActionClass(q) { return this.questionWaits(q) ? 'btn-yellow' : this.questionInforms(q) ? (q.read ? 'btn-outline-secondary' : 'btn-success') : this.questionWantsAnswer(q) ? 'btn-primary' : !this.questionHasReply(q) ? 'btn-outline-secondary' : q.read ? 'btn-primary' : 'btn-success'; },
+      questionInforms(q) { return !!q.info && q.turn === 'answered' && !this.questionWaits(q); },
       questionReadLabel(q) { return q.read ? 'Mark as Unread' : 'Mark as Read'; },
       async toggleQuestionRead(q, button) {
         if (this.busy || q.read == null) return;
@@ -2848,6 +2886,16 @@ document.addEventListener('alpine:init', function () {
         const panel = this.d('context');
         if (panel && panel.context.self_compaction) panel.context.self_compaction.enabled = saved.self_compaction;
       },
+      async setSafetyNet(key, input) {
+        const on = key === 'enabled';
+        const value = on ? input.checked : Number(input.value);
+        const name = on ? 'safety_net_compaction' : 'safety_net_compaction_' + key;
+        const before = this.d('context')?.context?.self_compaction?.safety_net?.[key];
+        const saved = await this.settings({ [name]: value });
+        if (!saved) { if (on) input.checked = !value; else input.value = before; return; }
+        const panel = this.d('context')?.context?.self_compaction?.safety_net;
+        if (panel) panel[key] = saved[name];
+      },
       async setSemanticSearch(key, box) {
         const on = box.checked;
         const saved = await this.settings({ [key]: on });
@@ -2909,14 +2957,44 @@ document.addEventListener('alpine:init', function () {
       openRules(pc) {
         const dflt = (this.d('providers').settings.default_provider_rules || {})[pc.id] || {};
         const rule = { instructions: pc.instructions || '', complexity: pc.complexity || '',
-          low_below_pct: pc.low_below_pct ?? pc.low_below_saved ?? '', low_instructions: pc.low_instructions || '' };
+          low_below_pct: pc.low_below_pct ?? pc.low_below_saved ?? '', low_instructions: pc.low_instructions || '',
+          use_for_reviews: pc.use_for_reviews !== false };
         const limits = (pc.limits || []).map(function (r) { return Object.assign({}, r, { value: String(r.value), orig: String(r.value) }, cacheChoice(r)); });
         this.openModal('rules', { pc: pc, dflt: dflt, rule: rule, orig: Object.assign({}, rule), limits: limits, note: '' });
         // Opening the dialog counts as seeing the recommendations: the badge on the provider row goes away.
-        if ((pc.new_limits || []).length) api('POST', '/providers/' + pc.id + '/context-limits-seen', {}).then(() => this.refresh()).catch(function () {});
+        if (this.newCount(pc)) api('POST', '/providers/' + pc.id + '/context-limits-seen', {}).then(() => this.refresh()).catch(function () {});
+      },
+      newCount(pc) {
+        return (pc.new_limits || []).length + (pc.new_lifetimes || []).length;
+      },
+      reviewsHint(pc, ticked) {
+        if (!pc.enabled) return 'This provider is off in Providers: the tick has no effect.';
+        if (pc.reviews_last) return 'At least one enabled provider stays ticked for reviews.';
+        return ticked ? 'Reviews run only on ticked providers.' : 'No reviews run on this provider; its limit is kept.';
+      },
+      reviewAllowanceText(a) {
+        if (!a.waiting) return 'New reviews wait in the queue.';
+        return (a.waiting === 1 ? '1 review waits' : a.waiting + ' reviews wait') + ' in the queue.';
       },
       newLimitsTitle(pc) {
-        return 'New limit recommendations (open Limits to see them): ' + (pc.new_limits || []).map(function (x) { return x.label + ' ' + fmtK(x.recommended); }).join('; ');
+        const limits = (pc.new_limits || []).map(function (x) { return x.label + ' ' + fmtK(x.recommended); });
+        const lifetimes = (pc.new_lifetimes || []).map(function (x) { return x.label.charAt(0).toUpperCase() + x.label.slice(1) + ' cache lifetime ' + x.recommended; });
+        return 'New recommendations (open Limits to see them): ' + limits.concat(lifetimes).join('; ');
+      },
+      // When and how the recommendations of the Limits dialog were computed (settings.tuning of the providers panel).
+      tuningText(t) {
+        if (!t) return '';
+        const span = t.window_days ? 'from the last ' + t.window_days + ' days' : 'from all sessions';
+        const often = t.max_age_hours === 24 ? 'daily' : 'every ' + t.max_age_hours + ' hours';
+        let when = '';
+        if (t.computed) {
+          const d = new Date(t.computed * 1000), days = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(d).setHours(0, 0, 0, 0)) / 86400000);
+          when = (days === 0 ? 'today' : days === 1 ? 'yesterday' : d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })) +
+            ' ' + d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+        }
+        const off = 'Automatic computing is switched off (context_tuning.enabled); master.py context-tune computes them.';
+        if (t.enabled) return 'Recommendations: ' + (when ? 'computed ' + when + ', ' + often + ', ' + span : 'none computed yet; computed ' + often + ', ' + span) + '.';
+        return 'Recommendations: ' + (when ? 'computed ' + when + ', ' + span : 'none computed yet') + '. ' + off;
       },
       // A saved value goes into the loaded provider row at once: a dialog reopened before the refresh ended shows it.
       keepSaved(id, values) {
@@ -2971,7 +3049,7 @@ document.addEventListener('alpine:init', function () {
       },
       cacheText(c) {
         if (!c.offered) return c.note + (c.recommended ? ' (recommended ' + c.recommended + ')' : '');
-        return 'In use: ' + (c.in_use || 'host default') + (c.chosen ? '' : '. No choice: 1 hour is written where none is set') + '. Recommended: ' + (c.recommended || 'none yet') + '. ' + c.reason;
+        return 'In use: ' + (c.in_use || 'host default') + (c.chosen ? '' : '. No choice: 1 hour is written where none is set') + '. Recommended: ' + (c.recommended || 'none yet') + '.' + (c.why ? '' : ' ' + c.reason);
       },
       // The Apply button of one cache lifetime: saves and writes the recommended value at once.
       async applyCache(r) {

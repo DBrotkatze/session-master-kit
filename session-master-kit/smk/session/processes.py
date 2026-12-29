@@ -46,11 +46,14 @@ def same_start(stored, current):
 	old = _lstart_epochs(stored)
 	if old:
 		return any(abs(a - cur[0]) <= 1 for a in old)
-	# stored text from before 10.8.1 in a non-English LC_TIME (month/day names not parseable): compare its numbers (day, time, year)
-	# with CURRENT rendered in this process's local time, the form such a lock was written in
-	nums = sorted(int(n) for n in re.findall(r"\d+", str(stored)))
+	# stored text from before 10.8.1 in a non-English LC_TIME (month/day names not parseable): compare its clock time, day and year
+	# with CURRENT rendered in this process's local time, the form such a lock was written in; the name of the month stays unknown
+	clock = re.search(r"(\d+):(\d+):(\d+)", str(stored))
+	if not clock:
+		return False
 	lt = time.localtime(cur[0])
-	return len(nums) == 5 and nums == sorted([lt.tm_mday, lt.tm_hour, lt.tm_min, lt.tm_sec, lt.tm_year])
+	rest = sorted(int(n) for n in re.findall(r"\d+", str(stored)[:clock.start()] + " " + str(stored)[clock.end():]))
+	return [int(n) for n in clock.groups()] == [lt.tm_hour, lt.tm_min, lt.tm_sec] and rest == [lt.tm_mday, lt.tm_year]
 
 
 _rows_ps = PC._rows_ps	# process-table readers: platform_compat.py
@@ -227,7 +230,8 @@ def _ps_retry(pid):
 		if info or PC.pid_alive(pid) is not True:
 			break
 		time.sleep(pause)
-		info = ps(pid)
+		row = PC.process_row(pid)	# never from the table snapshot of the caller: that is where the row is missing
+		info = (row["ppid"], row["cmd"]) if row else None
 	return info
 
 
@@ -289,6 +293,17 @@ def proc_alive(e):
 		return False
 	cur, st = proc_start_time(e["pid"]), e.get("lstart")
 	return cur == st or (bool(st) and same_start(st, cur))
+
+
+def proc_ended(e):
+	"""True only when the process of the registry entry E surely is over: its number is free, a zombie or belongs to another start
+	time. A row that is missing for a moment (a slow or failed process table) is no end."""
+	if proc_alive(e):
+		return False
+	if PC.pid_alive(e["pid"]) is False or PC.pid_zombie(e["pid"]) is True:
+		return True
+	now, start = PC.process_start(e["pid"], fresh=True), e.get("lstart")
+	return bool(now and start and not same_start(start, now))
 
 
 def load_limit_reason(load):

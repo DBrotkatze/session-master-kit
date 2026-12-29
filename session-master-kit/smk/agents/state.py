@@ -5,11 +5,33 @@ import re
 import time
 
 from smk.base import platform_compat as PC
+from smk.base import timefmt
 from smk.session import observations
 
 LIVE = ("RUNNING", "WAITING", "FINISHING")
 RESERVED = LIVE + ("UNKNOWN", "REGISTERED")
 FINAL = ("DONE", "FAILED", "PARTIAL", "BLOCKED", "CANCELLED", "STOPPED")
+
+
+def continued_by_name(entry, other, names):
+	"""True when the later agent OTHER of a shared task has the job name of ENTRY plus 1-2 digits or one letter (letter only after a
+	digit), or the next number of a chain whose first job is in NAMES. It names no `continues`, but it continues the job. One that was
+	registered while the worker of ENTRY still ran is a job beside it."""
+	if not set(entry.get("tasks") or ()) & set(other.get("tasks") or ()) or not str(other.get("added") or "") >= str(entry.get("added") or "~"):
+		return False
+	ended, began = entry.get("worker_exit"), timefmt.parse_local(other.get("added"))
+	if type(ended) not in (int, float):	# the launcher writes seconds, older records hold a text
+		ended = timefmt.parse_local(ended)
+	if ended and began and began < ended - 60:
+		return False
+	name, later = (re.sub(r"-20\d{6}$", "", str(e.get("agent") or "")) for e in (entry, other))
+	if not name or name == later:
+		return False
+	suffix = later[len(name):] if later.startswith(name) else ""
+	if re.fullmatch(r"[b-z]" if name[-1].isdigit() else r"\d{1,2}|[b-z]", suffix):
+		return True
+	mine, theirs = (re.fullmatch(r"(.*?[^\d])(\d{1,2})", n) for n in (name, later))
+	return bool(mine and theirs and mine[1] == theirs[1] and int(theirs[2]) > int(mine[2]) and mine[1] in names)
 
 
 def may_run(entry):
@@ -76,7 +98,8 @@ def resolve(entry, project, root=None, line=None, now=None, probe=None, locate=N
 	if report in FINAL + ("HANDOFF",):
 		return result(report, "status", line)
 	if entry.get("done"):
-		if not entry.get("outcome"):
+		ended = timefmt.parse_local(entry.get("ended"))
+		if not entry.get("outcome") and not entry.get("result") and (ended is None or now - ended <= 86400):	# an old one stays as it is
 			drift.append("missing-outcome")
 		return result("DONE", "registry", "No final status")
 	if exited or worker:
@@ -109,11 +132,14 @@ def reconcile(entries, rows, titles, now, fence):
 		if facts["state"] == "ARCHIVED":
 			continue
 		job = entry.get("agent")
+		tasks = entry.get("tasks") or []
+		settled = entry.get("done") and tasks and all(titles.get(t, {}).get("open") is False for t in tasks)
 		for reason in facts["drift"]:
+			if reason == "worker-unverified" and settled:
+				continue
 			drift.append(dict(agent=job, reason=reason))
 		if not facts["active"]:
 			continue
-		tasks = entry.get("tasks") or []
 		if not tasks:
 			drift.append(dict(agent=job, reason="unassigned"))
 		for tid in tasks:
@@ -121,6 +147,10 @@ def reconcile(entries, rows, titles, now, fence):
 			if not meta.get("open") or meta.get("project_id", "home") != entry_key(entry):
 				drift.append(dict(agent=job, task=tid, reason="closed-or-unmatched"))
 			elif meta.get("ledger_status", "").lower().startswith(("paused", "blocked", "hold", "waiting", "done")):
+				waits = [w.strip() for w in str(meta.get("after") or "").split(",")]
+				if meta["ledger_status"].lower().startswith(("blocked", "waiting")) and "agent %s" % job in waits:
+					live.add(tid)	# the task waits for this very agent: the normal way, no difference
+					continue
 				drift.append(dict(agent=job, task=tid, reason="held-with-worker"))
 			live.add(tid)
 	for row in rows:

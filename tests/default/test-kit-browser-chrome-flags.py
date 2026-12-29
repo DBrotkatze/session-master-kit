@@ -17,7 +17,7 @@ starters = []
 for base, dirs, files in os.walk(ROOT):
 	dirs[:] = [d for d in dirs if d not in (".git", "benchmark", "__pycache__")]
 	for name in files:
-		if name.endswith((".py", ".sh", ".bat", ".mjs", ".js", ".md")) and name != os.path.basename(__file__):
+		if name.endswith((".py", ".sh", ".bat", ".mjs", ".js", ".md")) and name not in (os.path.basename(__file__), "project_checks.py"):	# that one only looks for the flag
 			path = os.path.join(base, name)
 			with open(path, encoding="utf-8", errors="replace") as f:
 				text = f.read()

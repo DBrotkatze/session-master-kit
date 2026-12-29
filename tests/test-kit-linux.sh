@@ -5,6 +5,7 @@
 HERE="$(cd "$(dirname "$0")" && pwd)"
 KIT="${1:-$(cd "$HERE/.." && pwd)}"
 rc=0
+command -v docker >/dev/null 2>&1 || { echo "SKIP: docker is not installed"; exit 0; }
 run() { # IMAGE LABEL PRE-COMMAND
 	echo "=== $2 ($1)"
 	docker run --rm --name "session-master-kit-tests-$(printf %s "$2" | tr -c 'a-zA-Z0-9' '-')-$$" --platform linux/amd64 -v "$KIT:/kit:ro" "$1" bash -c "sleep 3000 & sleep 3000 & $3 bash /kit/tests/default/test-kit.sh /kit > /tmp/out.txt 2>&1; r=\$?; grep -v '^PASS' /tmp/out.txt; echo \"ps present: \$(command -v ps || echo no)\"; python3 --version; exit \$r" | tail -15

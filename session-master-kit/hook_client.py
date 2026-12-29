@@ -159,6 +159,7 @@ def main(argv):
 		return rc
 	if name in served.QUEUED:
 		env = {k: v for k, v in os.environ.items() if k in server_client._SECRET_OK or not server_client._SECRET.search(k)}
+		env["SESSION_MASTER_PROJECT_DIR"] = home.PROJECT	# a server of another installation must not run it
 		path = server_client.queue(state, {"id": rid, "hook": name, "stdin": stdin.decode("latin-1"), "env": env, "cwd": os.getcwd(),
 		                                   "caller": os.getppid(), "sent": time.time()})
 		log(state, "queued", "%s waits in %s (%s)" % (name, path, why))
@@ -193,6 +194,6 @@ if __name__ == "__main__":
 		except Exception:
 			pass
 	if _name in SAFETY and code not in (0, 2):
-		sys.stderr.write("BLOCKED: the safety check '%s' could not run (exit code %s).\n" % (_name, code))
+		sys.stderr.write("BLOCKED: the safety check '%s' could not run (exit code %s). Try again; if it stays, report it to the master.\n" % (_name, code))
 		code = 2
 	sys.exit(code)

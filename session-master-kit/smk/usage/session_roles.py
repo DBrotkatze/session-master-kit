@@ -49,6 +49,25 @@ def role_index(state, rows):
 	return {"agents": agents, "masters": masters}
 
 
+def run_role(sid, index):
+	"""Return "master", "agent" or "unknown" for the session id SID alone."""
+	key = session_key(sid)
+	if key in index["agents"]:
+		return "agent"
+	return "master" if key in index["masters"] else "unknown"
+
+
+def usage_index(state, rows):
+	"""role_index() plus the sessions of the older masters that the master lock still lists."""
+	index = role_index(state, rows)
+	lock = PC.state_files().read_json(os.path.join(state, "master.json"), {}, kind=dict)
+	previous = lock.get("previous")
+	for p in previous if isinstance(previous, list) else []:
+		if isinstance(p, dict) and p.get("session_id"):
+			index["masters"].add(session_key(p["session_id"]))
+	return index
+
+
 def session_role(row, index):
 	"""Return "master", "agent" or "unknown" for the ledger ROW, or "" for a row that is no session (approval reviews, archive rollups)."""
 	kind = str(row.get("kind") or "")
@@ -57,9 +76,7 @@ def session_role(row, index):
 	if kind != "session":
 		return ""
 	sid = session_key(row.get("session"))
-	if sid in index["agents"]:
-		return "agent"
-	return "master" if sid in index["masters"] else "unknown"
+	return run_role(sid, index)
 
 
 def is_research(row, index, tier):

@@ -162,17 +162,38 @@ def make_work_dir(job, override=None, skip=False, key="home"):
 
 
 def _dir_size_text(path, limit=200000):
-	"""'N files, X MB' of a folder (scan stops after `limit` entries)."""
+	"""'N files, X MB' of a folder (scan stops after `limit` entries). Links are counted as they are and never entered; files
+	before folders, top down, as os.walk goes, so that a stopped scan adds the same files. A folder is listed once."""
 	n = size = 0
-	for dp, _dn, fn in os.walk(path):
-		for f in fn:
+	stack = [path]
+	while stack:
+		folders = []
+		try:
+			with os.scandir(stack.pop()) as entries:
+				found = list(entries)
+		except OSError:
+			continue
+		for entry in found:
+			try:
+				folder = entry.is_dir()
+			except OSError:
+				folder = False
+			if folder:
+				try:
+					link = entry.is_symlink()
+				except OSError:
+					link = False
+				if not link:
+					folders.append(entry.path)
+				continue
 			n += 1
 			try:
-				size += os.lstat(os.path.join(dp, f)).st_size
+				size += entry.stat(follow_symlinks=False).st_size
 			except OSError:
 				pass
 			if n >= limit:
 				return f">{n} files, >{size / 1048576:.1f} MB"
+		stack.extend(reversed(folders))
 	return f"{n} files, {size / 1048576:.1f} MB"
 
 

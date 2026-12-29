@@ -29,7 +29,9 @@ def _path():
 
 def load():
 	status, data, _ = PC.state_files().load_json(_path(), dict)
-	return data if status != "missing" and data else {}
+	# a damaged row is no row: the next refresh of its question makes it again
+	return {n: row for n, row in data.items() if isinstance(row, dict) and isinstance(row.get("revision", 0), int)} \
+	       if status != "missing" and data else {}
 
 
 def _update(change):
@@ -133,17 +135,21 @@ def _documents(threads, links):
 	return {n: _Document(c, idf) for n, c in counts.items()}
 
 
-def refresh(numbers, events=None, meaning=None):
+def refresh(numbers, events=None, meaning=None, final=False):
 	"""Make the lists of the questions NUMBERS again and bring those questions up to date in the lists of the others. Lists which an
 	older version made (no "last", two fields an entry) are all made again here, before any part of one is read; without MEANING
-	they stay marked "embed" until a call with it."""
+	they stay marked "embed" until a call with it. A question which another caller has made from a later revision meanwhile is read again
+	and made from that; FINAL: this is that second time."""
 	from smk.ledger import replay
-	numbers = set(numbers) | {int(n) for n, row in load().items() if "last" not in row}
+	asked = set(numbers)
+	old = {int(n) for n, row in load().items() if "last" not in row}
+	numbers = asked | old
 	events = store.ledger_events(False) if events is None else events
 	threads = replay.question_threads(events)
 	links = merge.direct(events)
 	documents = _documents(threads, links)
-	numbers = set(numbers) | {merge.root(links, n) for n in numbers}	# a merge moves the limit of the question merged into
+	asked |= {merge.root(links, n) for n in asked}	# a merge moves the limit of the question merged into
+	numbers = asked | old | {merge.root(links, n) for n in old}
 	lasts = {n: last_update(thread) for n, thread in threads.items()}
 	tasks = _tasks(events)
 	found = {n: scores(n, threads, links, tasks, documents, meaning) for n in numbers if n in documents}
@@ -152,7 +158,19 @@ def refresh(numbers, events=None, meaning=None):
 		"""What an opened question shows of question N, so that it reads no other question."""
 		return {"title": threads[n].get("title", ""), "project": merge.project_of(threads[n])}
 
+	late = set()
+
 	def change(data):
+		# also the second time: a list of a later revision is never replaced
+		late.update(n for n in asked if n in threads and data.get(str(n), {}).get("revision", 0) > threads[n]["revision"])
+		# a list which was old only, and which another caller has made again since it was read, keeps that newer one
+		done = late | {n for n in numbers - asked if "last" in data.get(str(n), {})}
+		numbers.difference_update(done)
+		for n in done:
+			found.pop(n, None)
+		# another caller has read later events of these: their last updates stay
+		known = {key: row["last"] for key, row in data.items() if int(key) in threads and row.get("last")
+		         and row.get("revision", 0) > threads[int(key)]["revision"]}
 		again = set() if meaning else {n for n in numbers if str(n) in data and ("last" not in data[str(n)] or data[str(n)].get("embed"))}
 		for n in numbers:
 			data.pop(str(n), None)
@@ -170,12 +188,15 @@ def refresh(numbers, events=None, meaning=None):
 		for m in links:	# never offered, but their last updates set the limit
 			if m in threads:
 				data.setdefault(str(m), {**head(m), "revision": threads[m]["revision"], "semantic": False, "items": []})
+		newest = max(lasts, default=0)
 		for key in list(data):
 			if int(key) in lasts:
-				data[key]["last"] = lasts[int(key)]
-			else:	# not in the live ledger any more: nothing can be merged with it
+				data[key]["last"] = known.get(key, lasts[int(key)])
+			elif int(key) <= newest:	# not in the live ledger any more: nothing can be merged with it (a later one was added since EVENTS)
 				del data[key]
 	_update(change)
+	if late and not final:
+		refresh(late, None, meaning, True)
 
 
 def after_write(events):
@@ -209,7 +230,7 @@ def drain(older=None):
 	if old or os.path.exists(_noted()) or os.path.exists(_noted() + ".lock"):
 		with open(_noted() + ".lock", "a+") as only:
 			host.up("lock_ex")(only)
-			numbers = set(old)
+			numbers = set()	# refresh() adds the old lists itself, and sees whether they are still old
 			with open(_path() + ".lock", "a+") as lock:
 				host.up("lock_ex")(lock)
 				try:
@@ -218,7 +239,7 @@ def drain(older=None):
 					os.remove(_noted())
 				except FileNotFoundError:
 					pass
-			if numbers:
+			if numbers or old:
 				try:
 					refresh(numbers)
 				except Exception:

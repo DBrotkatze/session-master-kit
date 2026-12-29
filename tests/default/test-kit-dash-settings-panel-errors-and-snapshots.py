@@ -354,5 +354,86 @@ finally:
 	subprocess.run = real_run
 ok(good and "forced failure" in json.dumps(payload), "D34 a failed t-est is reported in the add answer")
 
+# ---- the "Use for reviews" tick of each provider ----
+def catalog():
+	"""The providers of the settings panel by id."""
+	return {row["id"]: row for row in D._read_general_settings()["providers_catalog"]}
+
+
+def tick(name, value):
+	return D._save_general_settings(provider_rules={name: {"use_for_reviews": value}})
+
+
+with F.changed_files({gpath: json.dumps({"enabled_providers": ["claude", "gpt"], "follow_master_only": False})}):
+	rows = catalog()
+	ok(rows["claude"]["use_for_reviews"] and rows["gpt"]["use_for_reviews"] and not rows["gpt"]["reviews_last"],
+	   "reviews: nothing saved, every provider is ticked")
+	good, payload = tick("claude", False)
+	rows = catalog()
+	ok(good and rows["claude"]["use_for_reviews"] is False and rows["gpt"]["reviews_last"], "reviews: a tick is saved; the other is the last one", str(payload))
+	good, payload = D._save_general_settings(provider_rules={"claude": {"instructions": "x"}})
+	ok(good and catalog()["claude"]["use_for_reviews"] is False, "reviews: another change of the rule keeps the tick", str(payload))
+	good, payload = tick("gpt", False)
+	ok(not good and "stays ticked" in payload["error"] and catalog()["gpt"]["use_for_reviews"], "reviews: the last tick stays", str(payload))
+	good, payload = tick("gpt", "no")
+	ok(not good and "boolean" in payload["error"], "reviews: the tick is a boolean", str(payload))
+	for change in ({"enabled_providers": ["claude"]}, {"follow_master_only": True}, {"enabled_providers": ["claude"], "provider_rules": {"claude": {"instructions": "y"}}}):
+		good, payload = D._save_general_settings(**change)
+		ok(not good and "stays ticked" in payload["error"] and D._read_general_settings()["enabled_providers"] == ["claude", "gpt"],
+		   "reviews: the last ticked provider is not switched off", str((change, payload)))
+	good, payload = D._save_general_settings(enabled_providers=["claude"], provider_rules={"claude": {"use_for_reviews": True}})
+	ok(good, "reviews: switched off together with a tick for another one", str(payload))
+
+# ---- the safety-net size is checked against the hard limit of the same save ----
+def sizes(hard, size):
+	"""Save both; (whether it was saved, the hard limit and the size in use after it)."""
+	good, payload = D._save_general_settings(provider_rules={"claude": {"master_context": hard}}, safety_net_compaction_tokens=size)
+	doc = json.loads(open(gpath, encoding="utf-8").read())
+	return good, doc.get("provider_rules", {}).get("claude", {}).get("master_context"), doc.get("safety_net_compaction_tokens")
+
+
+with F.changed_files({gpath: json.dumps({"provider_rules": {"claude": {"master_context": 150000}}, "safety_net_compaction_tokens": 120000})}), \
+		patch.dict(os.environ):
+	os.environ.pop("MAIN_CONTEXT_HARD", None)
+	ok(sizes(180000, 170000) == (True, 180000, 170000), "safety net: a limit raised in the same save counts", str(sizes(180000, 170000)))
+	ok(sizes(150000, 160000) == (False, 180000, 170000), "safety net: a limit lowered in the same save counts")
+	ok(sizes(150000, 150000) == (True, 150000, 150000), "safety net: the new limit itself is allowed")
+
+# ---- no allowance left for reviews: the warning of the Context window panel ----
+from smk.dashboard import review_allowance, shared  # noqa: E402
+from smk.jobqueue import store as job_store  # noqa: E402
+
+left = {"claude": {"status": "exhausted", "remaining_pct": 0, "resets_at": "2999-01-01T10:00:00Z"}, "gpt": {"status": "ok", "remaining_pct": 1}}
+rows = {"jobs": [{"kind": "agent", "state": "waiting", "state_dir": shared.M.STATE, "start": {"options": {"kind": "review"}}},
+                 {"kind": "agent", "state": "waiting", "state_dir": shared.M.STATE, "start": {"options": {}, "review": True}},
+                 {"kind": "agent", "state": "waiting", "state_dir": shared.M.STATE, "start": {"options": {"kind": "code"}}},
+                 {"kind": "agent", "state": "running", "state_dir": shared.M.STATE, "start": {"options": {"kind": "review"}}}]}
+with F.changed_files({gpath: json.dumps({"enabled_providers": ["claude", "gpt"], "follow_master_only": False})}), \
+		patch.object(shared.PQ, "probe_provider_quota", lambda name, *a, **k: left.get(name) or {"status": "ok", "remaining_pct": 50, "window": "weekly", "thresholds": {}, "detail": ""}), patch.object(job_store, "load", lambda: rows):
+	found = review_allowance.warning()
+	ok(found and [p["id"] for p in found["providers"]] == ["claude", "gpt"] and found["waiting"] == 2
+	   and found["providers"][0]["resets_at"].startswith("2999") and found["providers"][1]["resets_at"] == "",
+	   "no reviewer has allowance left: providers, waiting reviews and resets", str(found))
+	from smk.jobqueue import starts
+	kinds = ("code,Review", "REVIEW", "review", "preview", "", None)
+	mixed = [{"kind": "agent", "state": "waiting", "state_dir": shared.M.STATE, "start": {"options": {"kind": kind}}} for kind in kinds]
+	with patch.object(starts.reviewers, "reviewers", lambda: []), patch.object(starts.reviewers, "refusal", lambda *a: "no"):
+		held = sum(starts.review_block(job["start"], "gpt") is not None for job in mixed)
+	with patch.object(job_store, "load", lambda: {"jobs": mixed}):
+		ok(review_allowance.warning()["waiting"] == held == 3, "a job recorded without the review mark counts as the queue counts it", str(held))
+	for reset in (10 ** 30, "9" * 40, float("inf"), 10 ** 400, "soon"):
+		for key in ("resets_epoch", "resets_at"):
+			left["gpt"] = {"status": "exhausted", "remaining_pct": 0, key: reset}
+			found = review_allowance.warning()
+			ok(found and found["providers"][1]["resets_at"] == "", "a reset time that is no date is left out", str((key, found)))
+	for percent, skip, empty in ((7, True, True), (7, False, False), (1, False, True)):
+		left["gpt"] = {"status": "exhausted", "remaining_pct": percent, "thresholds": {"skip_exhausted": skip}}
+		ok((review_allowance.warning() is not None) == empty, "Skip below counts only while it is switched on", str((percent, skip)))
+	left["gpt"] = {"status": "ok", "remaining_pct": 50}
+	ok(review_allowance.warning() is None, "one reviewer with allowance: no warning")
+	with F.changed_files({gpath: json.dumps({"enabled_providers": ["claude", "gpt"], "follow_master_only": False,
+	                                        "provider_rules": {"gpt": {"use_for_reviews": False}}})}):
+		ok([p["id"] for p in (review_allowance.warning() or {}).get("providers", [])] == ["claude"], "only the ticked providers count")
+
 print("FAILS: %d" % tkit.failures())
 sys.exit(1 if tkit.failures() else 0)

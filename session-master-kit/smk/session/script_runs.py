@@ -196,6 +196,12 @@ def _limits(label, args):
 		raise KitError(f"At most {MAX_ARGS} arguments of {MAX_ARG} characters each")
 
 
+def refuse_not_executable(path):
+	"""A button's script carries the execute bit; Windows has none."""
+	if not PC.is_windows() and not os.access(path, os.X_OK):
+		raise KitError(f"Refused: {path} is not executable (chmod +x, then attach it again)")
+
+
 def validate(specs, key):
 	"""The stored form of the buttons SPECS = [[LABEL, SCRIPT, ARG, ...]] of a question of project KEY; a relative script is looked up
 	in the project's folder."""
@@ -208,6 +214,7 @@ def validate(specs, key):
 		path = os.path.realpath(os.path.join(project_folder(key), os.path.expanduser(script)))
 		data = _read_script(path, key)
 		_interpreter(path, data)
+		refuse_not_executable(path)
 		action = {"label": label, "path": path, "args": args, "sha256": hashlib.sha256(data).hexdigest()}
 		action["id"] = hashlib.sha256(json.dumps(action, sort_keys=True).encode()).hexdigest()[:12]
 		if any(a["id"] == action["id"] for a in out):
@@ -282,9 +289,22 @@ def reconcile():
 		runs = _load()
 		if _reconcile(runs):
 			_save(runs)
+	failed = None
 	for run_id, rec in runs.items():
-		if rec["status"] not in ACTIVE and not (rec.get("posted") and rec.get("chatted")) and not _alive(rec.get("runner")):
-			report(run_id)
+		try:
+			waits = rec.get("chatted") or time.time() < _next_chat(rec)	# the chat line is sent or its next try comes later
+			if rec["status"] not in ACTIVE and not (rec.get("posted") and waits) and not _alive(rec.get("runner")):
+				report(run_id)
+		except Exception as ex:	# the reports of the other runs still go out
+			failed = failed or ex
+	if failed:
+		raise failed
+
+
+def _next_chat(rec):
+	"""The time before which the chat line of the run REC is not tried again; 0 without a usable one."""
+	stamp = rec.get("chat_after")
+	return stamp if type(stamp) in (int, float) else 0
 
 
 def watch(stop, every=5.0):
@@ -329,7 +349,7 @@ def report(run_id):
 			        + ("\nLast output:\n" + "\n".join(rec.get("tail") or ()) if rec.get("tail") else "\nNo output."))
 			inbox.post(SENDER, text, quiet=True, project_id=rec["project"], answer_id="script-run:" + run_id)
 			done["posted"] = True
-		if not rec.get("chatted") and time.time() >= rec.get("chat_after", 0):
+		if not rec.get("chatted") and time.time() >= _next_chat(rec):
 			try:
 				submod("ledger")
 				from smk.ledger import script_actions
@@ -459,12 +479,18 @@ def _trim(path):
 	with contextlib.suppress(OSError):
 		if os.path.getsize(path) <= MAX_LOG:
 			return
-		with open(path, "r+b") as log:
-			log.seek(-MAX_LOG // 2, os.SEEK_END)
-			keep = log.read()
-			log.seek(0)
-			log.write(b"[earlier output cut]\n" + keep)
-			log.truncate()
+		with open(path, "r+b", buffering=0) as log:
+			got, end = log.seek(-(MAX_LOG // 2), os.SEEK_END), 0
+			data = b"[earlier output cut]\n"
+			while data:	# until nothing came since the last look: what the script writes meanwhile is kept too
+				log.seek(end)
+				while data:
+					written = log.write(data)
+					data, end = data[written:], end + written
+				log.seek(got)
+				data = log.read()
+				got += len(data)
+			log.truncate(end)
 
 
 def _normal_priority():

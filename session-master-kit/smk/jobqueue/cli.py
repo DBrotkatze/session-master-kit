@@ -11,6 +11,7 @@ from smk.jobqueue import plan
 from smk.jobqueue import service
 from smk.jobqueue import starts
 from smk.jobqueue import store
+from smk.jobqueue import waiters
 from smk.session import agent_commands
 from smk.session import home
 
@@ -29,10 +30,6 @@ _WHOLE = ("task", "cpus", "priority", "retries")
 _REAL = ("mem", "minutes")
 NOTE_CHECK = 600	# seconds between two looks of a waiter for a job that ended without a note
 WHY_LETTERS = 15
-
-
-def _me():
-	return {"pid": os.getpid(), "start": PC.lock_process_start(os.getpid())}
 
 
 def add(args):
@@ -77,6 +74,9 @@ def add(args):
 		raise ValueError("--cpus and --minutes are above 0, --mem and --retries not below 0")
 	if not (math.isfinite(minutes * 60) and math.isfinite(opt.get("mem", 0))):
 		raise ValueError("--minutes or --mem is too large")
+	# nobody names a last-resort machine as a mere wish: without a reason --only would be moved away from it
+	if opt.get("only") and not opt.get("why-only") and all(r.get("last_resort") for r in runners if r["name"] in opt["only"]):
+		opt["why-only"] = "only a last-resort machine was named"
 	now = time.time()
 	entry = {"title": " ".join((opt.get("title") or " ".join(argv)).split())[:120], "task": opt.get("task"), "agent": opt.get("agent"),
 	         "kind": opt.get("kind"), "needs": opt.get("needs", []), "only": opt.get("only", []), "not": opt.get("not", []),
@@ -85,7 +85,7 @@ def add(args):
 	         "out_to": tree or os.getcwd(), "retries": opt.get("retries", 0), "argv": argv, "project": os.path.basename(home.PROJECT),
 	         "state_dir": home.STATE, "state": "waiting", "machine": None, "run": None, "attempt": 1, "tries": 0, "lost": 0,
 	         "exit_code": None, "why": None, "added_ts": now, "waiting_since": now, "started_ts": None, "ended_ts": None, "cancel": False,
-	         "offset": 0, "waiter": _me() if wait else None,
+	         "offset": 0, "waiter": waiters.me() if wait else None,
 	         "marks": agent_commands.marks() if agent_commands.started_agent() else {}}
 	if "background" in flags and "alone" in flags:
 		raise ValueError("a background job shares its machine: --background or --alone, not both")
@@ -211,14 +211,24 @@ def follow(number):
 		sys.stderr.flush()
 		command = [sys.executable, "-I", os.path.join(home.KIT_DIR, "master.py"), "queue", "note", str(number)]
 		PC.exec_replace([sys.executable, "-I", "-S", os.path.join(home.KIT_DIR, "smk", "cli", "queue_waiter.py"),
-		                 store.log_file(number), store.note_file(number), str(NOTE_CHECK), *command])
+		                 store.log_file(number), store.note_file(number), waiters.beat_file(store.log_file(number), waiters.me()), str(NOTE_CHECK), *command])
 	return _follow_here(number)
+
+
+def _touch(path):
+	"""The sign of life of a waiter (waiters.py)."""
+	try:
+		with open(path, "a"):
+			os.utime(path)
+	except OSError:
+		pass
 
 
 def _follow_here(number):
 	"""follow() in this process, for a system that cannot replace it."""
-	offset, seen = 0, None
+	offset, seen, beat = 0, None, waiters.beat_file(store.log_file(number), waiters.me())
 	while True:
+		_touch(beat)
 		seen = store.unfinished(number, seen)	# the whole queue is read only when this cannot tell
 		if not seen:
 			before = store.mark()
@@ -376,12 +386,12 @@ def cli(args):
 			if not entry:
 				raise ValueError("no such job: %d" % number)
 			if sub == "wait":
-				store.update(lambda s: store.job(s, number).update(waiter=_me()))
+				store.update(lambda s: waiters.add(store.job(s, number), waiters.me(), store.log_file(number)))
 				return follow(number)
 			if sub == "log":
 				sys.stdout.write(store.log_text(number))
 			else:
-				row = {k: v for k, v in entry.items() if k not in ("waiter", "state_dir", "blocked")}
+				row = {k: v for k, v in entry.items() if k not in ("waiter", "others", "state_dir", "blocked")}
 				waited = plan.waits_text(entry, time.time())
 				if waited:
 					row["waits"] = waited

@@ -55,7 +55,8 @@ TASK_DEFAULT_ACTIONS = ("start", "pause", "prioritize", "close")	# idle, blocked
 TASK_LIST_OMIT = ("history", "fields", "task", "extra_instructions")	# long fields: served by GET /tasks/{id} only
 SETTINGS_KEYS = ("enabled_providers", "follow_master_only", "quota_thresholds", "model_tiers", "provider_rules",
                  "delegation_instructions", "apply_default_rules", "ollama_embed_model", "semantic_docs", "semantic_questions",
-                 "suggest_doc_consolidations", "agent_launch_modes", "self_compaction")
+                 "suggest_doc_consolidations", "agent_launch_modes", "self_compaction",
+                 "safety_net_compaction", "safety_net_compaction_minutes", "safety_net_compaction_tokens")
 _MEMO = {"lock": threading.Lock(), "at": 0.0, "snap": None, "writes": 0, "live_lock": threading.Lock(), "live_at": 0.0, "live": None,
          "live_done": weakref.WeakKeyDictionary()}	# reader lock -> (live part, time) its last leader collected
 # last = (statistics snapshot, time it was done, CPU seconds it took); epoch advances when `last` must not be served again;
@@ -168,6 +169,8 @@ def _snapshot(parts=None):
 		found = snapshot.shared_snapshot(*(() if live is None and parts is None else (live,) if parts is None else (live, parts)))
 		if live is None:
 			snap = found
+		elif found.get("_live_sig", live.get("_stats_sig")) != live.get("_stats_sig"):
+			snap = found	# the collector read the live part again: its figures are the newer ones
 		else:
 			snap = dict(found, **{k: v for k, v in live.items() if k not in ("context", "generated_at") and not k.startswith("_")})
 	with _MEMO["lock"]:

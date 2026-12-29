@@ -156,9 +156,12 @@ def parser_signature(*paths):
 
 
 def ensure_file_stamps(db):
-    """Upgrade a legacy files table inside the index writer's transaction."""
+    """Add the columns of later kits to the tables of an index, inside the index writer's transaction."""
     if not any(row[1] == "stamp" for row in db.execute("pragma table_info(files)")):
         db.execute("alter table files add column stamp text")
+    calls = [row[1] for row in db.execute("pragma table_info(ref)")]
+    if calls and "sites" not in calls:
+        db.execute("alter table ref add column sites text")
 
 
 def file_stamp(stat, data):

@@ -1312,6 +1312,26 @@ class Projects(unittest.TestCase):
 				other = self.d._collect_sqlite_stats(project_id="extra")["dbs"]
 				self.assertEqual([Path(r["path"]) for r in other], [cache])
 
+	def test_every_database_of_an_index_folder(self):
+		"""Each project's database folder is listed with every SQLite file in it; another project's stays private."""
+		registry = self.m.PROJECTS
+		with tempfile.TemporaryDirectory() as folder:
+			rag = Path(folder).resolve() / "rag"
+			with mock.patch.object(registry, "rag", str(rag)), mock.patch.object(registry, "explicit_rag", True):
+				made = {}
+				for key in ("home", "extra"):
+					made[key] = Path(registry.index(key)) / "logs.sqlite"
+					made[key].parent.mkdir(parents=True, exist_ok=True)
+					with contextlib.closing(sqlite3.connect(made[key])) as db:
+						db.execute("create table sample(id integer)")
+				for key, other in (("home", "extra"), ("extra", "home")):
+					rows = {Path(r["path"]): r for r in self.d._collect_sqlite_stats(project_id=key)["dbs"]}
+					self.assertIn(made[key], rows)
+					self.assertEqual((rows[made[key]]["label"], rows[made[key]]["project_id"]), ("Session logs", key))
+					self.assertNotIn(made[other], rows)
+				names = [r["name"] for r in self.d._collect_sqlite_stats()["dbs"] if Path(r["path"]) in made.values()]
+				self.assertEqual(len(set(names)), 2, names)
+
 	def test_panel_variants_per_project(self):
 		"""`by_project` of a read of all projects equals the `?project=` answer after a write; a failing project leaves the rest."""
 		self.d  # the fixture's kit is loaded

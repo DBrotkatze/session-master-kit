@@ -1,6 +1,6 @@
-"""The process that waits for one job of the queue: LOG NOTE CHECK COMMAND... It takes the place of the full client
+"""The process that waits for one job of the queue: LOG NOTE BEAT CHECK COMMAND... It takes the place of the full client
 (jobqueue/cli.py, follow), which takes several times its memory, and imports no part of the kit. It passes on what comes into LOG until NOTE
-exists (store.end_note: the exit code, then the last line for the user). Every CHECK seconds it runs COMMAND, which writes a
+exists (store.end_note: the exit code, then the last line for the user), and touches BEAT while it waits (waiters.py). Every CHECK seconds it runs COMMAND, which writes a
 note that is missing: the job is gone from the list, or a service of another version ended it."""
 import os
 import sys
@@ -33,9 +33,17 @@ def _start(command):
 		return 0
 
 
-def main(log, note, check, *command):
+def main(log, note, beat, check, *command):
 	offset, child, last = 0, 0, time.monotonic()
+	beaten = 0.0
 	while True:
+		if time.monotonic() >= beaten:
+			beaten = time.monotonic() + 10
+			try:
+				os.close(os.open(beat, os.O_WRONLY | os.O_CREAT, 0o600))
+				os.utime(beat)	# the sign of life for a queue service elsewhere
+			except OSError:
+				pass
 		try:
 			with open(note, encoding="utf-8") as f:
 				code, _, text = f.read().partition("\n")

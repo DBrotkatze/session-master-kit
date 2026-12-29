@@ -64,7 +64,31 @@ def progress_states(include_terminal=False, blocked_notes=None):
 
 def _asks_author(ev):
 	"""A fresh master prompt, including a reply that explicitly asks for a decision."""
-	return bool(ev.get("text") and (ev["event"] == "reopen" or (ev["event"] == "reply" and ev.get("ask"))))
+	return bool(ev.get("text") and not ev.get("no_answer") and (ev["event"] == "reopen" or (ev["event"] == "reply" and ev.get("ask"))))
+
+
+def asked(ev):
+	"""True for a prompt to the author, also for one whose message was changed into information later (q-edit leaves its `ask`)."""
+	return ev["event"] == "reopen" and not ev.get("no_answer") or _asks_author(ev) or bool(ev.get("ask") and ev.get("no_answer"))
+
+
+def _answer_records(events):
+	"""Tracked answers in ledger order, with their handling receipts. A later reopen or ask on the same question marks them `reopened`."""
+	answers, unasked = {}, {}	# unasked: question -> its answers since it was last asked
+	for ev in events:
+		if ev["kind"] == "q" and asked(ev):	# acts on the earlier answers of that question
+			for old in unasked.pop(ev["id"], ()):
+				old["reopened"] = True
+			continue
+		ref = ev.get("answer_id")
+		if ev["kind"] != "q" or not isinstance(ref, str) or not ref:
+			continue
+		if ev["event"] == "answer" and not ev.get("imported"):
+			answers[ref] = dict(ev)
+			unasked.setdefault(ev["id"], []).append(answers[ref])
+		elif ev["event"] == "handled" and ref in answers and ev["id"] == answers[ref]["id"] and ev.get("by"):
+			answers[ref].update(handled_by=ev["by"], handled_at=ev.get("ts"))
+	return answers
 
 
 def plain_approvals(events):
@@ -219,7 +243,7 @@ def q_facts(events):
 	reasks [reasons of q-asked repeats], asks (count), answer_type, cost [tokens, usd], rules [docs], asked_at, answered_at, batch, kit."""
 	out = {}
 	for ev in events:
-		if ev.get("kind") != "q" or ev.get("event") in ("bookmark", "read", "script", "script_result"):
+		if ev.get("kind") != "q" or ev.get("event") in ("bookmark", "read", "script", "script_result", "button_check_skipped"):
 			continue
 		try:
 			n, e = int(ev["id"]), ev["event"]
@@ -240,7 +264,7 @@ def q_facts(events):
 		elif e in ("answer", "superseded"):
 			f["answer_type"] = ev.get("answer_type") or ("superseded" if e == "superseded" else None)
 			f["answered_at"] = ev.get("answered_at") or (ev.get("ts") if not ev.get("imported") else None)
-		elif e == "reopen" or _asks_author(ev):
+		elif asked(ev):
 			f.pop("answer_type", None)
 			f.pop("answered_at", None)
 		elif e == "cost":
@@ -300,9 +324,49 @@ def closes(ev):
 	return ev.get("event") in ("close", "superseded") or ev.get("event") == "answer" and not ev.get("answer_id")
 
 
+def continuous_questions(events):
+	"""Numbers of the questions an older ledger still holds as continuous (flag set and not closed since)."""
+	flags = {}
+	for ev in events:
+		if ev.get("kind") == "q" and str(ev.get("id")).isdigit():
+			if ev.get("event") == "continuous":
+				flags[int(ev["id"])] = ev.get("continuous") is True
+			elif closes(ev):
+				flags.pop(int(ev["id"]), None)
+	return {n for n, on in flags.items() if on}
+
+
+_APPROVED = re.compile(r"approved?(?: [a-c]| all pictures)?[.!]?|approved (?:[a-c]|all pictures) \((?:(?!\) \()[^\n])*\)(?:[.!]?|[ \t]*\n.*)", re.I | re.S)
+
+
+def approves(message):
+	"""True when the author's MESSAGE (a turn or a thread message: a dict with `text` and, from the dashboard, `decision`) says yes to an
+	approval. Without a decision only a text that is nothing but the approval counts ("Approved A"), or the line the dashboard writes
+	("Approved A (name)") with a note below: "Approved none" or a remark beside it is no clear yes."""
+	decision = message.get("decision")
+	if isinstance(decision, dict) and decision.get("action"):
+		return decision["action"] == "approve"
+	return bool(_APPROVED.fullmatch(str(message.get("text") or "").strip()))
+
+
+def refused(threads, n):
+	"""True when question N of THREADS is an approval whose latest decision of the author approves nothing (a redo): consent is not
+	a wait, so what waits for it stays blocked."""
+	seen = set()
+	while n in threads and n not in seen and threads[n].get("superseded_by") is not None:
+		seen.add(n)
+		n = int(threads[n]["superseded_by"])
+	thread = threads.get(n)
+	if not thread or not thread.get("approval"):
+		return False
+	said = [m for m in thread["messages"] if m["side"] == "author" and not (m.get("copied") or m.get("closure") or m.get("followup"))]
+	return bool(said) and not approves(said[-1])
+
+
 def unanswered(threads, n):
 	"""True when question N of THREADS is closed and the master's latest request to the author has no answer of the author: what
-	waits for that yes stays blocked. A superseded question counts as answered once its successor is."""
+	waits for that yes stays blocked. The same while a message for information replaced or followed that request, also after the
+	author wrote more about it. A superseded question counts as answered once its successor is."""
 	seen = set()
 	while n in threads and n not in seen:
 		seen.add(n)
@@ -311,16 +375,20 @@ def unanswered(threads, n):
 			break
 		n = int(thread["superseded_by"])
 	thread = threads.get(n)
-	if not thread or len(seen) == 1 and thread["turn"] != "closed":	# an open question blocks by itself
+	if not thread:
 		return False
+	# an open question blocks by itself; to one for information no answer comes, as to a closed one
+	shut = informed = len(seen) > 1 or thread["turn"] == "closed" or thread["turn"] == "answered" and bool(thread.get("info"))
 	messages = [m for m in thread["messages"] if not m.get("copied")]	# an answer copied by a split was given to the other question
 	for i in range(len(messages) - 1, -1, -1):
 		message = messages[i]
 		if message["side"] == "author" and not message.get("closure") and not message.get("followup"):
 			return False
-		if message.get("asks") or i == 0 and thread["starter"] == "master":
-			return True
-	return False
+		informed = informed or bool(message.get("informs"))
+		if message.get("asks"):
+			return informed
+	first = messages[0] if messages and thread["starter"] == "master" else {}
+	return bool(first) and (shut if first.get("informs") else informed)	# a thread that began as information asked for nothing
 
 
 def topic_copies(old_events, new_events, question_threads):

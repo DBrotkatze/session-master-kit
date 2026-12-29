@@ -195,9 +195,10 @@ def _client_env(home):
 	names that look like secrets are left out."""
 	from smk.session import processes
 	env = {k: v for k, v in os.environ.items() if k in _SECRET_OK or not _SECRET.search(k)}
-	pid = processes.session_pid()
+	pid, provider = processes.session_pid_and_provider()	# one walk up the ancestors for both
 	env = home.P.child_env(home.PROJECT, home.STATE, pid=pid, base=env) if pid else home.P.child_env(home.PROJECT, home.STATE, base=env)
-	provider = processes.session_provider()
+	if os.environ.get("SESSION_MASTER_PROVIDER"):
+		provider = processes.session_provider()	# a named one wins
 	if provider and not env.get("SESSION_MASTER_PROVIDER"):
 		env["SESSION_MASTER_PROVIDER"] = provider
 	return {k: v for k, v in env.items() if k in _SECRET_OK or not _SECRET.search(k)}

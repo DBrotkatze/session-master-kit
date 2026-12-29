@@ -189,7 +189,7 @@ def test_edit_replaces_and_adds_pictures():
 	"""q-edit --picture replaces, --add-picture adds; the history keeps the old pictures and the edited ones are the newest."""
 	a, b, c = _pic("r11-a.png"), _pic("r11-b.gif", _GIF), _pic("r11-c.png", _PNG + b"c")
 	n = _add("Round eleven", a, b)
-	F.cli("q-edit", n, "--picture", c, "--text", "Which one now? (a) c", check=True)
+	F.cli("q-edit", n, "--picture", c, "--text", "Which one now? (a) c (b) b", check=True)
 	ev = _events(n)[-1]
 	assert ev["event"] == "edit" and ev["replace_pictures"] and [Path(p).name for p in ev["pictures"]] == [c], ev
 	assert [Path(p).name for p in _events(n)[0]["pictures"]] == [a, b]

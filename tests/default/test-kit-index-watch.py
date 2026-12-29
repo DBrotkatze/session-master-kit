@@ -93,6 +93,8 @@ class Watcher(unittest.TestCase):
 			self.w.write_state(dict(self.rec, pid=None, stopped=True))
 			with self.assertRaises(self.w.KitError):
 				self.command("start", "--automatic")
+			with self.assertRaisesRegex(self.w.KitError, "stopped by operator"):	# stopped after the caller had looked
+				self.command("start", "--replace-generation", "first")
 			stop.assert_not_called()
 			spawn.assert_not_called()
 
@@ -124,6 +126,59 @@ class Watcher(unittest.TestCase):
 		with patch.object(self.pc.os, "getpid", return_value=91), patch.object(self.pc.os, "kill") as kill:
 			self.assertFalse(self.pc.stop_process_wait(42, grace=0, still_owned=lambda pid: False))
 			kill.assert_not_called()
+
+	def test_agent_run_starts_no_shared_watcher(self):
+		"""T2250: an agent run which is recorded in this state folder does not start the watcher every session shares."""
+		procs = Path(self.w.STATE).parent / "procs.json"
+		procs.write_text(json.dumps([{"kind": "agent", "agent": "job", "run_id": "run-1"}]), encoding="utf-8")
+		with patch.dict(os.environ, SMK_AGENT_RUN="run-1"), patch.object(self.w.subprocess, "Popen") as spawn:
+			with self.assertRaisesRegex(self.w.KitError, "agent's run"):
+				self.command("start")
+			spawn.assert_not_called()
+			self.w.write_state(self.rec)
+			self.assertIn("running pid", self.command("start"))	# a running one is only reported
+			with self.assertRaisesRegex(self.w.KitError, "agent's run"):
+				self.command("start", "--replace-generation", "first")
+			self.assertEqual(self.w.read_state(), self.rec)
+			for text, wanted in (("[{", True), ("{}", True), ("[]", False), (None, False)):	# what cannot be read may name the run
+				procs.unlink() if text is None else procs.write_text(text, encoding="utf-8")
+				self.assertIs(self.w.agent_run_here(), wanted, text)
+
+	def test_install_restarts_the_watcher_or_says_so(self):
+		"""T2250: the install replaces the running watcher, and names the way by hand when that fails."""
+		from smk.install import installer
+		root = Path(tempfile.mkdtemp())
+		self.addCleanup(shutil.rmtree, root)
+		(root / "rag-index-watch.json").write_text(json.dumps(dict(self.rec, every=7)), encoding="utf-8")
+		for out, said in (("index-watch: started pid 43 (every 7s)", "restarted with the new code"),
+		                  ("index-watch: ownership unconfirmed for pid 42", "keeps the old code")):
+			with patch.object(installer.PC, "pid_alive", return_value=True), \
+			     patch.object(installer.subprocess, "run", return_value=SimpleNamespace(returncode=0, stdout=out)) as run, \
+			     redirect_stdout(io.StringIO()) as printed:
+				installer._restart_watcher(str(root), str(root / "kit"), [str(root)], False)
+			self.assertEqual(run.call_args[0][0][-4:], ["--every", "7", "--replace-generation", "first"])
+			self.assertEqual(run.call_args[1]["env"]["SESSION_MASTER_DIR"], str(root))
+			self.assertIn(said, printed.getvalue())
+
+	def test_install_names_the_state_after_a_failed_restart(self):
+		"""A watcher that is gone does not "keep the old code"; one stopped by hand meanwhile stays stopped, and a dead record hides no live one."""
+		from smk.install import installer
+		root = Path(tempfile.mkdtemp())
+		self.addCleanup(shutil.rmtree, root)
+		(root / "dead").mkdir()
+		(root / "dead" / "rag-index-watch.json").write_text(json.dumps(dict(self.rec, pid=7)), encoding="utf-8")
+		for after, said in (({"stopped": False}, "the new one did not start"), ({"stopped": True}, "stays stopped")):
+			(root / "rag-index-watch.json").write_text(json.dumps(self.rec), encoding="utf-8")
+
+			def start(*_a, **_kw):
+				"""The start that stops the old watcher and fails, or finds it stopped."""
+				(root / "rag-index-watch.json").write_text(json.dumps(dict(self.rec, pid=None, **after)), encoding="utf-8")
+				return SimpleNamespace(returncode=1, stdout="failed")
+			with patch.object(installer.PC, "pid_alive", side_effect=lambda pid: pid == 42), patch.object(installer.subprocess, "run", side_effect=start), \
+			     redirect_stdout(io.StringIO()) as printed:
+				installer._restart_watcher(str(root), str(root / "kit"), [str(root / "dead"), str(root)], False)
+			self.assertIn(said, printed.getvalue())
+			self.assertNotIn("old code", printed.getvalue())
 
 	def command(self, *args):
 		"""Return stdout for an in-process command."""

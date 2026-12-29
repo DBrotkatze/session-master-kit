@@ -9,6 +9,7 @@ from .line import LineReader
 class JavascriptReader(LineReader):
     """Identify JavaScript declarations in source order."""
     NAME, LABEL = 'javascript', 'JavaScript'
+    BRACES = True
     EXTENSIONS = ('.js', '.mjs', '.cjs', '.jsx')
     SYNTAX = Syntax(("//",), (Block("/*", "*/"),), (Quote('"', multiline=True), Quote("'"), Quote('`', multiline=True)))
     MODIFIERS = ('export', 'default', 'declare', 'abstract')

@@ -173,7 +173,7 @@ def find_files(root, globs):
     for g in (COPY.rebase(globs) if COPY else globs):
         for p in glob.glob(os.path.join(glob.escape(root), g), recursive=True):
             rel = os.path.relpath(p, root).replace(os.sep, "/")
-            if os.path.isfile(p) and not (lead + rel).startswith(EXCLUDE) and not (LISTS and re.search(LISTS, lead + rel)) and folders.TEMP not in rel.split("/") and not skipped(rel):
+            if not (lead + rel).startswith(EXCLUDE) and not (LISTS and re.search(LISTS, lead + rel)) and folders.TEMP not in rel.split("/") and not skipped(rel) and os.path.isfile(p):	# the disk is asked last: most status files are left out by name
                 seen.add(rel)
     return sorted(seen)
 
@@ -181,7 +181,7 @@ def find_files(root, globs):
 def cmd_index(a, quiet=False, paths=None, timeout=30):
     """Index changed documents, optionally restricted to PATHS. Only a full scan advances last_index."""
     root = COPY.folder if COPY else os.path.abspath(a.root)
-    if PROJECTS and not COPY and os.path.realpath(root) != find_project():
+    if PROJECTS and not COPY and os.path.normcase(os.path.realpath(root)) != os.path.normcase(find_project()):	# the registry folder is lower case on Windows
         raise KitError("index root must match the selected project")
     force_root = getattr(a, "force_root", False)
     if not force_root and _registry().is_home_or_parent(root):
@@ -445,18 +445,26 @@ def cmd_section(a, c=None):
     c = c or ready(a)
     name = a.file.replace(os.sep, "/")	# the index holds "/" paths on every OS
     # Match the few file paths first, so the chunks come from the path index instead of a scan of every chunk
-    sql = ("select path,l1,l2,heading,text from chunks where path in (select path from files where path=? or path like ?) "
-           "and lower(heading) %s lower(?) order by l1, id")
-    rows = c.execute(sql % "=", (name, "%/" + name, a.heading)).fetchall()  # exact section path first, then substring
-    if not rows:
-        rows = c.execute(sql % "like", (name, "%/" + name, "%" + a.heading + "%")).fetchall()
+    sql = ("select path,l1,l2,heading,text from chunks where path in (select path from files where %s) "
+           "and lower(heading) %s lower(?) %s order by path, l1, id")
+    literal = lambda text: text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    rows = []
+    # The file with exactly this path goes before files which only end so; in each the exact section path, then a part of it
+    for where, path in (("path=?", name), ("path like ? escape '\\'", "%/" + literal(name))):
+        rows = (c.execute(sql % (where, "=", ""), (path, a.heading)).fetchall()
+                or c.execute(sql % (where, "like", "escape '\\'"), (path, "%" + literal(a.heading) + "%")).fetchall())
+        if rows:
+            break
     if not rows:
         print("no such section; try `toc FILE`")
         return 0
     first = rows[0][3]
-    out = [r for r in rows if r[3] == first]
+    out = [r for r in rows if r[3] == first and r[0] == rows[0][0]]  # one file only, the others are named
+    others = sorted({r[0] for r in rows if r[3] == first} - {rows[0][0]})
     print(f"## {first}  [{out[0][0]}:{out[0][1]}-{out[-1][2]}]")
     print(cap("\n".join(r[4] for r in out), a.cap))
+    if others:
+        print("same section in: " + ", ".join(others[:10]))
     return len(out)
 
 
@@ -496,7 +504,7 @@ def cmd_vectors(a):
 
 
 def _record_sqlite_metric(op, ms, ok=True, result_count=None, index_metrics=None):
-    """Record timing and counts only; never persist the search text or returned documentation (nothing with SMK_SEARCH_NO_METRICS set)."""
+    """Record timing, counts and the agent job only; never persist the search text or returned documentation (nothing with SMK_SEARCH_NO_METRICS set)."""
     if os.environ.get("SMK_SEARCH_NO_METRICS"):
         return
     try:
@@ -506,6 +514,8 @@ def _record_sqlite_metric(op, ms, ok=True, result_count=None, index_metrics=None
         rec = {"ts": round(time.time(), 3), "db": rel, "tool": "doc-search", "op": str(op), "ms": round(float(ms), 3), "ok": bool(ok)}
         if PROJECTS:
             rec["project_id"] = PROJECTS.current()
+        if os.environ.get("SMK_AGENT_JOB"):
+            rec["agent"] = os.environ["SMK_AGENT_JOB"][:120]
         if os.environ.get("SESSION_MASTER_SEARCH_VIA"):
             rec["via"] = os.environ["SESSION_MASTER_SEARCH_VIA"][:16]
         if index_metrics is not None:

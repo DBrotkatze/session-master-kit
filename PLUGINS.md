@@ -259,6 +259,28 @@ api.on_status(lambda: None)                                        # None or "" 
 
 The plugin API version is `api.version` (currently `11.0.0`). Declare `requires = ">=11.0"` for `loop_tick` with `interval_seconds`. A plugin that uses `on_prompt`, `on_session_start`, `on_post_tool`, the actions of section 12 or an event introduced with them declares `requires = ">=10.1"`; one that subscribes to `t_tokens` or `ledger_event` declares `requires = ">=10.2"`. A new major plugin API version can change existing calls. `requires` is a comma-separated list of clauses with the operators `>=`, `>`, `<=`, `<`, `==`, `!=` and a version of one to three numbers; a bare version means `>=`. A malformed clause makes the plugin `FAILED` (`bad requires clause`). Declare the lowest API version your plugin needs, e.g. `requires = ">=10.0"`.
 
+### 4.4.2 project_checks: checks of common rules
+
+The plugin `session-master-kit/tools/plugins/project_checks.py` holds the checks. A new install copies it into `plugins/` and switches on `links`, `loose_files`, `large_files`, `line_ends`, `rule_checks` and `demo_install`. An existing project has none of them: copy the file into `session-master-kit/plugins/` and set what you want in `session-master-config.json`. Without a setting its check is off.
+
+```json
+"plugins": {"project_checks": {"links": true, "protected": {"folders": ["backup/"], "scripts": ["release*.sh"]}}}
+```
+
+| Setting | Refuses |
+|---|---|
+| `protected` `{"folders": [..], "scripts": [..]}` | reading or changing a listed folder, starting a listed script |
+| `release_gate` `true` or `{"commands": [regex], "review": true, "per_day": N}` | publishing without the recorded answer `(a) Release X.Y.Z`; with `review` also without `master.py release-review X.Y.Z BATCH` of a passed batch; with `per_day` more releases a day |
+| `links` | a commit which moves or deletes a document below `docs/` that other files still link to |
+| `loose_files` | new temporary files outside `.smk/`, new files loose in `docs/` or `tools/` |
+| `large_files` `true` (95 MB) or MB | adding or committing a larger file |
+| `line_ends` | writing LF line ends over a file with CRLF |
+| `browser` | a headless browser without `--use-mock-keychain` (macOS asks for the keychain) |
+| `rule_checks` | nothing: claim and status name the rules without a `Check:` line |
+| `demo_install` `true` or `{"commands": [regex]}` | `merge-copies`, `batch install` and install scripts while a demo of `tooling.busy` is open |
+
+The checks guard against mistakes: a path built from variables or a script which does the action itself is not seen.
+
 ## 5. Worked examples
 
 These examples cover the main hooks: the deploy gate is `tests/data/plugins/deploy_gate.py`, the task loop is `examples/plugins/task_progress.py`. Read the files; the key parts follow.
@@ -529,7 +551,7 @@ n = api.ask("Deploy target", "Where should the nightly build go?", options=["sta
 
 - **Private per plugin.** The file is `<state dir>/plugins/<plugin>/<basename of name>` (folder created, `state_path` rules). Never open the kit's own state (registry, inbox, ledger, lock) with it; those stay plain files.
 - **Multi-process setup.** `journal_mode=WAL`, `busy_timeout=5000`, `synchronous=NORMAL`, autocommit (`isolation_level=None`). Group writes as `db.execute("BEGIN IMMEDIATE")` ... `db.execute("COMMIT")`; several `master.py` processes (hooks of several sessions) can write at the same time.
-- **One connection per plugin and name per process**, cached; closed at process exit.
+- **One connection per plugin, name and thread**, cached; closed at the end of its thread or of the process, also when the plugin still holds it. End your transaction before the thread ends: an unfinished write is taken back.
 - **Errors** raise `sqlite3.Error`; inside a callback an unhandled one is caught like any callback error (one stderr line, never blocks a hook).
 - **No large blobs.** Store large data in files (`api.state_path`) and keep paths in the database (section 13).
 

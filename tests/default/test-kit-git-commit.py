@@ -1013,7 +1013,7 @@ class Guard(Base):
 		for guard in ("commit", None):
 			with mock.patch.dict(self.m.CONFIG, git=guard):
 				for command in forms:
-					self.assertEqual(self.reason(command, agent_id="a1"), "BLOCKED (agent): only the master can commit and push.", command)
+					self.assertEqual(self.reason(command, agent_id="a1"), "BLOCKED (agent): only the master can commit and push. Ask it with master.py post.", command)
 				self.assertFalse(self.reason("grep git-commit session-master-kit/master.py", agent_id="a1"))
 
 	def test_agents_and_the_module(self):
@@ -1022,7 +1022,7 @@ class Guard(Base):
 		         "python3 -c \"import runpy; runpy.run_path('session-master-kit/smk/session/git_commit.py')['run']\"",
 		         'python3 -c "import smk.session.git_""commit"')
 		for command in forms:
-			self.assertEqual(self.reason(command, agent_id="a1"), "BLOCKED (agent): only the master can commit and push.", command)
+			self.assertEqual(self.reason(command, agent_id="a1"), "BLOCKED (agent): only the master can commit and push. Ask it with master.py post.", command)
 			self.assertFalse(self.reason(command), command)
 		self.assertFalse(self.reason("grep git_commit session-master-kit/smk/session/git_commit.py", agent_id="a1"))
 
@@ -1038,7 +1038,7 @@ class Guard(Base):
 		         "rg --pre 'session-master-kit/master.py git-commit' x .",
 		         "rg --pre='session-master-kit/master.py git-commit' x .")
 		for command in forms:
-			self.assertEqual(self.reason(command, agent_id="a1"), "BLOCKED (agent): only the master can commit and push.", command)
+			self.assertEqual(self.reason(command, agent_id="a1"), "BLOCKED (agent): only the master can commit and push. Ask it with master.py post.", command)
 
 	def test_agents_and_the_git_setting(self):
 		"""An agent's command that names the panel's write or its module is blocked; searching for them and the master are not."""
@@ -1046,7 +1046,7 @@ class Guard(Base):
 		         "curl http://127.0.0.1:8765/api/v2/git-\"\"setting",
 		         'python3 -c "from smk.dashboard import projects_panel; projects_panel.with_git(1, 2, 3)"')
 		for command in forms:
-			self.assertEqual(self.reason(command, agent_id="a1"), "BLOCKED (agent): only the user can change the git setting, in the dashboard.", command)
+			self.assertEqual(self.reason(command, agent_id="a1"), "BLOCKED (agent): only the user can change the git setting, in the dashboard. Ask for it with master.py post.", command)
 			self.assertFalse(self.reason(command), command)
 		self.assertFalse(self.reason("grep -r git-setting session-master-kit", agent_id="a1"))
 

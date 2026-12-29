@@ -9,6 +9,7 @@ import os
 import re
 import sys
 import time
+from functools import lru_cache
 
 from smk.session import agent_asks
 from smk.base import platform_compat as PC
@@ -50,10 +51,16 @@ def urgent(post):
 	return agent_asks.asks(post)	# reads the registry only for QUESTION: and BLOCKED: posts
 
 
+@lru_cache(maxsize=8192)
+def _fields(text):
+	"""The time fields of a stored time; the task loop asks for those of the whole registry at every round."""
+	return time.strptime(text, "%Y-%m-%d %H:%M:%S")
+
+
 def age(post, now=None):
 	"""Seconds since POST was written (wall clock); 0 for an unreadable or future time."""
 	try:
-		then = time.mktime(time.strptime(str(post.get("ts"))[:19], "%Y-%m-%d %H:%M:%S"))
+		then = time.mktime(_fields(str(post.get("ts"))[:19]))
 	except (ValueError, OverflowError):
 		return 0
 	return max(0, (time.time() if now is None else now) - then)
@@ -104,7 +111,7 @@ def recent_tasks(agents, config=None, now=None):
 		except (KeyError, TypeError, AttributeError):
 			pass
 	for e in agents:
-		if e.get("agent") in held or any(e.get(key) and 0 < age({"ts": e[key]}, now) < seconds for key in ("added", "ended")):
+		if e.get("agent") in held or seconds and any(e.get(key) and 0 < age({"ts": e[key]}, now) < seconds for key in ("added", "ended")):
 			out.update(t for t in e.get("tasks") or () if isinstance(t, int))
 	return out
 

@@ -1,6 +1,6 @@
 """Counts and medians of the ledger (ledger-stats)."""
 from smk.base import timefmt
-from smk.ledger import records, revisions
+from smk.ledger import item_facts, records, revisions
 from smk.ledger import places
 from smk.ledger import store
 from smk.ledger import token_sums
@@ -14,18 +14,25 @@ def ledger_stats():
 		print("ledger is empty")
 		return
 	today = timefmt.format_local(fmt="%Y-%m-%d")
-	for kind, word, closers in (("q", "questions", ("answer", "superseded")), ("t", "tasks", ("done",))):
+	for kind, word in (("q", "questions"), ("t", "tasks")):
 		opn, closed = replay.ledger_replay(kind, evs)
 		added, spans, asked, today_n = {}, [], {}, 0
+		talks, shut = set(), set()	# questions which are conversations: an answer does not close them; questions closed now
 		for e in evs:
 			if e.get("kind") != kind:
 				continue
 			n = e["id"]
-			if e["event"] == "add":
-				added[n] = e
+			if kind == "q" and (e["event"] in ("ask", "followup", "reopen") or item_facts._asks_author(e)):
+				shut.discard(n)
+			if e["event"] in ("ask", "followup"):
+				talks.add(n)
+			if e["event"] in ("add", "ask"):
+				added.setdefault(n, e)
 			elif e["event"] == "asked":
 				asked[n] = asked.get(n, 0) + 1
-			elif e["event"] in closers:
+			elif e["event"] == "done" if kind == "t" else n not in shut and (
+					e["event"] in ("close", "superseded", "merge") or e["event"] == "answer" and not e.get("stays") and n not in talks):
+				shut.add(n)
 				if str(e.get("ts", ""))[:10] == today and not e.get("imported"):
 					today_n += 1
 				a = added.get(n)

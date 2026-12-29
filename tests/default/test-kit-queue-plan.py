@@ -864,14 +864,14 @@ def small_waiter():
 		with open(store.note_file(2), encoding="utf-8") as f:
 			gone = f.read() == "1\nqueue job 2 is not in the queue"
 	shutil.rmtree(box)
-	return waiting and ended and again and gone and called[0][3].endswith("queue_waiter.py") and called[0][7:] == [
+	return waiting and ended and again and gone and called[0][3].endswith("queue_waiter.py") and called[0][8:] == [
 		sys.executable, "-I", os.path.join(cli.home.KIT_DIR, "master.py"), "queue", "note", "1"]
 
 
 if os.name != "nt":
 	check("a client that waits becomes a small process, which passes on log and exit code", small_waiter)
 
-# rules 29 and 29a: with "in_order" a job takes the first machine of the list that can take it, not the one where it ends first
+# with "in_order" a job takes the first machine of the list that can take it, not the one where it ends first
 def ordered(setting, looks=None, jobs=None, two=None):
 	two = two or [runner("first"), runner("second", speed=10)]
 	state = {"jobs": jobs or [job(1, mem_gb=1)], "paused": False, "paused_machines": []}
@@ -890,6 +890,57 @@ check("in order: a free earlier machine beats a last resort that waited out its 
 check("in order: no quick last resort while an earlier machine is free",
       lambda: ordered(1.0, two=LAST) == ["first"])
 check("in order: off by default", lambda: store.DEFAULTS["in_order"] == 0)
+
+# ---- kept room holds only against jobs behind in the order of the queue ----
+WHOLE_NEXT = dict(cpus=4, waiting_since=NOW - 4000)
+FIRST = {"class": "background", "priority": 1}
+
+
+def queued(*jobs):
+	for j in jobs:
+		j["minutes"] = 600	# too long to fill the gap before the running job ends
+	return planned([held(9, cpus=1), job(1, **WHOLE_NEXT)] + list(jobs), ROOMY)[1]
+
+
+check("a background job put first starts beside a whole-machine job", lambda: queued(job(2, **FIRST))["start"] == [(2, "a")])
+
+
+def eleven():
+	jobs = [held(9, cpus=1), job(1, **WHOLE_NEXT)] + [job(n, minutes=600, **FIRST) for n in range(20, 31)]
+	settled(jobs, [runner("a", slots=12, cpus=16)], CFG)
+	return [j["state"] for j in jobs[2:]] == ["running"] * 11 and jobs[1]["state"] == "waiting"
+
+
+with mock.patch.dict(WHOLE_NEXT, cpus=16):
+	check("eleven jobs put first all start beside it", eleven)
+check("a background job which was not put first stays behind it", lambda: queued(job(2, **{"class": "background"}))["why"][2].endswith("keeps room for job 1"))
+
+
+def drained_and_first():
+	"""A drained machine (a job ahead of the whole-machine job waits, so it claims none): a background job put first starts."""
+	jobs = [going(9, cpus=5), job(1, alone=True, waiting_since=NOW - 91 * 60), job(2, cpus=5, priority=1), job(3, priority=1, **{"class": "background"}),
+	        job(4, **{"class": "background"})]
+	got = beside(jobs, history=runs(0, *[((n, "a"), 9000) for n in (9, 2, 3, 4)]))
+	return got["start"] == [(3, "a")]
+
+
+check("a job put first starts on a drained machine", drained_and_first)
+# ---- a job held by hand ----
+check("a held job does not start and says why", lambda: (lambda got: got["start"] == [(2, "a")] and got["why"][1].startswith("held by hand")
+      and got["kind"][1] == "hand")(planned([job(1, hold=True), job(2)], ONE)[1]))
+check("a held whole-machine job keeps no room", lambda: planned([held(9, cpus=1), job(1, hold=True, **WHOLE_NEXT), job(2, minutes=600)], ROOMY)[1]["start"] == [(2, "a")])
+
+def skipped():
+	"""A heavy job takes the first free machine of the list although a later one is faster, and the record names what it skipped."""
+	two = [runner("first"), runner("second", speed=10)]
+	state = {"jobs": [job(1, mem_gb=1)], "paused": False, "paused_machines": []}
+	cfg = dict(CFG, in_order=1.0, best_fit=1.0)
+	rows = plan.machines(two, state, {"first": look(mem_free_gb=0.1), "second": look()}, cfg, NOW)
+	return "skipped" in plan.plan(state, rows, cfg, NOW, history={})["moved"].get(1, "")
+
+
+check("in order: a short check still goes where it ends first", lambda: ordered(1.0, jobs=[job(1, mem_gb=1, minutes=1)]) == ["second"])
+check("in order: the record names the skipped machine and why", skipped)
 
 print("FAILS: %d" % tkit.failures())
 sys.exit(1 if tkit.failures() else 0)

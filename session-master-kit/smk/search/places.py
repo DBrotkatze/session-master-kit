@@ -4,7 +4,7 @@ import os
 import re
 
 from smk.readers.scan import braces, mask
-from smk.search import data_index
+from smk.search import data_index, file_words
 
 HOLDERS = ("class", "method", "ctor", "function")
 INDENTED = (".py", ".pyi")
@@ -41,16 +41,17 @@ def spans(path, source, rows):
 
 
 class Enclosing:
-	"""Name of the innermost definition around a line, from the index C and the files below ROOT (each file is read once)."""
+	"""Name of the innermost definition around a line, from the index C and the files below ROOT (each file is read once; not at all
+	when TEXTS has its text)."""
 
-	def __init__(self, c, root, max_bytes):
-		self.c, self.root, self.max_bytes, self.seen = c, root, max_bytes, {}
+	def __init__(self, c, root, max_bytes, texts=None):
+		self.c, self.root, self.max_bytes, self.seen, self.texts = c, root, max_bytes, {}, texts or {}
 
 	def __call__(self, path, number):
 		if path not in self.seen:
 			marks = ",".join("?" * len(HOLDERS))
 			rows = self.c.execute(f"select line,owner,name from sym where path=? and kind in ({marks}) order by line", (path, *HOLDERS)).fetchall()
-			source = data_index.read_source(self.root, path, self.max_bytes) if rows else None
+			source = self.texts.get(path) or data_index.read_source(self.root, path, self.max_bytes) if rows else None
 			self.seen[path] = spans(path, source, rows) if source is not None else []
 		inside = [s for s in self.seen[path] if s[0] <= number <= s[1]]
 		return max(inside, key=lambda s: (s[0], -s[1]))[2] if inside else ""
@@ -74,7 +75,7 @@ def name_uses(c, root, member, owner, defined, max_bytes):
 	qualified = re.compile(r"(?<![\w$])" + re.escape(owner) + r"\s*\.\s*" + re.escape(member) + r"(?![\w$])") if owner else None
 	homes = {path for path, _ in defined}
 	out = []
-	for path, in c.execute("select path from files order by path").fetchall():
+	for path in file_words.candidates(c, root, member):
 		source = data_index.read_source(root, path, max_bytes)
 		if source is None or member not in source:
 			continue

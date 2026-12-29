@@ -80,7 +80,7 @@ class Projects(unittest.TestCase):
 		shutil.copytree(KIT, cls.kit, ignore=SKIP)
 		write(cls.home / "docs" / "hard-rules.md", "# Rules\n\n1. HOME RULE.\n")
 		write(cls.beta / "handbook" / "hard-rules.md", "# Rules\n\n1. BETA RULE.\n")
-		cls.config = {"project_name": "Home", "task_loop": {"wake_batch_seconds": 0}, "providers": {"codex": {"sandbox": "off"}}, "projects": {
+		cls.config = {"project_name": "Home", "work_sweep": {"enabled": True}, "task_loop": {"wake_batch_seconds": 0}, "providers": {"codex": {"sandbox": "off"}}, "projects": {
 			"alpha": {"folder": str(cls.alpha)},
 			"beta": {"folder": str(cls.beta), "docs": "handbook", "hard_rules": "handbook/hard-rules.md", "folders": {"briefs": "work/briefs"}}}}
 		write(cls.kit / "session-master-config.json", json.dumps(cls.config))
@@ -565,6 +565,8 @@ class Projects(unittest.TestCase):
 			self.assertEqual(sorted(Path(p).name for p in result["files"]), ["t9-beta.md"] * 2 + ["t9-home.md"] * 2)
 			self.assertEqual(err.count("skipped"), 1, err)
 			self.assertEqual(len(list(self.places["alpha"].rglob("t9-alpha.md"))), 2, "its file and its brief stay")
+			for moved in result["files"]:	# the next case archives files of the same names; an occupied place is refused
+				os.remove(moved)
 
 	def test_missing_project(self):
 		"""A project whose folder is missing costs one warning line; every command works and never creates the folder."""
@@ -635,6 +637,8 @@ class Projects(unittest.TestCase):
 				known = case in ("task in the name", "its entry", "entry with another name")
 				self.assertEqual(archive(), ["home"] if known else [])
 				self.assertEqual(first.is_file(), not known)
+				for place in (self.briefs["home"], self.places["alpha"]):	# the next case uses the same names
+					shutil.rmtree(place / "archive", ignore_errors=True)
 
 	def test_archive_without_home_folder(self):
 		"""The files of the added projects are archived also when the home has no status folder."""

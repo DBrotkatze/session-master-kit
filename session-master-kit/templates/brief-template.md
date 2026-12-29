@@ -31,7 +31,7 @@ For isolated edits, add `--copy [SOURCE]`. Keep the copy path, source and merge 
    Report every bug you see, also outside your scope: found bugs are fixed first.
    Run test suites and other long commands in the foreground with a timeout long enough for them; a command started in the background is waited for until the host's completion notice. Never poll with sleep and never leave sleep watchers running. Send the final report exactly once.
    Use the project’s shared indexes for each new topic or symbol. Run `python3 -I` with
-   `session-master-kit/doc-search.py` (`q`, `section`) or `session-master-kit/code-search.py` (`q`, `callers`, `def`, `outline`, `uses`, `hier`).
+   `session-master-kit/doc-search.py` (`q`, `section`) or `session-master-kit/code-search.py` (`q`, `callers`, `tree`, `def`, `refs`, `outline`, `uses`, `hier`).
    A document you write or change below docs/ (`.md`, `.txt`) gets a `Keywords: a, b, c` line under its title: 5 to 10 terms the
    title does not say. Check: `python3 -I session-master-kit/doc-search.py keywords --check FILE`.
    Run the affected `index` command after edits and rerun a focused query.
@@ -62,10 +62,10 @@ For isolated edits, add `--copy [SOURCE]`. Keep the copy path, source and merge 
    JUDGEMENT CALLS: <every decision the user did not make (feedback ignored, things moved, rules interpreted, defaults kept) + reason>
    RULES: <hard rules read; any rule broken: which, why>
    QUESTIONS: <for the user, numbered; with no question write exactly `QUESTIONS: none`, nothing else on the line>
-   Give labelled options (a)/(b), the default for a bare "OK" and any picture paths. With master_notes enabled use
+   Give two or more real labelled options (a)/(b) (a free-text choice does not count) or none, the default for a bare "OK" and any picture paths. With master_notes enabled use
    `master.py q-request --title TITLE --text TEXT --from JOB --provider P` with `--option TEXT` per choice and `--default a` for option (a).
    Otherwise include the structured request here and post it to the master. Never write the question ledger.
-   Only the master promotes or dismisses requests, adds questions (`q-add --default` and `--picture PATH` per picture), replies and assigns **Master decides**.
+   Only the master promotes or dismisses requests, adds questions (`q-add --default` and `--picture PATH` per picture), replies and assigns **Master decides**. A confirmation or status update takes `--no-answer-needed` instead of choices.
    Keep explicit picture approvals and required chat approvals.
    COST: <paid API calls / $; or none>
    Rules/pitfalls learned -> the HOW TO now.

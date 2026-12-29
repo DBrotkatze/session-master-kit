@@ -1,6 +1,7 @@
 """Plugin loading and events, the plugin API and the plugin command dispatch."""
 import ast
 import contextlib
+import contextvars
 import glob
 import json
 import os
@@ -48,8 +49,20 @@ HOOK_EVENT_NAMES = {"Stop": "stop", "SessionStart": "session_start", "SubagentSt
 PLUGIN_RESERVED = ("dirs", "files", "enabled", "disabled")	# keys of the "plugins" config object, never plugin names
 _PLUGIN_NAME = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
 _PLUGIN_EVENT_CUSTOM = re.compile(r"^plugin\.[A-Za-z][A-Za-z0-9_]*\.[a-z][a-z0-9_]*$")	# 10.1.0: api.emit / api.on custom events
-_EMIT_DEPTH = [0]
-_SQLITE_CONNS = {}	# 10.1.0: (plugin, path) -> sqlite3 connection of api.sqlite()
+_EMIT_DEPTH = contextvars.ContextVar("emit_depth", default=0)	# nested api.emit() calls of this thread
+_SQLITE_CONNS = {}	# 10.1.0: (plugin, path) -> sqlite3 connection of api.sqlite() in the main thread
+_SQLITE_OWN = threading.local()	# .conns: the same of any other thread; a connection serves only the thread that opened it
+
+
+class _Connections(dict):
+	"""The connections of one thread. They are closed when the thread ends: one left to the garbage collector keeps its locks until then."""
+
+	def __del__(self):
+		for c in self.values():
+			try:
+				c.close()
+			except Exception:
+				pass
 
 
 def _sqlite_close_all():
@@ -60,6 +73,31 @@ def _sqlite_close_all():
 		except Exception:
 			pass
 	_SQLITE_CONNS.clear()
+
+
+_QUIET_LOCK = threading.Lock()
+_QUIET = []	# [threads inside, sink, stdout and stderr before] while an action runs
+
+
+@contextlib.contextmanager
+def _quiet():
+	"""No output of the process while a plugin action runs: the first one in redirects both streams, the last one out restores them."""
+	with _QUIET_LOCK:
+		if not _QUIET:
+			_QUIET[:] = [0, open(os.devnull, "w"), (sys.stdout, sys.stderr)]
+			sys.stdout = sys.stderr = _QUIET[1]
+		_QUIET[0] += 1
+	try:
+		yield
+	finally:
+		with _QUIET_LOCK:
+			_QUIET[0] -= 1
+			if not _QUIET[0]:
+				_count, sink, (sys.stdout, sys.stderr) = _QUIET
+				_QUIET.clear()
+				sink.close()
+
+
 _PLUGIN_CMD = re.compile(r"^[a-z][a-z0-9-]*$")
 _PLUGINS = None	# list of plugin records after load_plugins()
 PLUGIN_CMDS = {}	# command name -> {"func", "help", "args", "min_args", "rec"}
@@ -320,18 +358,18 @@ class PluginAPI:
 		Returns the number of callbacks called. Nested emits deeper than 5 are dropped."""
 		if not isinstance(event, str) or not re.match(r"^[a-z][a-z0-9_]*$", event):
 			raise ValueError("emit: event name must be lower-case letters, digits, '_'")
-		if _EMIT_DEPTH[0] >= 5:
+		if _EMIT_DEPTH.get() >= 5:
 			return 0
 		full = "plugin.%s.%s" % (self.name, event)
 		data = dict(payload or {})
 		data.update(fields)
 		data = {k: v for k, v in data.items() if isinstance(k, str) and k not in ("event", "time")}
 		n = sum(len(r["events"].get(full, [])) for r in loaded_plugins())
-		_EMIT_DEPTH[0] += 1
+		depth = _EMIT_DEPTH.set(_EMIT_DEPTH.get() + 1)
 		try:
 			plugin_event(full, **data)
 		finally:
-			_EMIT_DEPTH[0] -= 1
+			_EMIT_DEPTH.reset(depth)
 		return n
 
 	def config(self, section=None):
@@ -354,14 +392,16 @@ class PluginAPI:
 	def sqlite(self, name):
 		"""10.1.0: sqlite3 connection to <state dir>/plugins/<plugin>/<basename of NAME> (this plugin's private DB), set up for several
 		processes: journal_mode=WAL, busy_timeout 5000 ms, synchronous=NORMAL, autocommit (isolation_level=None; group writes with
-		BEGIN IMMEDIATE ... COMMIT). One connection per plugin + name per process, closed at exit. Errors raise sqlite3.Error (caught
-		like any callback error when not handled)."""
+		BEGIN IMMEDIATE ... COMMIT). One connection per plugin + name and thread, closed at the end of the thread or
+		process. Errors raise sqlite3.Error (caught like any callback error when not handled)."""
 		import sqlite3
 		path = self.state_path(name)
 		for suffix in ("-shm", "-wal", "-journal"):
 			PC.checked_write_path(path + suffix)
 		key = (self.name, path)
-		c = _SQLITE_CONNS.get(key)
+		main = threading.current_thread() is threading.main_thread()
+		conns = _SQLITE_CONNS if main else _SQLITE_OWN.__dict__.setdefault("conns", _Connections())
+		c = conns.get(key)
 		if c is not None:
 			return c
 		c = sqlite3.connect(path, timeout=5.0, isolation_level=None)
@@ -372,10 +412,10 @@ class PluginAPI:
 		except Exception:
 			c.close()
 			raise
-		if not _SQLITE_CONNS:
+		if main and not conns:
 			import atexit
 			atexit.register(_sqlite_close_all)
-		_SQLITE_CONNS[key] = c
+		conns[key] = c
 		return c
 
 	# ---- 10.1.0 actions: each runs the same code as the CLI command, its output is suppressed (never sent to a hook's stdout);
@@ -384,7 +424,7 @@ class PluginAPI:
 	def _act(self, what, func, *a, **k):
 		"""Run FUNC for an api method, logging only its outcome."""
 		try:
-			with open(os.devnull, "w") as sink, contextlib.redirect_stdout(sink), contextlib.redirect_stderr(sink):
+			with _quiet():
 				r = func(*a, **k)
 		except (Exception, SystemExit) as ex:
 			blocked = isinstance(ex, (KitError, SystemExit)) and "BLOCKED (master lock)" in str(ex)
@@ -626,7 +666,7 @@ def load_plugins(force=False):
 	disabled = set(c.get("disabled") or [])
 	paths = []
 	for d in plugin_dirs():
-		paths += sorted(glob.glob(os.path.join(d, "*.py")))
+		paths += sorted(glob.glob(os.path.join(glob.escape(d), "*.py")))
 	paths += [os.path.normpath(os.path.join(home.PROJECT, os.path.expanduser(f))) for f in (c.get("files") or [])]
 	found, dups = {}, []
 	for p in paths:

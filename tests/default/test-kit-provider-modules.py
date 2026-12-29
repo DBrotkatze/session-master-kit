@@ -209,7 +209,8 @@ _OS_MODULES = ("ctypes", "fcntl", "msvcrt", "platform", "pwd", "grp", "resource"
 _OS_CALLS = {"sys.platform", "sys.getwindowsversion", "os.name", "os.uname", "os.kill", "os.killpg", "os.setsid", "os.getpgid", "os.nice",
              "os.link", "os.replace", "os.startfile", "os.getloadavg", "os.sysconf", "os.O_BINARY"}
 _OS_KEYWORDS = ("creationflags", "start_new_session", "preexec_fn", "startupinfo")
-_OS_ALLOWED = {("kit_loader.py", "os.name"), ("kit_loader.py", "sys.platform")}	# it runs before any kit module can be loaded, platform_compat.py included
+_OS_ALLOWED = {("kit_loader.py", "os.name"), ("kit_loader.py", "sys.platform"),	# it runs before any kit module can be loaded, platform_compat.py included
+               ("smk/base/sandbox.py", "os.name")}	# the test guard, loaded by its path before any kit module
 
 
 MASTER_RELS = {os.path.relpath(p, KIT).replace(os.sep, "/") for p in tkit.master_files(folder=KIT)}	# the files of the module `master`
@@ -245,10 +246,10 @@ def test_provider_formats_stay_in_provider_files():
 
 
 def test_os_calls_stay_in_platform_compat():
-	"""No file but platform_compat.py and its companion platform_optimise.py asks for the OS, imports an OS-only module or uses a call that differs between systems."""
+	"""No file but platform_compat.py and its companions platform_optimise.py and tree_changes.py asks for the OS, imports an OS-only module or uses a call that differs between systems."""
 	hits = []
-	for rel, tree in _kit_sources(("smk/base/platform_compat.py", "platform_optimise.py", "smk/session/shared_queue.py", "smk/jobqueue/agent.py",
-	                              "smk/jobqueue/sampler.py")):	# the queue's two run alone on a remote machine
+	for rel, tree in _kit_sources(("smk/base/platform_compat.py", "platform_optimise.py", "smk/base/tree_changes.py", "smk/session/shared_queue.py", "smk/jobqueue/agent.py",
+	                              "smk/jobqueue/sampler.py", "smk/jobqueue/agent_care.py")):	# the queue's three run alone on a remote machine
 		for node in ast.walk(tree):
 			found = []
 			if isinstance(node, ast.Import):
@@ -260,7 +261,7 @@ def test_os_calls_stay_in_platform_compat():
 			elif isinstance(node, ast.keyword):
 				found = [node.arg] if node.arg in _OS_KEYWORDS else []
 			hits += ["%s:%d %s" % (rel, getattr(node, "lineno", 0) or getattr(getattr(node, "value", None), "lineno", 0), n) for n in found if (rel, n) not in _OS_ALLOWED]
-	assert not hits, "%d OS call(s) outside platform_compat.py and platform_optimise.py: %s" % (len(hits), "; ".join(hits))
+	assert not hits, "%d OS call(s) outside platform_compat.py and its companions: %s" % (len(hits), "; ".join(hits))
 
 
 # ---- fake provider in a temp kit copy (run in a child process with a clean environment) ----

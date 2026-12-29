@@ -69,9 +69,9 @@ def _owner(path):
 	return ("home", root) if _inside(canonical(path), root) else (None, None)
 
 
-def _parts(path, root):
-	"""(root, parts of PATH below it); a work copy below .claude/worktrees/NAME counts as the project itself."""
-	full, names = canonical(path), []
+def _parts(path, root, full=None):
+	"""(root, parts of PATH below it); a work copy below .claude/worktrees/NAME counts as the project itself. FULL: canonical(PATH)."""
+	full, names = full or canonical(path), []
 	while not _inside(full, root) and os.path.dirname(full) != full:	# ROOT under another spelling: found by its place on the disk
 		with contextlib.suppress(OSError):
 			if os.path.samefile(full, root):
@@ -100,12 +100,21 @@ def _split(place):
 
 
 def _places(key, root):
-	"""The docs and tools folders of project KEY and every place of the folder table, as parts below ROOT."""
-	places = [home.PROJECTS.place(key, n) if home.PROJECTS and key != "home" else os.path.join(root, n) for n in ("docs", "tools")]
-	for kind in (*folders.KINDS, *folders.TOOL_KINDS):
-		with contextlib.suppress(ValueError):	# a link leads out of the project: no place in it, and the other rules stay
-			places.append(folders.folder(key, kind, home.PROJECT_RECORD))
-	return [_parts(p, root)[1] for p in places if _inside(canonical(p), root) and canonical(p) != root]
+	"""The docs and tools folders of project KEY and every place of the folder table, as parts below ROOT; one by one, most writes end at
+	the first."""
+	def places():
+		for name in ("docs", "tools"):
+			yield home.PROJECTS.place(key, name) if home.PROJECTS and key != "home" else os.path.join(root, name)
+		for kind in (*folders.KINDS, *folders.TOOL_KINDS):
+			try:
+				place = folders.folder(key, kind, home.PROJECT_RECORD)
+			except ValueError:	# a link leads out of the project: no place in it, and the other rules stay
+				continue
+			yield place
+	for place in places():
+		full = canonical(place)
+		if _inside(full, root) and full != root:
+			yield _parts(place, root, full)[1]
 
 
 def _setting(key):
@@ -161,7 +170,7 @@ def refused(path):
 
 def _databases_text(key):
 	"""Why no agent writes the databases of project KEY."""
-	return "%s/%s holds the databases of project %s: only the kit writes there." % (folders.TEMP, folders.DATABASES, key)
+	return "%s/%s holds the databases of project %s: only the kit writes there. Put your files into the job's work folder." % (folders.TEMP, folders.DATABASES, key)
 
 
 def _bare(words):
@@ -576,6 +585,10 @@ def _guessed(command, cwd):
 	return place.startswith(("-", "+", "=")) or bool(re.search(r"[$`*?\[~]", place))
 
 
+# the quoted pattern of a grep call: the program searches for it and opens no file of that name (`-f` names a file and stays)
+_GREP_PATTERN = re.compile(r"""(\b[ef]?grep(?:\s+-[A-Za-eg-z0-9]+)*)\s+(?:'[^']*'|"(?:\\.|[^"\\$`]|\$(?![({]))*")(?=[\s;|&)]|$)""")
+
+
 def names_file(command, commands, cwd, files, root):
 	"""True when the shell COMMAND (COMMANDS = as read, started in CWD) names one of FILES: by a path or pattern that matches it from a folder of the command,
 	by its bare name in a folder below ROOT or an unknown one, by a pattern of that name when a word also names the file's folder or (not for a lone `*`) a
@@ -588,8 +601,8 @@ def names_file(command, commands, cwd, files, root):
 	if guessed:
 		folders.add(None)
 	for code in (c.code for c in commands if c.code):
-		command = command.replace(code, _no_operator_stars(code))
-	text = os.path.expandvars(_QUOTING.sub("", command))
+		command = command.replace(code, _no_file_stars(code))
+	text = os.path.expandvars(_QUOTING.sub("", _GREP_PATTERN.sub(r"\1", command)))
 	text = re.sub(r"(?<!\S)-i?name\s+\S+", "", text)	# what find looks for is judged with its folders below
 	words = set(_PATH_WORD.findall(text))
 	ends = {os.path.basename(os.path.normpath(w)) for w in words}	# the last parts, to see a folder that is named
@@ -926,18 +939,25 @@ def may_run(command, cwd):
 		parts = _simple_commands(text.strip() + "\n")
 		sure = parts and all(words and not assigned and _harmless(words, folders) and all(t == "/dev/null" for t in targets) for words, targets, assigned in parts)
 		return " true " if sure and "<<" not in text else text
-	return changed_pipelines(command, kept)
+	return command if _UNSURE.search(command) else _each_pipeline(command, kept)	# parsed above
+
+
+_UNSURE = re.compile(r"\$\{?_(?!\w)|;;")
 
 
 def changed_pipelines(command, change):
 	"""The shell COMMAND with every pipeline as CHANGE (quiet_patterns, unless_read) gives it. COMMAND as it is when it is not sure what its
 	pipelines are, or a word of it takes the last word of a command before (`$_`)."""
 	try:
-		if re.search(r"\$\{?_(?!\w)|;;", command) or _simple_commands(command + "\n") is None:
+		if _UNSURE.search(command) or _simple_commands(command + "\n") is None:
 			return command
 	except ValueError:
 		return command
+	return _each_pipeline(command, change)
 
+
+def _each_pipeline(command, change):
+	"""changed_pipelines() of a COMMAND that is known to be made of simple commands."""
 	out, kept, start, at, piped, documents = [], 0, 0, 0, False, []
 	while at < len(command):
 		found = _PIECE.match(command, at)
@@ -967,8 +987,10 @@ def changed_pipelines(command, change):
 	return "".join(out) + command[kept:]
 
 
-def _no_operator_stars(code):
-	"""The Python CODE without the `*` that is an operator, and without `(*)` and `(*(` in its texts: none of them is a file pattern."""
+def _no_file_stars(code):
+	"""The Python CODE without the `*` that is surely no file pattern: an operator, one in a comment, behind a character class of a regular
+	expression (`\\s*`), in a marker line of a patch, in `(*)` and `(*(`, or in a text that is Python itself: `, *, name=` and `"x"] * 9`.
+	A `*` in any other text stays."""
 	try:
 		tokens = list(tokenize.generate_tokens(io.StringIO(code).readline))
 	except (tokenize.TokenError, SyntaxError, ValueError):
@@ -976,9 +998,12 @@ def _no_operator_stars(code):
 	lines = code.split("\n")
 	for token in reversed(tokens):
 		(row, column), (_, stop) = token.start, token.end
-		if token.type == tokenize.OP and token.string in ("*", "**", "*="):
-			lines[row - 1] = lines[row - 1][:column] + " " * len(token.string) + lines[row - 1][stop:]
-	return re.sub(r"\(\*+(?=[()])", "(", "\n".join(lines))
+		if token.type == tokenize.OP and token.string in ("*", "**", "*=", "**=") or token.type == tokenize.COMMENT:
+			lines[row - 1] = lines[row - 1][:column] + token.string.replace("*", " ") + lines[row - 1][stop:]
+	text = re.sub(r"\(\*+(?=[()])", "(", "\n".join(lines))
+	text = re.sub(r"""(?<=, )\*(?=, \w+[=:,)])|(?<=["']\] )\*(?= \d)""", "", text)
+	text = re.sub(r"\*\*\* (?=(?:Begin|End) Patch|(?:Update|Add|Delete) File:|Move to:)", "", text)
+	return re.sub(r"(\\[sSdDwWbB.])[*+]\??", r"\1", text)
 
 
 def plain_reads(command, cwd=None):
@@ -991,6 +1016,21 @@ def plain_reads(command, cwd=None):
 		return False
 	folders = _folders(commands, cwd)
 	return all(words and _plain_read(words, folders) and not assigned for words, _, assigned in commands)
+
+
+_WORD_LOOP = re.compile(r"(?<![\w$.-])for[ \t]+([A-Za-z_]\w*)[ \t]+in((?:[ \t]+[\w./][\w./+-]*){1,20})[ \t]*(?:;|\n)\s*do\s+(.*?)(?:;|\n)\s*done(?![\w-])", re.S)
+
+
+def unrolled(command):
+	"""The shell COMMAND with every `for` loop over plain words written out, one body after the other, so that it can be judged as the
+	commands it runs. A loop whose body names its variable in another way than `$NAME` and `${NAME}` stays as it is."""
+	def written(found):
+		name, words, body = found[1], found[2].split(), found[3]
+		use = r"\$(?:\{%s\}|%s(?!\w))" % (name, name)
+		if re.search(r"(?<!\w)%s(?!\w)" % name, re.sub(use, "", body)):	# `read f`, `printf -v f`: the value may change
+			return found[0]
+		return "; ".join(re.sub(use, lambda _: word, body) for word in words)
+	return _WORD_LOOP.sub(written, command)
 
 
 # one piece of a command that only reads; outside single quotes nothing that the shell expands, redirects or runs
@@ -1050,7 +1090,59 @@ _TEST_FILE = re.compile(r"(?<![^\s'\"])(?:[\w./-]*/)?test-kit-[\w-]+\.py(?![\w.-
 def names_code(command, name, cwd=None):
 	"""True when the shell COMMAND holds NAME (a module that only a command of the master uses) and may run what it holds."""
 	command = _TEST_FILE.sub("TEST", command)	# the file name of a test of the kit is no use of the module
-	return name in _QUOTING.sub("", command) and not _only_text(command, _reads_file, cwd) and not sure_reads(command)
+	return name in _QUOTING.sub("", command) and _uses(command, name) and not _only_text(command, _reads_file, cwd) and not sure_reads(command)
+
+
+# a statement of its own, not piped, which only reads the files that it names
+_LONE_READ = re.compile(r"(?:^|(?<=[;\n]))[ \t]*(?:grep|wc|cat|head|tail|ls)\b[^\n;|&<>`()]*(?=$|[;\n])")
+_LOADERS = re.compile(r"import_module|__import__|submod|spec_from_file_location|SourceFileLoader|run_path|run_module|getattr\s*\(|sys\.modules")
+
+
+def _only_data(code, name):
+	"""True when the Python text CODE surely holds NAME only inside texts: it parses, imports nothing with that name, has no such variable or
+	attribute, and calls nothing that starts a program, loads a module, runs a text or sends a request."""
+	import ast
+	import textwrap
+	try:
+		nodes = list(ast.walk(ast.parse(textwrap.dedent(code))))
+	except (SyntaxError, ValueError, RecursionError, MemoryError):
+		return False
+	for node in nodes:
+		if isinstance(node, (ast.Import, ast.ImportFrom)):
+			words = [a.name for a in node.names] + [getattr(node, "module", None) or ""]
+			if any(name in w or w.split(".")[0] in _ACTING_MODULES for w in words):
+				return False
+		elif isinstance(node, (ast.Name, ast.Attribute)):
+			used = node.id if isinstance(node, ast.Name) else node.attr
+			if used == name or used in _ACTING:
+				return False
+	return True
+
+
+_ACTING_MODULES = ("subprocess", "importlib", "runpy", "urllib", "http", "requests", "socket", "smk", "pty", "multiprocessing", "ctypes")
+_ACTING = ("system", "popen", "exec", "eval", "compile", "__import__", "getattr", "submod", "modules", "__builtins__", "globals",
+           "execv", "execve", "execvp", "execlp", "execl", "spawnl", "spawnv", "spawnvp", "posix_spawn")
+
+
+def _uses(command, name):
+	"""True when the shell COMMAND holds NAME in a form that can use it: the module file in any program but a plain read, an import, an
+	attribute, a loader of modules, a value of a variable or a loop, and for a name with `-` its address of the dashboard or the command of
+	master.py. A bare name (a list of tests, a sentence of a report) uses nothing."""
+	for code in (c.code for c in shell_commands.read(command, os.sep) if c.code and c.name.startswith("python")):
+		if _only_data(code, name):	# the name stands in texts that this Python code only handles
+			command = command.replace(code, "")
+	text = _LONE_READ.sub("", _QUOTING.sub("", command))
+	one = re.escape(name)
+	forms = [r"\w+=[^\s;&|]*(?<![\w-])%s(?![\w-])" % one]
+	if "-" in name:
+		forms += [r"/%s(?![\w-])" % one, r"\bmaster\.py(?:\s+-\S+(?:\s+[^-\s]\S*)?)*\s+%s(?![\w-])" % one]
+	else:
+		if _LOADERS.search(text) or re.search(r"\bxargs\b", text):
+			return True
+		forms += [r"\b%s\.py\b" % one, r"\b(?:from|import)\b[^\n;]*\b%s\b" % one, r"\bimport\s*\([^)]*\b%s\b" % one,
+		          r"\b%s\s*\.\s*[A-Za-z_]" % one, r"(?<!\S)-m\s*[\w.]*\b%s\b" % one, r"\bcode-search\.py\b[^\n;&|]*\b%s\b" % one,
+		          r"(?s)\bfor\s+\w+\s+in\b[^\n;]*\b%s\b.*(?:(?<!test-kit-)\$\{?\w+\}?\.py|import\s+\$|-m\s*\$)" % one]
+	return any(re.search(form, text) for form in forms)
 
 
 Write = collections.namedtuple("Write", "path whole source only packed", defaults=(False, "", (), None))

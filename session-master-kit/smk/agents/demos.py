@@ -242,20 +242,10 @@ def _queued_project(entry):
 	return key, key in (None, "home") or bool(home.PROJECTS and key in home.PROJECTS.rows)
 
 
-def _exited(e):
-	"""True only for a confirmed end of the process the entry E waits for: the PID is gone or has another start time."""
-	if processes.proc_alive(e):
-		return False
-	if PC.pid_alive(e["pid"]) is False:
-		return True
-	now, start = processes.proc_start_time(e["pid"]), e.get("lstart")
-	return bool(now and start and not processes.same_start(start, now))
-
-
 def _watch_queue(wfd, stop, poll, timeout):
 	"""Recheck the queue head under the guard at every poll, including the claim. Return None at the end of the queue, else (the settings in
 	the configuration files changed) the owner of the head: a new watcher, which reads them, goes on."""
-	head, quiet, stamp, held = None, 0, None, None
+	head, quiet, stamp, held, ends = None, 0, None, None, PC.EndWatch()
 	while True:
 		stop()
 		now = home.config_stamp()
@@ -296,13 +286,13 @@ def _watch_queue(wfd, stop, poll, timeout):
 					_log(f"#{e['id']} waits: project {key} is not registered")
 				held = head
 			elif e.get("pid"):
-				if _exited(e):
+				if processes.proc_ended(e):
 					quiet = 2
 					continue
 			else:
 				quiet = 0 if busy_matches(key=key) else quiet + 1
 			stop()
-			time.sleep(poll)
+			ends.wait([e["pid"]] if known and e.get("pid") else [], poll)
 			continue
 		_log(f"#{e['id']} start: {e['cmd']}")
 		cwd = e.get("cwd") or home.REPO

@@ -8,6 +8,7 @@ import sys
 import unittest
 import zlib
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -52,6 +53,45 @@ class Search(unittest.TestCase):
 		"""A favicon in a usual place is the clear winner and is reported with forward slashes."""
 		self.put("public/img/favicon.ico", ico(32))
 		self.assertEqual(favicon.find(self.root)[0], "public/img/favicon.ico")
+
+	def test_the_limits_hold_in_a_wide_project(self):
+		"""No further folder is opened once the entries or the time are used up, and a folder is not read whole when it holds more."""
+		for n in range(6):
+			self.put("sub%d/a.txt" % n, b"x")
+		opened, scan = [], os.scandir
+
+		def scandir(path):
+			"""Note each folder that is opened."""
+			opened.append(path)
+			return scan(path)
+		with mock.patch.object(favicon.os, "scandir", scandir), mock.patch.object(favicon, "MAX_ENTRIES", len(os.listdir(self.root)) + 1):
+			favicon.find(self.root)
+			self.assertEqual(len(opened), 2)
+			opened.clear()
+			clock = iter([0, 0, 0] + [0] * 8 + [10 ** 6] * 50)
+			with mock.patch.object(favicon.time, "monotonic", lambda: next(clock)):
+				favicon.find(self.root)
+			self.assertLess(len(opened), 4)
+			taken = []
+
+			class Wide:
+				"""A folder without an end."""
+				def __enter__(self):
+					return self
+
+				def __exit__(self, *_):
+					return False
+
+				def __iter__(self):
+					return self
+
+				def __next__(self):
+					taken.append(1)
+					if len(taken) > 50:
+						raise AssertionError("the whole folder is read")
+					return SimpleNamespace(name="x", path="x", is_symlink=lambda: False, is_dir=lambda follow_symlinks=True: False)
+			with mock.patch.object(favicon.os, "scandir", lambda path: Wide()):
+				favicon.find(self.root)
 
 	def test_order(self):
 		"""Favicon files beat logos, logos in the root beat deeper ones, square sizes beat odd ones, SVG beats PNG."""

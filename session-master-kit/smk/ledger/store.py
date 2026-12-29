@@ -11,6 +11,7 @@ import time
 from smk.base.errors import KitError
 from smk.base import timefmt
 from smk.base import platform_compat as PC
+from smk.base import once
 from smk.base import side_files
 from smk.ledger import host
 from smk.ledger import places, records, revisions
@@ -85,9 +86,10 @@ def _carried_over(old, new):
 			PC.hard_link(part, new)	# unlike a rename it never replaces the database that another process has made meanwhile
 		except FileExistsError:
 			pass
-		except OSError:	# a file system without hard links
-			if not os.path.exists(new):
-				os.rename(part, new)
+		except OSError:	# a file system without hard links: one process at a time looks and renames
+			with PC.state_files().locked(new, CARRY_WAIT, ".making"):
+				if not os.path.exists(new):
+					os.rename(part, new)
 		_mark_carried(old)
 	except sqlite3.Error as ex:
 		if old not in _LEDGER_WARNED:
@@ -269,8 +271,9 @@ def _ledger_info(path, files, last):
 
 
 def project_ids(events):
-	"""Latest owner of each global ledger number. Old labels never select a folder."""
-	return {(e["kind"], str(e["id"])): e.get("project_id", "home") for e in events}
+	"""Latest owner of each global ledger number. Old labels never select a folder. Made once for equal EVENTS within once.reads()."""
+	events = list(events)
+	return once.once("project_ids", events, lambda: {(e["kind"], str(e["id"])): e.get("project_id", "home") for e in events}, dict)
 
 
 def ledger_damaged_lines():

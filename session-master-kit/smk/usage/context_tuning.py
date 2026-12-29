@@ -718,19 +718,33 @@ def is_new_recommendation(view, seen, threshold):
 	return type(old) is not int or old <= 0 or abs(view["recommended"] - old) > threshold * old
 
 
-def mark_seen(state, provider, recommendations, write_atomic, now=None):
-	"""Record RECOMMENDATIONS = {role: tokens} of PROVIDER as shown; returns the roles written.
+def is_new_lifetime(cache, seen):
+	"""Return True when the recommended cache lifetime of CACHE (cache_ttl.view) can be set, differs from the one in use and was not
+	shown before: SEEN = the entry of load_seen (or None)."""
+	new = cache.get("recommended")
+	if not cache.get("offered") or not new or new == cache.get("in_use"):
+		return False
+	return not isinstance(seen, dict) or seen.get("lifetime") != new
+
+
+def mark_seen(state, provider, recommendations, write_atomic, now=None, lifetimes=None):
+	"""Record RECOMMENDATIONS = {role: tokens} and LIFETIMES = {role: "5m" | "1h"} of PROVIDER as shown; returns the roles written.
 
 	The read-modify-write runs under the state file lock. A damaged old file is backed up and replaced (state_files.protect);
 	an unreadable one raises OSError and nothing is written."""
 	stamp = timefmt.format_local(time.time() if now is None else now, "%Y-%m-%dT%H:%M:%S")
 	with _state_lock(state):
 		roles = load_seen(state)
-		roles.update({"%s/%s" % (provider, role): {"recommended": tokens, "time": stamp} for role, tokens in recommendations.items()})
+		written = set()
+		for field, values in (("recommended", recommendations), ("lifetime", lifetimes or {})):
+			for role, value in values.items():
+				key = "%s/%s" % (provider, role)
+				roles[key] = dict(roles.get(key) or {}, **{field: value, "time": stamp})
+				written.add(role)
 		os.makedirs(state, exist_ok=True)
 		PC.state_files().protect(seen_path(state), dict)
 		write_atomic(seen_path(state), json.dumps({"roles": roles}, indent=1, sort_keys=True))
-	return sorted(recommendations)
+	return sorted(written)
 
 
 def is_stale(state, config, ledger=None, now=None):
@@ -746,7 +760,29 @@ def is_stale(state, config, ledger=None, now=None):
 	except OSError:
 		return True
 	now = time.time() if now is None else now
-	return bool(old_tuned(state)) or (now - tm >= float(tune["max_age_hours"]) * 3600 and lm > tm)
+	return not load_tuned(state) or (now - tm >= float(tune["max_age_hours"]) * 3600 and lm > tm)
+
+
+def retune_if_stale(state, config, P, now=None):
+	"""Run run_tune() when `enabled` and the cached result is_stale(); return the new document, else None.
+
+	The prompt hook and the task loop both call it: a lock makes one of them compute, the other goes on without waiting. Raises what
+	run_tune raises."""
+	if not tune_config(config)["enabled"] or not is_stale(state, config, now=now):
+		return None
+	sf = PC.state_files()
+	try:
+		with sf.locked(tuned_path(state), 0, suffix=".retune"):
+			return run_tune(state, config, P, now=now) if is_stale(state, config, now=now) else None
+	except sf.LockTimeout:
+		return None
+
+
+def status(state, config):
+	"""Return when and how the recommendations are computed: {"enabled", "computed" (epoch or None), "window_days", "max_age_hours"}."""
+	tune, ts = tune_config(config), load_tuned(state).get("computed_ts")
+	return {"enabled": bool(tune["enabled"]), "computed": ts if _is_num(ts) else None,
+	        "window_days": tune["window_days"], "max_age_hours": tune["max_age_hours"]}
 
 
 def write_snapshot(state, snap, write_atomic):

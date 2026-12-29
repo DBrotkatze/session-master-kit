@@ -9,6 +9,7 @@ import types
 
 from smk.base.errors import KitError
 from smk.base import timefmt
+from smk.agents import reviewers
 from smk.agents import launch
 from smk.agents import overview
 from smk.agents import review_run
@@ -61,8 +62,14 @@ def _brief_provider(provider, tasks):
 	warning = _submod("provider_quota").login_warning(home.STATE, provider)
 	if warning:
 		raise KitError(f"{provider}: {warning}")
+	bound = None
+	if tasks and len(tasks) > 1:	# the bindings of all tasks are read once
+		_submod("ledger")
+		from smk.ledger import archive, places
+		if places.ledger_mode():
+			bound = archive.task_only_providers()
 	for n in tasks or ():	# a task bound to one provider (t-set --only-provider) is briefed only for that provider, and only while it is usable
-		ok, why = _submod("ledger").task_provider_check(n, provider)
+		ok, why = _submod("ledger").task_provider_check(n, provider, None if bound is None else bound.get(n, ""))
 		if not ok:
 			raise KitError(why)
 	return provider
@@ -85,20 +92,29 @@ LOW_INSTRUCTIONS = []	# lines quoting the low-reserve instructions of the provid
 
 def _recommend_brief(provider, model, tasks, kind, previous=None):
 	"""Select a provider and model within task bindings, tier constraints and cached quota, with evidence for the first kind."""
-	kind = (kind or "").lower().split(",")[0] or (registry.task_category(tasks) if tasks else None)
+	kind = (kind or "").lower() or (registry.task_category(tasks) if tasks else None) or ""
+	review = _submod("agent_context").is_review(kind)
+	kind = kind.split(",")[0] or None
 	protected = kind in ("design", "master")
+	allowed = reviewers.reviewers() if review else None
 	request = model or ("top" if protected else "mid")
+	if allowed is not None and not protected:
+		LOW_INSTRUCTIONS[:] = []
+		chosen = provider or P.infer_provider_from_model(model or "") or reviewers.pick(strict=False,
+			usable=lambda name: next((why for ok, why in (_submod("ledger").task_provider_check(n, name) for n in tasks or ()) if not ok), None))
+		try:
+			reviewers.check("review", chosen, model)
+		except ValueError as exc:
+			raise KitError(str(exc))
+		return _brief_provider(chosen, tasks), request
 	if provider:
 		provider = _brief_provider(provider, tasks)
 		if not protected:
 			return provider, request
-	if not provider and not model and not protected:
-		preferred = _submod("agent_context").is_review(kind) and launch.review_provider()
-		if preferred:
-			try:
-				return _brief_provider(preferred, tasks), request
-			except KitError as ex:	# a task bound elsewhere: the usual choice below
-				print("# review: %s not preferred: %s" % (preferred, ex), file=sys.stderr)
+		try:
+			reviewers.check(review and "review", provider, model)
+		except ValueError as exc:
+			raise KitError(str(exc))
 	master = processes.session_provider() or P.env_provider_hint() or (master_lock.read_lock() or {}).get("provider") or P.DEFAULT_PROVIDER
 	settings = P.saved_settings(home.STATE, home.CONFIG)
 	pq = _submod("provider_quota")
@@ -115,6 +131,8 @@ def _recommend_brief(provider, model, tasks, kind, previous=None):
 	if tasks:
 		only = _submod("ledger").task_only_providers()
 		order = [p for p in order if all(not only.get(n) or only[n] == p for n in tasks)]
+	if allowed is not None:
+		order = [p for p in order if p in allowed]
 	if protected and request not in ("top", "deep"):
 		order = [p for p in order if P.premium_tier(request, p, tiers)]
 		if not order:
@@ -286,8 +304,8 @@ def _brief_context_text(text, provider, model, limit):
 	line = f"   CONTEXT: {cap:,} tokens ({reason})."
 	if P.BRIEF_CONTEXT_LINE.search(text):
 		return P.BRIEF_CONTEXT_LINE.sub(lambda m: line + ("\r" if m[0].endswith("\r") else ""), text, count=1)
-	handoff = ("   At your context limit, finish if only a few steps remain. Otherwise record finished steps, changed files, open steps "
-	           "with the next command, and running processes. End the status file with `STATUS: HANDOFF` for `master.py brief JOB --continue`.")
+	handoff = ("   At your context limit, finish if under about 30k tokens of work remain; never hand over earlier. Else note steps done, files, "
+	           "decisions, file:lines to read, next command, processes; end with `STATUS: HANDOFF` for `master.py brief JOB --continue`.")
 	legacy = re.compile(r"(?m)^([ \t]*CONTEXT:) above ~?200(?:k|000) tokens[^\n]*")
 	if legacy.search(text):
 		return legacy.sub(lambda m: line + "\n   At your context limit" + m[0][m[0].find(" tokens") + len(" tokens"):], text, count=1)
@@ -311,15 +329,14 @@ CONTINUE_BRIEF = """0. RULES: Read {rules} first (whole) and write `Hard rules r
 You continue the job {job} in the project {repo}. An earlier agent stopped before the end ({state}); its work stays as it is.
 1. Read the status file whole. Status file: {status}. Append to it, never overwrite it: one dated line per milestone.
 2. Read the original brief: {original}. Its goal, checks, limits and report format are valid for you too.
-3. Check the state before the first edit: the changed files the status file lists exist with the changes; every process it lists is
-   finished, or yours to watch or stop.
-4. Do NOT redo the steps the status file lists as done. Continue with "Open steps", in their order.
-   After the first focused reads, save an early draft of the next deliverable or findings before reading broadly.
+3. Read first ONLY the file:lines the status file names under "Read first", more only when a step needs it. Before the first edit check
+   that its changed files have the changes and its processes are finished, or yours to watch or stop. Then run its "Next command".
+4. Do NOT redo done steps. Continue with "Open steps", in order; save an early draft of the next deliverable or findings.
 5. WORK DIR: {work_dir}
    COPY (the project copy the earlier agent edited): {copy}
    TASKS: {tasks}
 6. When you finish: the report in the original brief's format; the LAST line of the status file is `STATUS: DONE` (or
-   `STATUS: FAILED <why>`; `STATUS: HANDOFF` when you reach the context limit yourself).
+   `STATUS: FAILED <why>`; `STATUS: HANDOFF` at your context limit, never earlier).
    STOP AFTER: the remaining acceptance checks in the original brief and the final status report.
 7. MODEL: {model}
 """
@@ -592,6 +609,7 @@ def _brief_decide(a):
 		kinds = _brief_rule_kinds(category)
 		kind = category
 	compact = bool(kinds and TEXT_KINDS.issuperset(kinds))
+	reviewers.name_warning(job, ",".join(kinds) if kinds else kind)
 	provider, model = _recommend_brief(provider, model, tasks, ",".join(kinds) if kinds else kind)
 	tpl_path = _template_path(key)
 	if compact:
@@ -899,7 +917,12 @@ def brief_launch(job, path=None, provider=None, length=None):
 	"""Check a ready brief, register its agent, and print the local launch hook's accepted Agent input as JSON."""
 	bpath, text, entry = brief_check(job, path)
 	_, tasks = _brief_tasks(job, entry.get("tasks"))
-	provider = _brief_provider(provider or entry.get("provider"), tasks)
+	kinds = _launch_kinds(text)
+	review = "review" if any(_submod("agent_context").is_review(k) for k in (kinds, entry.get("job_kind"))) else None
+	provider = provider or entry.get("provider")
+	if review and not provider and reviewers.reviewers() is not None:
+		provider = reviewers.pick(strict=False)
+	provider = _brief_provider(provider, tasks)
 	from smk.agents import prompt_order
 	refusal, hint = prompt_order.check(text, job)
 	if refusal:
@@ -913,6 +936,11 @@ def brief_launch(job, path=None, provider=None, length=None):
 	requested, _, reason = line[1].strip().partition(" (reason: ")
 	reason = reason[:-1] if reason.endswith(")") else reason
 	hint = BRIEF_EFFORT_LINE.match(text, line.end() + 1)
+	try:
+		reviewers.check(review, provider, requested)
+	except ValueError as exc:
+		raise KitError("brief-launch: " + str(exc))
+	reviewers.name_warning(job, review or kinds or entry.get("job_kind"))
 	model, _, effort = _brief_model(job, requested, provider, reason, tasks, False, hint[1] if hint else None)
 	text, limit = _brief_run_context(text, provider, model, entry.get("context_limit"))
 	rules = _submod("hard_rules")
@@ -921,7 +949,6 @@ def brief_launch(job, path=None, provider=None, length=None):
 		need, need_tier, _ = P.requires_context_limit(provider, model, P.saved_settings(home.STATE, home.CONFIG), home.CONFIG)
 		if need:
 			raise KitError("brief-launch: " + P.context_limit_missing(provider, model, need_tier) + " (write the brief again with it)")
-	kinds = _launch_kinds(text)
 	if entry.get("length") and not length:
 		size, why = entry["length"], "registered for this job"
 	else:

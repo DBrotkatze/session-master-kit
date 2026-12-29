@@ -905,7 +905,7 @@ with fx.Env(Q) as env, mock.patch.dict(os.environ):
 
 # two cleaners of one cache: the other one removes a file before this one looks at it, or before this one removes it
 source = ""
-for name in ("project/agent_env.py", "jobqueue/agent.py"):
+for name in ("project/agent_env.py", "jobqueue/agent_care.py", "jobqueue/agent.py"):
 	with open(os.path.join(Q.kit, "smk", name), encoding="utf-8") as f:
 		source += f.read().replace("\nserve()\n", "\n")
 part_of_machine = {}

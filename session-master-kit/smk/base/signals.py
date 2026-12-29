@@ -69,10 +69,10 @@ def complete(name):
 		_HOST["complete"](name)
 
 
-def agent_next(job, project, work, since):
-	"""Join the finished job's patch to the next version; return the report lines (none without a host)."""
+def agent_next(job, project, work, since, refused=None):
+	"""Join the finished job's patch to the next version; return the report lines (none without a host). REFUSED: why it is not joined."""
 	func = _HOST.get("agent_next")
-	return func(job, project, work, since) if func else []
+	return func(job, project, work, since, refused) if func else []
 
 
 def patch_problem(job, work):

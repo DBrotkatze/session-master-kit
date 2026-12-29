@@ -5,6 +5,8 @@ from unittest.mock import patch
 import sys
 import unittest
 import os
+import re
+import time
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import kit as tkit  # noqa: E402,F401  (shared test helper; a direct run gets folders of its own)
 
@@ -265,6 +267,56 @@ class PageSource(unittest.TestCase):
 		"""The drift summary and the recurring error are rendered."""
 		self.assertIn('''<summary title="The task loop automatically rechecks these differences and fixes those it can verify."><strong x-text="'Drift · ''', PAGE)
 		self.assertIn("status().recurring_error", PAGE)
+
+
+def drift_of(entries, titles, rows=()):
+	"""Reconcile the registry ENTRIES with TITLES; return the drift reasons."""
+	pairs = [(e, state.resolve(e, "/p", "/s", line=e.get("line", ""), now=NOW, probe=lambda row: "unknown")) for e in entries]
+	return [d["reason"] for d in state.reconcile(pairs, list(rows), titles, NOW, 1)["drift"]]
+
+
+def stamp(seconds_ago):
+	"""A registry time stamp SECONDS_AGO before the fixed clock."""
+	return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(NOW - seconds_ago))
+
+
+class TrueDrift(unittest.TestCase):
+	"""Only real differences count."""
+
+	def test_hold_for_the_working_agent_is_no_drift(self):
+		"""A task blocked on the very agent which works for it is the normal way."""
+		live = dict(agent="job", tasks=[1], idle=False, launcher_pid=None, line="STATUS: WAITING x", worker_pid=5, worker_lstart="s")
+		for after, reasons in (("agent job", []), ("T2, agent job", []), ("agent other", ["held-with-worker"]), ("", ["held-with-worker"])):
+			titles = {1: dict(open=True, ledger_status="BLOCKED: waits for " + after, after=after)}
+			pairs = [(live, state.resolve(live, "/p", "/s", line=live["line"], now=NOW, probe=lambda row: "alive"))]
+			with patch.object(state.observations, "read", return_value={}):
+				found = [d["reason"] for d in state.reconcile(pairs, [], titles, NOW, 1)["drift"]]
+			self.assertEqual(found, reasons, after)
+
+	def test_missing_outcome_only_for_a_day_and_without_a_result(self):
+		"""An old close or a judged one is no difference."""
+		done = dict(agent="job", done=True)
+		for extra, reasons in ((dict(ended=stamp(3600)), ["missing-outcome"]), (dict(ended=stamp(90000)), []),
+		                       (dict(ended=stamp(3600), result="good"), []), (dict(), ["missing-outcome"])):
+			self.assertEqual(drift_of([dict(done, **extra)], {}), reasons, extra)
+
+	def test_unverified_worker_of_a_finished_run_with_closed_tasks_is_no_drift(self):
+		"""The process identity of a done run no longer matters once its tasks are closed."""
+		run = dict(agent="job", done=True, tasks=[1], worker_pid=42, worker_lstart="s")
+		for entry, is_open, reasons in ((run, False, []), (run, True, ["worker-unverified"]),
+		                                (dict(run, done=False), False, ["worker-unverified"])):
+			self.assertEqual(drift_of([entry], {1: dict(open=is_open, ledger_status="")}), reasons, (entry, is_open))
+
+	def test_panel_names_each_reason_in_words_with_its_count(self):
+		"""Every code the kit can emit has plain words on the page, and the panel counts per reason."""
+		source = (KIT / "smk" / "agents" / "state.py").read_text(encoding="utf-8")
+		codes = set(re.findall(r'drift\.append\("([a-z-]+)"\)|reason="([a-z-]+)"|"(closed-task)" if|else "(no-verified-worker)"', source))
+		codes = {c for group in codes for c in group if c}
+		self.assertGreater(len(codes), 12, codes)
+		for code in codes:
+			self.assertRegex(APP, r"'%s':\s*'[A-Z]" % code)
+		self.assertIn("driftCounts(check().drift)", PAGE)
+		self.assertIn("driftText(item.reason)", PAGE)
 
 
 if __name__ == "__main__":

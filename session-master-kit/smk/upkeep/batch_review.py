@@ -8,10 +8,13 @@ import re
 from smk.base.errors import KitError
 from smk.session import home
 from smk.agents import review_run
+from smk.agents import reviewers
 from smk.upkeep import batch
 from smk.upkeep import batch_run
 
 STRICT = "templates/review-strict.md"
+# a file or a test that the reason of a dismissed miss names; a name of one letter only with an ending that no abbreviation like "e.g." has
+_EVIDENCE = re.compile(r"\w{2,}\.[A-Za-z]{1,5}\b|(?<![\w.])\w\.(?:[A-Za-z]{2,5}|[CHLRYchlry])\b|\btest[_-]\w+")
 
 
 def groups(record, size):
@@ -127,11 +130,18 @@ def _arguments(args):
 				raise KitError('batch review: `--accept` needs "JOB=the missed fault | why it is accepted"')
 			if any(line.split(" | ")[0] == found[2].strip() for line in accepted.get(found[1], ())):
 				raise KitError("batch review: the same miss of %s is accepted twice: %s" % (found[1], found[2].strip()))
+			if not _EVIDENCE.search(found[3]):
+				raise KitError("batch review: the accepted miss of %s needs evidence: name in the reason the file or test that shows "
+				               "it cannot matter (`... | covered by tests/test-x.py`)" % found[1])
 			accepted.setdefault(found[1], []).append("%s | %s" % (found[2].strip(), found[3].strip()))
 			continue
 		found = re.fullmatch(r"(.+)=(\d+)/(\d+)", text)
 		if not found or int(found[3]) > int(found[2]):
 			raise KitError("batch review: `%s` is not JOB=PLANTED/CAUGHT with CAUGHT up to PLANTED" % text)
+		if not int(found[2]):
+			raise KitError("batch review: `%s`: no fault planted. Let the reviewer plant faults in %s, then give its counts." % (text, found[1]))
+		if found[1] in given:
+			raise KitError("batch review: %s is counted twice; name it once, with its final counts" % found[1])
 		given[found[1]] = [int(found[2]), int(found[3])]
 	for job, misses in accepted.items():
 		if job not in given:
@@ -151,6 +161,9 @@ def review(number, record):
 	strict = (Path(home.KIT_DIR) / STRICT).read_text(encoding="utf-8").strip()
 	parts = groups(record, batch.setting("review_group", key))
 	_bounded(number, record, parts, source, joint)
+	allowed = reviewers.reviewers()
+	if allowed is not None:
+		print("# review only on the providers ticked %s: %s" % (reviewers.SETTING, ", ".join(allowed) or "none is enabled; the reviews wait"))
 	for index, part in enumerate(parts, 1):
 		which = " (group %d of %d)" % (index, len(parts)) if len(parts) > 1 else ""
 		done = " ".join("%s=PLANTED/CAUGHT" % c["job"] for c in part)
@@ -162,7 +175,7 @@ def review(number, record):
 		         "Write all findings into one file, one line each: `JOB | fault or missing-test | PLACE | what and where`.",
 		         "When the review is done, faults or none, give the master the file and the counts `%s`." % done,
 		         "A pass needs planted faults in every change, each caught. Name every miss that cannot matter, with the reason: "
-		         '`--accept "JOB=the missed fault | why it is accepted"`.',
+		         '`--accept "JOB=the missed fault | why it is accepted"`; the reason names the file or test that shows it.',
 		         "The master records them with `master.py batch fault %s --file FILE` and `master.py batch review %s --done %s`." % (number, number, done), "",
 		         "| Change | Tasks | Files | Test |", "|---|---|---|---|"]
 		lines += ["| %s | %s | %s | %s |" % (c["job"], " ".join("T%d" % t for t in c["tasks"]), ", ".join(batch_run.files_of(c)),

@@ -87,8 +87,9 @@ def _normalize_provider_rules(raw_rules):
 		except ValueError:
 			v = {k: x for k, x in v.items() if not k.startswith("low_")}
 		low = _low_rule(v)
-		if instr or "complexity" in v or ctx or low:
-			out[pid] = {"instructions": instr, "complexity": complexity, **ctx, **low}
+		tick = {"use_for_reviews": v["use_for_reviews"]} if isinstance(v.get("use_for_reviews"), bool) else {}
+		if instr or "complexity" in v or ctx or low or tick:
+			out[pid] = {"instructions": instr, "complexity": complexity, **ctx, **low, **tick}
 	return out
 
 
@@ -141,6 +142,7 @@ def _role_limit_rows(pid, settings):
 			if role in shared.CT.cache_ttl.ROLES:
 				view["cache"] = shared.CT.cache_ttl.view(shared.P, shared.M.STATE, shared.M.CONFIG, shared.M.PROJECT, pid, role, doc,
 				                                         shared.CT.compact_config)
+				view["cache"]["new"] = shared.CT.is_new_lifetime(view["cache"], seen.get("%s/%s" % (pid, role)))
 			rows.append(view)
 		return rows
 	except Exception:
@@ -148,19 +150,23 @@ def _role_limit_rows(pid, settings):
 
 
 def _mark_limits_seen(provider):
-	"""Record the recommendations of PROVIDER as shown (the rules dialog was opened). Returns (ok, {roles: [...]}).
+	"""Record the recommended limits and cache lifetimes of PROVIDER as shown (the rules dialog was opened). Returns (ok, {roles: [...]}).
 
 	Limits are not touched. Nothing is written when the provider has no recommendation."""
 	if shared.CT is None:
 		return False, {"error": "context_tuning module not available"}
 	if provider not in shared.P.PROVIDERS:
 		return False, {"error": f"unknown provider: {provider}"}
-	entry = (shared.CT.load_tuned(shared.M.STATE).get("providers") or {}).get(provider) or {}
+	doc = shared.CT.load_tuned(shared.M.STATE)
+	entry = (doc.get("providers") or {}).get(provider) or {}
 	recs = {role: entry[role]["recommended"] for role in shared.CT.TUNED_ROLES if type((entry.get(role) or {}).get("recommended")) is int}
-	if not recs:
-		return True, {"roles": []}
 	try:
-		return True, {"roles": shared.CT.mark_seen(shared.M.STATE, provider, recs, shared.P.write_atomic)}
+		caches = {role: shared.CT.cache_ttl.view(shared.P, shared.M.STATE, shared.M.CONFIG, shared.M.PROJECT, provider, role, doc,
+		                                         shared.CT.compact_config) for role in shared.CT.cache_ttl.ROLES}
+		lifetimes = {role: c["recommended"] for role, c in caches.items() if c["offered"] and c["recommended"]}
+		if not recs and not lifetimes:
+			return True, {"roles": []}
+		return True, {"roles": shared.CT.mark_seen(shared.M.STATE, provider, recs, shared.P.write_atomic, lifetimes=lifetimes)}
 	except OSError as ex:
 		return False, {"error": f"could not record the shown recommendations: {ex}"}
 

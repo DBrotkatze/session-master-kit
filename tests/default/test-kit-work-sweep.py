@@ -36,11 +36,12 @@ open(os.path.join(OUTSIDE, "keep.txt"), "w").write("precious")
 CONF = os.path.join(P, ".claude", "session-master-config.json")
 
 
-def write_config(**sweep):
-	"""Write the project config: work root, copies inside the work folder of each job, optional work_sweep block."""
+def write_config(block=True, **sweep):
+	"""Write the project config: work root, copies inside the work folder of each job, work_sweep block (switched on unless SWEEP says
+	else; BLOCK False writes no block at all)."""
 	cfg = {"tooling": {"agent_cache_dir": ROOT}, "copies": {"source": SRCDIR, "dir": os.path.join(ROOT, "{job}", "repo")}}
-	if sweep:
-		cfg["work_sweep"] = sweep
+	if block:
+		cfg["work_sweep"] = dict({"enabled": True}, **sweep)
 	json.dump(cfg, open(CONF, "w"))
 
 
@@ -245,6 +246,16 @@ rc, out = run("agent-done", "off-job")
 ok(rc == 0 and alive(os.path.join(ROOT, "off-job")), "enabled=false: agent-done removes nothing", out)
 rc, out = run("sweep-work")
 ok(rc == 0 and not alive(os.path.join(ROOT, "off-job")), "enabled=false: the command still works by hand", out)
+
+# --- no value set: off, nothing is removed by itself ---
+write_config(block=False)
+agent("unset-job")
+rc, out = run(py="print(m._submod('work_sweep').loop_step(now=%r))" % (NOW + 400 * 3600))
+ok(out.strip() == "None" and alive(os.path.join(ROOT, "unset-job")), "no work_sweep block: the loop step removes nothing", out)
+rc, out = run("agent-done", "unset-job")
+ok(rc == 0 and alive(os.path.join(ROOT, "unset-job")), "no work_sweep block: agent-done removes nothing", out)
+rc, out = run("sweep-work")
+ok(rc == 0 and not alive(os.path.join(ROOT, "unset-job")), "no work_sweep block: the command still works by hand", out)
 write_config()
 
 # --- agent-done: removed at completion when nothing keeps it, else the reason ---

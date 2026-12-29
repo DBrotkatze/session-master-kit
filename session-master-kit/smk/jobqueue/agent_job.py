@@ -11,6 +11,7 @@ import sys
 import time
 
 from smk.agents import registry
+from smk.agents import reviewers
 from smk.agents import workdirs
 from smk.base import platform_compat as PC
 from smk.base.errors import KitError
@@ -19,7 +20,6 @@ from smk.jobqueue import starts
 from smk.jobqueue import store
 from smk.session import agent_asks
 from smk.session import agent_commands
-from smk.session import batching
 from smk.session import detach
 from smk.session import home
 from smk.session import identity
@@ -97,15 +97,12 @@ def _hand_in(row, base=None):
 		verdict, text = starts.condition(ref, dict(row, id=facts.state["next"]), facts)
 		if verdict == "never":
 			raise ValueError("this condition can never hold: " + text)
-	newest = batching.newest()
 
 	def change(state):
 		job = row["start"]["job"]
 		same = [j for j in state["jobs"] if "start" in j and j["kind"] == "agent" and j["state"] not in store.FINAL]
 		if job and not row["start"]["follow_up"] and any(j["start"]["job"] == job for j in same):
 			raise ValueError("agent %s is in the queue already" % job)
-		if not any(j["state_dir"] == home.STATE for j in same):	# a stop order counts from the first approval of the rows that wait now
-			starts.mark_since(state, newest)
 		row["id"] = state["next"]
 		if base:
 			store.write(os.path.join("logs", "%d.base" % row["id"]), base)
@@ -133,14 +130,24 @@ def hand_in(args):
 	if follow and any(k in opt for k in ("kind", "length", "model", "effort")):
 		raise ValueError("--follow-up uses the kind, length, model and effort of the earlier run")
 	tasks = submod("ledger").parse_tasks(opt["task"])
+	if not tasks:
+		raise ValueError("--task needs a task number")
 	project = registry.project_for_tasks(tasks)
 	if opt.get("project") not in (None, project):
 		raise ValueError("task %s belongs to %s, not to %s" % (opt["task"], project, opt["project"]))
 	root = str(home.PROJECTS.folder(project)) if home.PROJECTS else home.PROJECT
 	providers = [_provider(n) for n in opt.get("provider", "").split(",") if n.strip()]
-	if not providers:
-		ran = ((entry or {}).get("agent_run") or {}).get("provider") if follow else None
-		providers = [ran or next(p.NAME for p in home.P.iter_providers() if p.AGENT_DEFAULT)]
+	kind = _job_kind(opt, brief, entry, follow)
+	review = submod("agent_context").is_review(kind)
+	reviewers.name_warning(job, kind)
+	allowed = reviewers.reviewers() if review else None
+	ran = ((entry or {}).get("agent_run") or {}).get("provider") if follow else None
+	if ran and not providers:	# a saved session goes on where it is
+		providers = [ran]
+	if allowed is not None:
+		providers = _review_providers(providers, allowed, opt)
+	elif not providers:
+		providers = [next(p.NAME for p in home.P.iter_providers() if p.AGENT_DEFAULT)]
 	if len(providers) > 1 and ("model" in opt or "effort" in opt):
 		raise ValueError("--model and --effort need one provider")
 	start = {"job": job, "brief": brief, "sha": starts.sha_of(brief), "providers": list(dict.fromkeys(providers)), "follow_up": follow,
@@ -160,10 +167,16 @@ def hand_in(args):
 			raise ValueError("no such folder: " + start["base"])
 		files = starts.tree_files(start["base"])
 		start["base_id"] = _base_id(files)
+	if len(tasks) > 1:
+		start["tasks"] = tasks
 	row = _row("agent", job + (" (follow-up)" if follow else ""), tasks[0], start, int(opt.get("priority", 0)), project if home.PROJECTS else None)
 	start = row["start"]
+	if review:
+		start["review"] = True
 	first_waits = follow and any("start" in j and j["kind"] == "agent" and j["start"]["job"] == job and j["state"] not in store.FINAL for j in store.load()["jobs"])
 	for name in [] if first_waits else start["providers"]:	# before the first run nobody can check its follow-up
+		if starts.review_block(start, name):
+			continue	# the row waits with that reason
 		code, text = _checked(row, name, cfg)
 		if code not in (0, 4):	# 4: no quota now
 			raise ValueError("%s: the launcher refuses the start: %s" % (name, text))
@@ -173,6 +186,41 @@ def hand_in(args):
 		print("  expected later: " + path)
 	_note_service()
 	return 0
+
+
+def _job_kind(opt, brief, entry, follow):
+	"""The kinds of the job: --kind, else those of the brief or the record; a follow-up keeps the earlier run's."""
+	recorded = (entry or {}).get("job_kind")
+	if opt.get("kind") or follow:
+		return opt.get("kind") or recorded
+	from smk.agents import briefs
+	try:
+		with open(brief, encoding="utf-8-sig", errors="replace") as handle:
+			named = briefs._launch_kinds(handle.read())
+	except OSError:
+		named = None
+	return ",".join(k for k in (named, recorded) if k)
+
+
+def _review_providers(given, allowed, opt):
+	"""The providers of a review row while only ALLOWED may review: the named ones, each checked, else the reviewers installed here."""
+	model = opt.get("model")
+	try:
+		if given:
+			for name in given:
+				reviewers.check("review", name, model)
+			return given
+		target = home.P.infer_provider_from_model(model or "")
+		if target:
+			reviewers.check("review", target, model)
+			return [target]
+	except ValueError as ex:
+		raise ValueError(str(ex))
+	found = [n for n in allowed if home.P.get_provider(n).agent_executable(home.P.get_provider(n).BINS[0])]
+	names = found or allowed or reviewers.ticked_providers()
+	if len(names) > 1 and (model or "effort" in opt):
+		names = [reviewers.pick(strict=False)]
+	return names
 
 
 def queue_repeat(job, brief, tasks, provider, model, project, root):
@@ -187,8 +235,16 @@ def queue_repeat(job, brief, tasks, provider, model, project, root):
 		start = {"job": job, "brief": os.path.abspath(brief), "sha": starts.sha_of(brief), "providers": [provider], "follow_up": False,
 		         "options": dict({"kind": "review"}, **({"model": model} if model else {})), "fence": lock["fence_token"], "root": root,
 		         "expect": [], "when": [], "run_seen": None}
+		start["review"] = True
+		if len(tasks) > 1:
+			start["tasks"] = list(tasks)
+		allowed = reviewers.reviewers()
+		if allowed is not None and provider not in allowed:	# unticked since the first start
+			start["providers"] = allowed or [provider]
+			start["options"] = {"kind": "review"}
 		row = _row("agent", job, tasks[0], start, 0, project if home.PROJECTS else None)
-		code, text = _checked(row, provider, cfg)
+		name = start["providers"][0]
+		code, text = (0, "") if starts.review_block(start, name) else _checked(row, name, cfg)
 		if code not in (0, 4):
 			raise ValueError("the launcher refuses the start: %s" % text)
 		_hand_in(row, None)
@@ -215,7 +271,10 @@ def remind(args):
 	words, opt = _options(args, ("when", "task"))
 	if len(words) != 1 or not words[0].strip() or "when" not in opt:
 		raise ValueError('"TEXT" and --when LIST are needed\n' + USAGE)
-	task = submod("ledger").parse_tasks(opt["task"])[0] if "task" in opt else None
+	tasks = submod("ledger").parse_tasks(opt["task"]) if "task" in opt else [None]
+	if not tasks:
+		raise ValueError("--task needs a task number")
+	task = tasks[0]
 	number = _hand_in(_row("next", words[0], task, {"when": starts.parse_when(opt["when"]), "text": words[0]}))
 	print("queue job %d added: a reminder" % number)
 	_note_service()
@@ -237,17 +296,18 @@ def release(*numbers):
 
 def _release(what):
 	"""`queue release ID|all`: the master approves the present brief, base and answers of one row, or all rows without a hold of their own."""
+	if what != "all":
+		row = store.job(store.load(), int(what))
+		if row and "start" not in row:	# a command job, held by anyone and released by anyone
+			return store.action("release", int(what))
 	lock = _master()
-	newest = batching.newest()
 	if what == "all":
-		seen = starts.holds_seen()	# before the rows: a stop order which arrives during the release stays
+		seen = starts.holds_seen()	# before the rows: a hold which arrives during the release stays
 		def change(state):
 			rows = [j for j in state["jobs"] if j["state"] == "waiting" and "start" in j and j["state_dir"] == home.STATE]
 			for j in rows:
 				if j["kind"] == "agent":
 					j["start"]["fence"] = lock["fence_token"]
-			if rows:
-				starts.mark_since(state, newest)
 			return len(rows), [j["id"] for j in rows if j["start"]["held"]]
 		count, own = store.update(change)
 		lifted = bool(starts.held_all())
@@ -303,7 +363,7 @@ def _environment(row, lock=None):
 	"""The variables of the launcher. LOCK: it starts now, as a detached run of that master."""
 	env = {k: v for k, v in os.environ.items() if k not in agent_commands.MARKS + (
 		"SMK_QUEUE_RUN", "SMK_QUEUE_NAME", RUN_ENV, "SESSION_MASTER_FENCE_TOKEN", "SESSION_MASTER_SESSION_ID", detach.ENV, detach.NOTE_ENV)}
-	env["TASK"] = str(row["task"])
+	env["TASK"] = ",".join(map(str, row["start"].get("tasks") or [row["task"]]))
 	if lock:
 		job = row["start"]["job"]
 		env.update({"SESSION_MASTER_PID": str(lock["pid"]), detach.ENV: job, detach.NOTE_ENV: "%s.%s.late" % (detach._log_path(job), os.urandom(4).hex())})
@@ -383,9 +443,11 @@ def run_agent(number):
 	elif "review" in options.get("kind", "").split(",") and "context-limit" in options:	# queued by a kit which asked for no reason
 		options.setdefault("context-reason", _OLD_REASON)
 	copied = dict(row, start=dict(row["start"], brief=brief, options=options))	# what the launcher gets
-	provider, whys = None, []
-	for name in row["start"]["providers"]:
-		why = look["provider"](name, row["start"]["options"].get("kind"))
+	provider, whys, names = None, [], row["start"]["providers"]
+	if row["start"]["follow_up"]:	# handed in before the first run: that run decided
+		names = [n for n in names if n == ((facts.entry(row["start"]["job"]) or {}).get("agent_run") or {}).get("provider")] or names
+	for name in names:
+		why = starts.review_block(row["start"], name) or look["provider"](name, row["start"]["options"].get("kind"))
 		if not why:
 			code, why = _checked(copied, name, cfg)
 			if code not in (0, 4) and "--context-reason" in why and not (full or row["start"].get("reason_asked") or "context-reason" in options):
@@ -605,10 +667,6 @@ class Starter:
 		if not enabled:
 			store.write("agents.json", {"at": facts.now, "why": {j["id"]: starts.SWITCHED_OFF for j in rows}})
 			return None
-		if cfg["hold_on_stop"] and not starts.held_all():
-			post = starts.stop_post(state, facts)
-			if post:
-				starts.hold_all("the word stop in post %d of %s" % (post["inbox_id"], post.get("from")))
 		look = starts.look_now(state, cfg, facts)
 		out = dict(starts.decide(state, facts, cfg, look), read=read)
 		self.blind = self.blind or facts.now if look["blind"] else None

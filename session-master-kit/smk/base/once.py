@@ -53,6 +53,12 @@ def shared(name, compute):
 	return kept[name]
 
 
+def stat(path):
+	"""os.stat(PATH), asked once within `reads`: all parts of one answer see the same state of the file. For caches which prove with it
+	that nothing changed, never before a write."""
+	return shared(("stat", path), lambda: os.stat(path))
+
+
 def listed(name, compute):
 	"""compute() of the first call for NAME while folder listings are kept (`reads(files=True)`); no caller changes the value."""
 	kept = _FILES.get()

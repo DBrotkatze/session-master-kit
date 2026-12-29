@@ -64,14 +64,18 @@ def _new_rows(path, at, budget):
 	try:
 		size = os.path.getsize(path)
 		pos = at.get("pos", 0)
-		want = min(size - pos, CHUNK)
-		if want <= 0 or budget[0] <= 0:
-			at["behind"] = want > 0
+		full = min(size - pos, CHUNK)
+		want = min(full, budget[0])
+		if full <= 0 or want <= 0:
+			at["behind"] = full > 0
 			return
 		with open(path, "rb") as f:
 			f.seek(pos)
 			data = f.read(want)
+	except (FileNotFoundError, NotADirectoryError):
+		return
 	except OSError:
+		at["behind"] = True	# not readable now: asked again, the run is kept
 		return
 	budget[0] -= len(data)
 	end = data.rfind(b"\n") + 1
@@ -81,7 +85,7 @@ def _new_rows(path, at, budget):
 	if not end and len(data) == CHUNK:
 		end, lines, at["skip"] = len(data), [], True
 	at["pos"] = pos + end
-	at["behind"] = bool(end) and pos + end < size
+	at["behind"] = (bool(end) or want < full) and pos + end < size
 	for line in lines:
 		try:
 			row = json.loads(line)

@@ -498,7 +498,13 @@ def show(n):
 		rows = _load()
 	except OSError as ex:
 		return f"Could not read decision export settings: {ex}"
-	threads = _threads() if rows else {}
+	if not rows:
+		return ""
+	ledger = M._submod("ledger")
+	key = _key(ledger.question_threads(ledger.all_events(["Q%d" % n])).get(n))
+	if not key or all(_pair(index)[1] != key[1] for index in rows):
+		return ""	# no settings under this topic: the other threads are not needed
+	threads = _threads()
 	key = _key(threads.get(n))
 	if not key:
 		return ""

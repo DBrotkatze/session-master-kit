@@ -149,6 +149,77 @@ class LedgerBusy(unittest.TestCase):
         self.assertIn("do not repeat", message)
         self.assertNotIn("nothing was saved", message)
 
+    def test_part_of_a_line_that_cannot_be_cut_back(self):
+        """A full disk: the refusal says whether the change is in the file, and the next command loses nothing."""
+        write, error = os.write, OSError(28, "No space left on device")
+        for name, written, said, unsaid in (("second", 8, "nothing was saved, run the command again", "do not repeat"),
+                                            ("third", -1, "do not repeat", "nothing was saved")):	# all but the line end
+
+            def short(fd, buf, written=written):
+                if not os.path.samestat(os.fstat(fd), os.stat(self.path)):  # another file, as the trace of the used functions
+                    return write(fd, buf)
+                write(fd, bytes(buf)[:written])
+                raise error
+            with self.subTest(written=written), patch.object(self.D.R, "database_for", lambda path: self.db):	# the project's own ledger
+                with patch.object(self.D.os, "write", short), patch.object(os, "ftruncate", side_effect=OSError(5, "device")), \
+                        patch.object(os, "truncate", side_effect=OSError(5, "device")), self.assertRaises(self.KitError) as raised:
+                    self.publish(name)
+                self.assertIn(said, str(raised.exception))
+                self.assertNotIn(unsaid, str(raised.exception))
+                if written > 0:
+                    self.publish(name)
+                self.publish("after " + name)
+                self.assertIn(name, self.D.load(self.path, self.db, cache=None).values)
+        self.assertEqual(self.saved(), [1, 2, 3, 4, 5])
+
+    def test_any_failure_after_the_append(self):
+        """The line goes again and no reader sees it meanwhile, also when the error is none of SQLite."""
+        real, readers = os.truncate, []
+
+        def cut(path, size):
+            try:
+                with closing(sqlite3.connect(self.db, autocommit=True, timeout=0)) as reader:
+                    reader.execute("SELECT * FROM events").fetchall()
+                    readers.append(self.D.load(self.path, self.db, cache=None).n)
+            except sqlite3.OperationalError as ex:
+                readers.append(str(ex))
+            real(path, size)
+        before = Path(self.path).read_bytes()
+        for error in (sqlite3.OperationalError("disk I/O error"), PermissionError("no stat"), KeyboardInterrupt()):
+            with self.subTest(type(error).__name__):
+                with patch.object(self.D, "_apply", side_effect=error), patch.object(os, "truncate", cut), \
+                        self.assertRaises((self.KitError, PermissionError, KeyboardInterrupt)):
+                    self.publish("second")
+                self.assertEqual(readers, ["database is locked"])
+                readers.clear()
+                self.assertEqual(Path(self.path).read_bytes(), before)
+                self.assertEqual(self.D.load(self.path, self.db, cache=None).n, 1)
+        self.assertEqual(self.publish("second")["n"], 2)
+
+    def test_failure_after_the_commit_keeps_the_line(self):
+        class Interrupted:
+            """A connection that is interrupted just after its COMMIT."""
+
+            def __init__(self, con):
+                self.con = con
+
+            def execute(self, text, *args):
+                done = self.con.execute(text, *args)
+                if text == "COMMIT":
+                    raise KeyboardInterrupt
+                return done
+
+            def __getattr__(self, name):
+                return getattr(self.con, name)
+        transaction = self.D._transaction
+
+        def interrupted(con, lock="IMMEDIATE", undo=None):
+            return transaction(Interrupted(con) if lock == "EXCLUSIVE" else con, lock, undo)
+        with patch.object(self.D, "_transaction", interrupted), self.assertRaises(KeyboardInterrupt):
+            self.publish("second")
+        self.assertEqual(self.saved(), [1, 2])
+        self.assertEqual(len(Path(self.path).read_bytes().splitlines()), 2)
+
     def test_refusal_before_the_append_cuts_nothing(self):
         with patch.object(os, "truncate", side_effect=OSError("read only")) as truncate:
             self.locked_at_append()
@@ -165,10 +236,10 @@ class LedgerBusy(unittest.TestCase):
         """A write while a reader takes its lock just before the exclusive transaction of the append begins."""
         transaction = self.D._transaction
 
-        def held(con, lock="IMMEDIATE"):
+        def held(con, lock="IMMEDIATE", undo=None):
             if lock == "EXCLUSIVE":
                 self.holder = self.connect("BEGIN", "SELECT * FROM events")
-            return transaction(con, lock)
+            return transaction(con, lock, undo)
         with patch.object(self.D, "BUSY_MS", 50), patch.object(self.D, "_transaction", held), \
                 self.assertRaises(self.KitError) as raised:
             self.publish("second")

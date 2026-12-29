@@ -118,33 +118,56 @@ class LaunchRules(Temp):
 		self.assertIn("context-reason", options)
 		self.assertIn("context-reason", agent_job._LAUNCHER)
 
-	def test_a_preferred_provider_a_task_forbids_is_passed_over(self):
+
+
+class TickedProvider(Temp):
+	"""The "Use for reviews" ticks move a review brief and no other one."""
+
+	def setUp(self):
+		super().setUp()
 		from smk.agents import briefs
-		def bound(provider, tasks):
-			if provider == "gpt":
-				raise KitError("task 1 is bound to claude")
-			return provider or "claude"
-		self.patch(briefs.launch, "review_provider", lambda: "gpt")
-		self.patch(briefs, "_brief_provider", bound)
-		self.patch(home, "STATE", str(self.state))
-		self.patch(home, "CONFIG", {})
-		self.patch(briefs._submod("ledger"), "task_only_providers", lambda: {1: "claude"})
-		self.patch(briefs._submod("provider_quota"), "cached_order", lambda *a, **k: (["gpt", "claude"], {}))
-		self.assertEqual(briefs._recommend_brief(None, None, [1], "review")[0], "claude")
-
-
-class PreferredProvider(Temp):
-	"""`reviews.prefer_codex` changes the provider of a review brief and of no other one."""
-
-	def test_a_review_brief_goes_to_the_preferred_provider(self):
-		from smk.agents import briefs
-		self.patch(briefs.launch, "review_provider", lambda: "gpt")
+		self.briefs = briefs
 		self.patch(briefs, "_brief_provider", lambda provider, tasks: provider or "claude")
 		self.patch(briefs.processes, "session_provider", lambda: "claude")
 		self.patch(home, "STATE", str(self.state))
-		self.patch(home, "CONFIG", {})
-		self.assertEqual(briefs._recommend_brief(None, None, [], "review")[0], "gpt")
-		self.assertNotEqual(briefs._recommend_brief(None, None, [], "code")[0], "gpt")
+		self.patch(home, "CONFIG", {"reviews": {"prefer_codex": True}})
+		self.patch(briefs.reviewers, "pick", lambda **k: "gpt")
+		self.patch(briefs.reviewers, "enabled", lambda *a: ["claude", "gpt"])
+		self.patch(briefs.reviewers, "_settings", lambda: {})
+		self.patch(briefs.reviewers._home(), "CONFIG", {"reviews": {"prefer_codex": True}})	# an earlier test may have loaded its own `home`
+
+	def test_a_review_brief_goes_to_a_ticked_provider(self):
+		self.assertEqual(self.briefs._recommend_brief(None, None, [], "review")[0], "gpt")
+		self.assertEqual(self.briefs._recommend_brief(None, None, [], "code,review")[0], "gpt")
+		self.assertNotEqual(self.briefs._recommend_brief(None, None, [], "code")[0], "gpt")
+
+	def test_a_task_bound_elsewhere_is_no_candidate(self):
+		seen = {}
+		self.patch(self.briefs._submod("ledger"), "task_provider_check", lambda task, name: (name == "claude", "bound to claude"))
+		self.patch(self.briefs.reviewers, "pick", lambda usable, **k: seen.update({n: usable(n) for n in ("claude", "gpt")}) or "claude")
+		self.patch(home, "CONFIG", {"reviews": {"prefer_codex": True}})
+		self.patch(self.briefs.reviewers, "check", lambda *a: None)
+		self.briefs._recommend_brief(None, None, [1], "review")
+		self.assertEqual(seen, {"claude": None, "gpt": "bound to claude"})
+
+	def test_another_provider_or_model_is_refused(self):
+		from smk.base.errors import KitError
+		for provider, model in (("claude", None), (None, "claude-sonnet-5-6"), ("gpt", "claude-sonnet-5-6")):
+			with self.assertRaisesRegex(KitError, "Use for reviews"):
+				self.briefs._recommend_brief(provider, model, [], "review")
+
+
+	def test_a_review_under_a_design_role_is_a_review(self):
+		from smk.base.errors import KitError
+		quota = self.briefs._submod("provider_quota")
+		self.patch(quota, "cached_order", lambda *a, **k: (["claude", "gpt"], {}))
+		self.patch(self.briefs.P, "saved_settings", lambda *a: {"provider_rules": {n: {"complexity": "very_high"} for n in ("claude", "gpt")}})
+		self.assertEqual(self.briefs._recommend_brief(None, None, [], "design")[0], "claude")
+		for kind in ("design,review", "master,review", "review,design"):
+			with self.subTest(kind):
+				self.assertEqual(self.briefs._recommend_brief(None, "top", [], kind)[0], "gpt")
+				with self.assertRaisesRegex(KitError, "Use for reviews"):
+					self.briefs._recommend_brief("claude", "top", [], kind)
 
 
 class HourlyPrice(Temp):
@@ -329,6 +352,75 @@ class Settle(Temp):
 				self.assertEqual("%s=PLANTED/CAUGHT" % change in text, change in part, (name, change))
 		self.settle()
 		self.assertEqual(len(self.queued), 2)
+
+	def test_a_part_stays_until_the_queue_has_it(self):
+		queued = []
+
+		def queue(name, path):
+			queued.append(name)
+			return "no quota" if name == "rev-b" and queued.count(name) == 1 else ""
+
+		def settle():
+			return self.r.settle(job="rev", run="r", brief=BRIEF, work=self.root / "rev", tasks=[1], provider="gpt", model=None,
+			                     overrun=("limit", "limit"), status_path=None, queue=queue)
+		(self.root / "rev").mkdir()
+		with mock.patch.object(self.r, "part_brief", side_effect=OSError(28, "no space")):
+			with self.assertRaises(OSError):
+				settle()
+		self.assertIn("rev-b (", settle())	# neither part was queued before the disk was full
+		self.assertEqual(queued, ["rev-a", "rev-b"])
+		with mock.patch.object(self.r, "part_brief", side_effect=OSError(28, "no space")):
+			with self.assertRaises(OSError):
+				settle()
+		settle()
+		self.assertEqual(queued, ["rev-a", "rev-b", "rev-b"])
+		self.assertIn("queued before", settle())
+		self.assertEqual(len(queued), 3)
+
+	def test_the_lock_of_another_batch_does_not_hold_the_parts_up(self):
+		"""Each batch has its own lock: a settlement of batch 4 that goes on keeps nothing of batch 3 from the queue."""
+		tried, real = [], self.r.PC.lock_ex
+
+		def busy(stream, *wait):
+			tried.append(os.path.basename(stream.name))
+			return "4" not in tried[-1] and "repeat" not in tried[-1] and real(stream, *wait)
+		with mock.patch.object(self.r.PC, "lock_ex", busy):
+			self.settle()
+			self.assertEqual([name for name, _ in self.queued], ["rev-a", "rev-b"])
+			self.assertIn("Another settlement", self.settle(job="four", brief=BRIEF.replace("batch 3", "batch 4")))
+		self.assertEqual(len({name for name in tried if name.startswith("batch-")}), 2, tried)
+
+	def test_a_part_that_waits_is_sent_by_another_review_too(self):
+		"""The same batch and changes, reviewed again by another job: the parts of the first one that the queue does not have go on."""
+		queued = []
+
+		def queue(name, path):
+			queued.append(name)
+			return "no quota" if queued == ["rev-a"] else ""
+
+		def settle(job):
+			(self.root / job).mkdir(exist_ok=True)
+			return self.r.settle(job=job, run="r-" + job, brief=BRIEF, work=self.root / job, tasks=[1], provider="gpt", model=None,
+			                     overrun=("limit", "limit"), status_path=None, queue=queue)
+		settle("rev")
+		message = settle("other")
+		self.assertEqual(queued, ["rev-a", "rev-b", "rev-a"], message)
+		self.assertIn("queued before", settle("other"))
+		self.assertIn("queued before", settle("rev"))
+		self.assertEqual(len(queued), 3)
+
+	def test_a_review_without_a_report_proves_nothing(self):
+		self.assertIn("no report", self.settle(overrun=("clean", ""), report=""))
+		self.assertEqual(self.r.unproven("3", ["a"]), ["a"])
+
+	def test_what_lets_a_single_review_start(self):
+		self.patch(self.r.home, "PROJECTS", None)
+		self.patch(self.r.home, "CONFIG", {"batch": {"review": True}})
+		for line, starts in (("JOINT REVIEW: batch 3; changes: a", True), ("JOINT REVIEW: batch 3; changes:     ", False),
+		                     ("PRE-RELEASE REVIEW: 1.2.3", True), ("PRE-RELEASE REVIEW: 1.2.3.", True), ("PRE-RELEASE REVIEW: 1.2.3invalid", False),
+		                     ("PRE-RELEASE REVIEW: 1.2.3.4", False), ("SINGLE REVIEW: urgent repair", True), ("SINGLE REVIEW: .", False),
+		                     ("SINGLE REVIEW: <reason>", False)):
+			self.assertEqual(self.r.single_refusal("home", line + "\n") == "", starts, line)
 
 	def test_clean_parts_supersede(self):
 		self.settle()

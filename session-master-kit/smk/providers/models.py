@@ -66,6 +66,31 @@ def self_compaction_on(settings):
 	return settings.get("self_compaction", True) is True
 
 
+SAFETY_NET_MINUTES = (50, 5, 55)	# default, least, most
+SAFETY_NET_TOKENS = (150000, 100000)	# default, least; the most is the master's hard limit
+
+
+def safety_net_least(hard=None):
+	"""The smallest number of tokens "Safety-net compaction" can be set to: 100,000, or the hard limit HARD when that is lower."""
+	return min(SAFETY_NET_TOKENS[1], hard) if hard else SAFETY_NET_TOKENS[1]
+
+
+def safety_net(settings, hard=None):
+	"""Return (switch, minutes, tokens) of "Safety-net compaction": on without a saved value, else only for the boolean
+	true; the minutes are a number held within 5 to 55, and 50 for anything else. The tokens are the smallest context compacted:
+	150,000 without a whole number, never below safety_net_least(HARD) nor above HARD (when given)."""
+	default, least, most = SAFETY_NET_MINUTES
+	minutes = settings.get("safety_net_compaction_minutes", default)
+	if isinstance(minutes, bool) or not isinstance(minutes, (int, float)) or minutes != minutes:
+		minutes = default
+	size = SAFETY_NET_TOKENS[0]
+	tokens = settings.get("safety_net_compaction_tokens", size)
+	if type(tokens) is not int:
+		tokens = size
+	tokens = max(safety_net_least(hard), min(tokens, hard) if hard else tokens)
+	return settings.get("safety_net_compaction", True) is True, int(min(most, max(least, minutes))), tokens
+
+
 AGENT_LAUNCH_MODES = ("auto", "native_fresh", "native_inherited", "process")
 
 

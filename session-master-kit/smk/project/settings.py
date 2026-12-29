@@ -132,6 +132,13 @@ def _wait_minutes(value):
 	return None, "expected a number of minutes; the default applies"
 
 
+def _every(value):
+	"""(VALUE, None) for the minutes between joint reviews (0 = at once, else a whole divisor of a day), else (None, problem)."""
+	if type(value) is int and (value == 0 or value > 0 and 1440 % value == 0):
+		return value, None
+	return None, "expected 0 or a number of minutes that divides a day evenly; 60 applies"
+
+
 def _review_group(value):
 	"""(VALUE, None) for a limit of one review (changes, KB, files), else (None, problem)."""
 	if type(value) is int and value > 0:
@@ -177,6 +184,7 @@ SETTINGS = {
 	"batch.max_minutes": (60, _wait_minutes),
 	"batch.max_lines": (2000, _wait_minutes),
 	"batch.review": (False, _switch),
+	"batch.review_every_minutes": (60, _every),
 	"batch.review_group": (8, _review_group),
 	"batch.review_max_kb": (300, _review_group),
 	"batch.review_max_files": (100, _review_group),
@@ -200,7 +208,7 @@ HOME_ONLY = (
 	"context_tuning", "end_by_name_check", "large_output_guard", "precompact_guard", "index_hints", "docs_first", "auto_reindex", "antigravity_shell_default", "feedback_ledger",
 	"ollama_host", "backends", "helper_llm", "plugins", "plugin_command_log", "task_categories", "question_categories", "kind_aliases",
 	"kind_categories", "questions_head", "tasks_head", "pricing", "report_dir", "report", "model_quality", "provider_quotas", "dashboard", "work_sweep",
-	"system_optimisations", "doc_keywords", "takeover_skills", "machine", "services", "task_loop", "recurring", "maintenance", "daily_check", "projects", "reviews",
+	"system_optimisations", "doc_keywords", "index_watch", "takeover_skills", "machine", "services", "task_loop", "recurring", "maintenance", "daily_check", "projects", "reviews",
 	# fields of the group "tooling", written beside it
 	"max_load", "max_heavy_agents", "agent_cache_dir", "keep_days", "watchdog_minutes", "status_dir", "briefs_dir")
 _WARNED = set()

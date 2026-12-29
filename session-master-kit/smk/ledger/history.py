@@ -194,7 +194,8 @@ def q_picture_entries(e, dimensions=False):
 	history = e.partition("\n- Conversation:\n")[2]
 	options = {path: letter for letter, path in append.approval_options(e).items()}
 	pictures = host.submod("question_pictures")
-	kept = pictures.recorded(root, append._question_events(items.all_events(["Q%d" % replay.q_num(e)]), replay.q_num(e)))	# archived events included
+	events = append._question_events(items.all_events(["Q%d" % replay.q_num(e)]), replay.q_num(e))	# archived events included
+	kept = pictures.recorded(root, events) if any(ev.get("snap") for ev in events) else []
 	for row, path in pictures.entries(root, history or entries._question_text(e), replay.q_attached_pictures(e), dimensions, kept):
 		if path in options:
 			row["option"] = options[path]

@@ -63,7 +63,7 @@ def _agent_done_unlock_files(name, entries):
 		pass
 
 
-def finish_agent(job, reason, line=None, *, decorated=False, expected=None, force=False, account=None, absent=False, **event):
+def finish_agent(job, reason, line=None, *, decorated=False, expected=None, force=False, account=None, absent=False, result=None, **event):
 	"""The one end of the agent JOB (name or agent id) for every path; calling it again is harmless. Return the entries it ended
 	(or the matching entry for a handoff).
 
@@ -122,6 +122,8 @@ def finish_agent(job, reason, line=None, *, decorated=False, expected=None, forc
 						except (OSError, KitError) as ex:
 							print(f"WARNING: {job} status left in the copy: {ex}", file=sys.stderr)
 				e["done"] = True
+				if result:
+					e["result"] = result
 				provider, model_id, kind = _submod("agent_metadata").Sources().resolve(
 					{key: event.get(key) for key in ("provider", "model_id", "model", "kind", "tasks", "tokens")}, e)
 				for key, value in (("provider", provider), ("model_id", model_id), ("job_kind", kind)):
@@ -182,13 +184,15 @@ def _done_registry(a):
 		reg = [e for e in running.read_procs() if e.get("kind") == "agent" and name in (e.get("agent"), e.get("agent_id"))]
 	except Exception:
 		pass
-	if a.run_id is not None and (not a.run_id or len(reg) != 1 or reg[0].get("run_id") != a.run_id or not reg[0].get("external")):
-		raise KitError("agent-done: stale or ambiguous external run")
+	if a.run_id is not None and (not a.run_id or len(reg) != 1 or reg[0].get("run_id") != a.run_id):
+		raise KitError("agent-done: stale or ambiguous run")
 	if len(reg) == 1:
 		a.run_id = reg[0].get("run_id")
 	if not tasks:
 		tasks = next((list(e["tasks"]) for e in reversed(reg) if e.get("tasks")), [])
 	handoff = next((e for e in reversed(reg) if not e.get("archived") and registry.agent_state(e) == "HANDOFF"), None)	# a successor continues its job
+	if handoff:
+		_link_successor(handoff, a.note)
 	# A hand-over is no verdict: neither a hand-off nor the closing note "continued by ..." judges the run.
 	automatic = result == "partial" and str(a.note or "").startswith("continued by ")
 	if automatic:
@@ -208,6 +212,21 @@ def _done_registry(a):
 		if t0 is not None and not (closed and (stop is None or stop < t0)):	# an unreadable or earlier end time leaves the time unknown
 			seconds = max(int((stop or stopped or time.time()) - t0), 0)	# an agent already closed through its status file ran from registration to that close
 	a.handoff, a.reg, a.result, a.seconds, a.stopped, a.tasks = handoff, reg, result, seconds, stopped, tasks
+
+
+def _link_successor(entry, note):
+	"""A closing note `continued by JOB` that names a registered agent of the same project records it as the successor of ENTRY."""
+	named = re.match(r"continued by ([\w.-]*\w)", str(note or ""))
+	if not named or not entry.get("status"):
+		return
+	with open(master_lock.GUARD, "a+") as g:
+		locking.lock_ex(g)
+		procs = running.read_procs()
+		found = [e for e in procs if e.get("kind") == "agent" and e.get("agent") == named[1] and e.get("agent") != entry.get("agent")
+		         and status_files.entry_key(e) == status_files.entry_key(entry)]
+		if found and found[-1] not in status_files.successors(entry, procs):
+			found[-1]["continues"] = [*(found[-1].get("continues") or []), entry["status"]]
+			running.write_procs(procs)
 
 
 def _done_tokens(a):
@@ -312,7 +331,7 @@ def _done_close(a):
 		print(line() + status_files.handoff_hint(handoff))
 	else:
 		ended = finish_agent(name, "agent-done", line, expected=reg[0] if a.run_id else None, tokens=int(tokens) if tokens is not None else None, model=model, kind=kind or None,
-		             provider=provider or None, model_id=model_id or None, tasks=tasks, force=a.force, account=account, absent=not reg)
+		             provider=provider or None, model_id=model_id or None, tasks=tasks, force=a.force, account=account, absent=not reg, result=a.result)
 		if a.run_id and not ended:
 			raise KitError("agent-done: run changed during completion")
 		a.reg = ended
@@ -329,18 +348,31 @@ def _done_close(a):
 			_submod("ledger")._item_event_saved(a.saved["size"])
 
 
-def _done_next(name, reg):
+def _done_next(a):
 	"""Save the start versions of the job's patches and join its patch to the next version (before the work folder goes)."""
-	entry = next((e for e in reversed(reg) if e.get("work_dir")), None)
+	name, entry = a.name, next((e for e in reversed(a.reg) if e.get("work_dir")), None)
 	if entry is None:
 		return
 	try:
 		t0 = timefmt.parse_local(entry["added"]) if entry.get("added") else None
 		for line in signals.agent_next(entry.get("agent") or name, entry.get("project_id") or "home", entry["work_dir"],
-		                                       t0 - 1 if t0 is not None else None):
+		                                       t0 - 1 if t0 is not None else None, refused=_not_delivered(a, entry)):
 			print(line)
 	except Exception as ex:	# the next version is a help only: the agent is done whatever happens here
 		print("WARNING: next version: %s" % ex, file=sys.stderr)
+
+
+def _not_delivered(a, entry):
+	"""Why the work of this job is not joined to the next version, or None: it was closed as not delivered."""
+	result = a.result or entry.get("result")	# closed again without a verdict: the one given before stands
+	if result in ("bad", "partial"):
+		return "closed with --result %s; `master.py next add PATCH` joins it after your own check" % result
+	if entry.get("status"):
+		state = re.match(r"STATUS: (FAILED|BLOCKED)\b",
+		                 PC.latest_agent_status(status_files.status_abspath(entry), decorated=True) or "")
+		if state:
+			return "its status says %s" % state.group(1)
+	return None
 
 
 def _done_finish(a):
@@ -350,7 +382,7 @@ def _done_finish(a):
 		return
 	_submod("index_use").done(name, reg)
 	if not handoff:
-		_done_next(name, reg)
+		_done_next(a)
 	if a.stats and os.environ.get("MASTER_NO_STATS") != "1":
 		try:
 			run_stats(["brief"])
@@ -365,8 +397,45 @@ def _done_finish(a):
 		signals.complete(name)	# removes the work folder and the copy of this agent when nothing keeps them; its decision is the last line
 
 
-READ_LINE = "Hard rules read:"	# a brief that holds it asks for this line at the top of the status file
+READ_LINE = "Hard rules read:"	# a brief that holds it asks for this as the first line of the status file
 REPORT_FIELDS = (("JUDGEMENT CALLS", "JUDGEMENT CALLS"), ("QUESTIONS: none", "QUESTIONS"))	# (the brief asks with, the report holds)
+_NEXT_HEADING = re.compile(r"[ \t*_>-]*(?:JUDGEMENT CALLS|QUESTIONS|STATUS:|GATE:|#|(?:DONE|CHECKS|RULES|COST)\b[^:\n]{0,40}:)")
+
+
+_REPORT_NAMED = re.compile(r"(?i)(?:\breport\b[^.\n]{0,80}?\b(?:in|into|to)|(?<!not )(?<!never )\b(?:write|create|save)(?:\s+(?:a|the|your))?)"
+                           r"\s+`?((?:[\w.~-]*/)*report[\w-]*\.md)\b")
+
+
+def _words(path):
+	return path.strip("`'\"*_ ,;:)").rstrip(".").removeprefix("./")
+
+
+def _read_line_fault(brief, status, shown):
+	"""What the top of the STATUS text (its first five lines with text; the first one when the BRIEF says "first line") lacks of the
+	line the BRIEF asks for, or None. SHOWN: the status file as named."""
+	named = re.search(READ_LINE + r"[ \t]*(\S+?\.md)\b", brief)
+	line = "%s %s" % (READ_LINE, named[1].strip("`'\"") if named else "...")
+	if not status:
+		return "no status file %s" % shown
+	only_first = re.search(r"(?i)\bfirst line\b[^\n]{0,20}" + READ_LINE, brief)
+	top = [t.lstrip("-*#> _`\t") for t in status.splitlines() if t.strip()][:1 if only_first else 5]
+	said = next((t[len(READ_LINE):].lstrip("*_` \t").split() for t in top if t.startswith(READ_LINE)), [])
+	if not said or named and _words(said[0]) != _words(named[1]):
+		return ("the first line of %s is not `%s`" if only_first else "no line at the top of %s: `%s`") % (shown, line)
+	return None
+
+
+def _heading_text(text, field):
+	"""None without a line that opens FIELD in TEXT, else whether text stands there: behind it or below it, before the next heading."""
+	found = None
+	for match in re.finditer(r"(?m)^\W*%s\b(.*)$" % field, text):
+		found = bool(match[1].strip(" \t:*_`-"))
+		if not found:
+			below = next((t for t in text[match.end():].splitlines() if t.strip()), "")
+			found = bool(below) and not _NEXT_HEADING.match(below)
+		if found:
+			break
+	return found
 
 
 def _read_text(path):
@@ -388,7 +457,8 @@ def _done_evidence(a):
 	if re.match(r"STATUS: (FAILED|HANDOFF|BLOCKED)\b", PC.latest_agent_status(path, decorated=True) or ""):
 		return
 	work = entry.get("work_dir") or ""
-	report = _read_text(os.path.join(work, "report.md")) if work else ""
+	kept = os.path.join(work, "report.md") if work else ""
+	report = _read_text(kept) if work else ""
 	if not report and not status_files.status_final(path, decorated=True):	# nothing says that the agent finished
 		return
 	briefs = [entry.get("brief_path"), status_files.find_brief(entry.get("agent") or a.name, status_files.entry_key(entry)),
@@ -397,14 +467,21 @@ def _done_evidence(a):
 	status = _read_text(path)
 	missing = []
 	if READ_LINE in brief:
-		top = [line.lstrip("-*#> _`\t") for line in status.splitlines() if line.strip()][:5]
-		if not status:
-			missing.append("no status file %s" % entry["status"])
-		elif not any(line.startswith(READ_LINE) for line in top):
-			missing.append("no line `%s ...` at the top of %s" % (READ_LINE, entry["status"]))
-	if report:
-		missing += ["no %s in the report or the status file" % field for asked, field in REPORT_FIELDS
-		            if asked in brief and not re.search(r"(?m)^\W*%s\b" % field, report + "\n" + status)]
+		fault = _read_line_fault(brief, status, entry["status"])
+		if fault:
+			missing.append(fault)
+	for name in dict.fromkeys(_REPORT_NAMED.findall(brief)):
+		places = [os.path.expanduser(name)] + [os.path.join(top, name) for top in (work, home.REPO) if top]
+		if not any(os.path.isfile(p) for p in places):
+			missing.append("no report file %s" % name)
+	if report or kept and os.path.isfile(kept):	# an empty one says nothing
+		for asked, field in REPORT_FIELDS:
+			if asked not in brief:
+				continue
+			found = [_heading_text(text, field) for text in (report, status)]	# apart: the next file is no text below a heading
+			said = None if found == [None, None] else True in found
+			if not said:
+				missing.append("no %s in the report or the status file" % field if said is None else "no text below %s" % field)
 	if missing:
 		raise KitError("agent-done %s: the brief asks for what is missing: %s. Let the agent add it, or check its work yourself and close with "
 		               "--force; for a job that did not deliver, --result bad or partial." % (a.name, "; ".join(missing)))

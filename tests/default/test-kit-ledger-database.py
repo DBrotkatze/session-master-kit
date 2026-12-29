@@ -184,7 +184,7 @@ class Database(unittest.TestCase):
 			"""The line reaches the file, then the process dies before the database commit."""
 			append(*args)
 			raise SystemExit("killed")
-		with patch.object(database, "_append", side_effect=crash):
+		with patch.object(database, "_append", side_effect=crash), patch.object(database.busy, "cut_back"):	# a dead process takes nothing back
 			with self.assertRaises(SystemExit):
 				self.write(2)
 		self.assertEqual(self.db_state().n, 1)

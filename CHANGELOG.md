@@ -8,6 +8,225 @@ All notable changes to Session Master Kit. The format follows [Keep a Changelog]
 
 Versions 1.0.0 to 9.0.0 are the numbers given retroactively to the releases before the `VERSION` file existed (9.1.0); they have no date.
 
+## 15.12.0 - 2026-12-29
+
+Upgrade: install, restart the services and the dashboard, reload open pages, start a new Claude Code session so that it loads the new mod. No state format changes and no file is rewritten, only the code search index is built again once; new fields are optional; records of 15.11.0 are read. The automatic clean-up of finished agents' folders is now off by default: to keep it, set `"work_sweep": {"enabled": true}` in `session-master-config.json` (a value already written there is kept; `sweep-work` by hand works as before). A script attached as a button needs the execute bit (not on Windows). A reply into a question with buttons needs `--ask` or `--clear-buttons`. With `reviews.prefer_codex: true` only gpt is ticked for reviews, and a review no longer falls back to another provider when Codex has no allowance: it waits (enable gpt in the Providers settings).
+
+### Added
+
+- SQLite panel: **Ask master to resolve leftovers** appears when a database is marked leftover. It posts the paths and sizes to the master inbox, once until the post is handled; the dashboard deletes nothing.
+- Token usage panel: switch **Master session only**. Chart, totals and hour table then count the master sessions only (no agents), for every provider; the panel says how many runs could not be told apart and were counted as agent.
+- Job queue: a held place (`QUEUE_HOLD=1`) is no longer ended when its machine is short of memory, and does not protect older background jobs from being ended: its work runs outside the queue, so ending the place freed no memory.
+- `cache_gb` for a queue machine: the size of its file cache (default a quarter of the disk of `work`); it is pruned before every start and when the disk is short, the least recently used files first.
+- `queue works ID MACHINE/NAME` for work on another machine.
+- `code-search.py tree NAME`: the callers of a method, or with `--down` the methods it calls, over several levels in few lines.
+- `code-search.py callers Owner.name`: the calls of that class first, uncertain ones and those of other classes in groups below.
+- `log-search.py`: search of the session logs of Claude Code, Codex and Antigravity, of agent reports and ledger answers (`said`, `failed`, `job`, `show`, `words`, `lists`, `index`), with related words; excluded projects and topics (settings `log_search`) are left out when a log is read; after a change of the setting, or when a task moves to another project later, a rebuild of the index (delete `logs.sqlite` and run `index`) removes what was stored before. With an unreadable configuration file or a setting of a wrong type nothing is indexed or shown.
+- "Use for reviews" per provider in Model Limits: reviews run only on ticked providers. It replaces `reviews.prefer_codex`.
+- The Context window panel warns when no reviewer has allowance left, with the waiting reviews and the reset times.
+- A job whose name sounds like a review and is of another kind gets a warning.
+- Attached script buttons are read back and checked; a script without the execute bit is refused.
+- **Open again** beside the dashboard's note about inactive script buttons.
+- Joint reviews at fixed times: with `batch.review` on, waiting changes start at the next full hour (setting `batch.review_every_minutes`), earlier at 8 changes, 300 KB or urgent; finished coding jobs go on the list by themselves.
+- `batch add ... --release X.Y.Z` starts the changes before a release at once.
+- A review outside the batch list needs a brief line with its reason.
+- The daily check shows individual and joint reviews and the joint share per week; each review run records its number of changes.
+- `templates/review-strict.md`: stricter rules for reviewers.
+- `queue hold ID` and `queue release ID` also work for a waiting command job. A held job starts nothing and keeps no room; released, it has its old place again.
+- Safety-net compaction (Claude Code, on by default): the master session compacts itself after 50 quiet minutes, while its one-hour prompt cache still holds the conversation, from 150,000 tokens of context. No prompt follows. Settings below "Self-compaction" in the Context window panel: `safety_net_compaction`, `safety_net_compaction_minutes` (5 to 55), `safety_net_compaction_tokens` (from 100,000, or the hard limit when that is lower). The compaction history counts its own kind, `safety-net`.
+- `master.py self-compaction --safety-net --session ID`.
+- The provider row badge, now "New recommendations", also appears for a new recommended prompt cache lifetime; `new_lifetimes` in the providers panel.
+- The Limits dialog says when the recommendations were computed, how often and from how many days, and shows the measured reason of each recommended cache lifetime.
+- The master's task loop computes the recommendations too (with `context_tuning.enabled`), so a day without a prompt is not left out.
+- "Safety-net compaction" says how many minutes before the cache ends it runs.
+- `master.py finish JOB --patch FILE [--result TEXT]`: after the install of a finished job's patch, the project's steps, `agent-done` and, with `--result`, `t-done` in one command (INSTRUCTIONS.md "Finish a job"; macOS and Linux). A run that was cut off is never repeated by itself.
+- Setting `finish_steps` (home and `projects.KEY`): the commands `finish` runs, each with a name and optionally a time limit. A sub-agent cannot change it.
+- `t-done --run-id ID`: closes the tasks only when this agent run ended as DONE, was not replaced and has exactly these tasks, checked under the ledger lock.
+- `--no-answer-needed` for `q-add`, `q-reply`, `q-reopen` and `q-write`: a confirmation or status update, shown as **For information**; it does not wait for the user. New optional ledger field `no_answer`, new `info` field in the dashboard API.
+- Trial, off by default: with `index_watch.change_reports` the index watcher leaves out a project below whose folder the system reported no change (inotify, FSEvents); every project is still indexed every `index_watch.full_seconds` (60).
+
+- Plugin `project_checks` with one setting per check: protected places, release gate (with the new command `release-review`), broken links, loose files, large files, line ends, headless browsers, rules without a `Check:` line, no install while a demo is open (PLUGINS.md 4.4.2). Off in an existing project; a new install switches on links, loose files, large files, line ends, the rule report and the demo check.
+- `templates/smk-self-compact/README.md`: how each provider compacts itself; Gemini CLI and Antigravity cannot.
+
+### Changed
+
+- One rules list, `templates/starter/docs/hard-rules.md`, numbered from 1 without gaps, the four blanks of a project at the end; `templates/hard-rules.md` is gone. New rules: protected places, no release without a yes, tests fail first and stay small. A project's own rules file keeps its numbers and is not touched.
+- `templates/compact-on-request` moved to `templates/smk-self-compact/compact-on-request`.
+- A new install switches `git_guard` on: agents only read Git.
+
+  Old numbers of the two lists (`long` = `templates/hard-rules.md`, `starter` = the list of a new project) and the new one:
+
+  | long | starter | new | | long | starter | new |
+  |---|---|---|---|---|---|---|
+  | | 1 | 1 | | 20 | 5 | 15 |
+  | 5 | 2 | 2 | | 8 | 6 | 16 |
+  | 12 | | 3 | | 25 | 13 | 17 |
+  | | 4 | 4 | | 26 | 14 | 18 |
+  | | 3 | 5 | | 3 | 8 | 19 |
+  | | 7 | 6 | | 4 | | 20 |
+  | | | 7 | | | | 21 |
+  | | | 8 | | 13 | | 22 |
+  | 17 | | 9 | | 27 | | 23 |
+  | 15 | 12 | 10 | | 9 | | 24 |
+  | 11 | | 11 | | 10 | 9 | 25 |
+  | 18 | | 12 | | 14 | | 26 |
+  | 19 | | 13 | | 22 | | 27 |
+  | 21 | | 14 | | 23 | 10 | 28 |
+  | | | | | 24 | 11 | 29 |
+
+  The blanks 1, 2, 6 and 7 of the long list are now 30 to 33.
+
+- Less repeated disk work in the services: the size of a job's work folder is read with one listing per folder, the usage chart asks the working folder once for all recorded rows, and an indexing round resolves each folder's real path from its parent's and looks at a document only after the exclusions.
+- Less work where nothing needs it: the queue counts used tokens only for a provider with its own budget, the dashboard opens an unchanged transcript and builds the two usage windows without agent runs, rewritten statistics parse the changed lines only, joins search removed names only for the report that lists them, task waits replay questions only for a wait on a question, and `refs` with several names reads each file once.
+- `refs` and `uses` read only the files that can contain the name; the answers are the same. The index has schema 4.
+- The first search in a copy of one project folder takes over only the lines of its files.
+- The hint after a broad grep names the ready command (`def`, `callers`, `tree`, `refs`) and reads the values of grep and rg options.
+- `index-use` counts no `sed -n` with line numbers as a grep, and `tree` as a search.
+- Question and task texts which hold an option of their command are refused; backticks let the word through.
+- A master text which speaks of a button on a question without working ones is refused (`--no-button-check "WHY"` overrides and is recorded).
+- A write which would leave a question with script buttons answered or closed is refused (`--ask` or `--clear-buttons`); question writes say which buttons the question has; `q-reopen` takes `--` before its text.
+- Handoffs: the note names the files and lines the successor must read, the decisions taken and the next command; the continue brief says to read only these first. An agent with under about 30k tokens of work left finishes instead of handing over, and none hands over before its limit.
+- The drift panel names each reason in words and counts them.
+- `agent-done` and `outside --apply` delete no folder at once: a closed job's temporary folder and copy wait in `.smk/waiting/` of its project and are deleted by the regular clean-up after 24 hours at the earliest, after the same checks.
+- A job closed with `--result bad|partial`, or whose status says `FAILED` or `BLOCKED`, joins nothing to the next version.
+- The hook scripts may use `curl`, always with the Python client as fallback; no other kit code or test starts it.
+- A batch review records no zero or repeated counts, asks a file or test for a dismissed miss, and `batch passed` needs the verdict of a review job which is not a coder of the batch.
+- A sub-agent is told apart from the master for every host that sends a child id; the older shell tool name has its matcher in the Antigravity and Codex templates.
+- A start condition on an approval question holds only after an approval.
+- With `in_order`, a heavy job takes the first machine of the list that can take it; the skipped machines are recorded.
+- `agent-done` asks the reading line first with its path, text below a requested heading and the named report file.
+- `docs_first` counts a search only after it has completed, and none of another agent job (new field `agent` in `sqlite-metrics.jsonl`).
+- `agent-done --run-id` accepts the run id of every registered agent, not only of external runs.
+- The queue sends a folder only when it fits on the machine's disk, cleans a short disk of the least recently used cached files and reports it once; `--only` which names last-resort machines alone always binds.
+- A text for the user to answer with exactly one real one-click answer is refused; a free-text choice does not count, nor does a letter in brackets directly behind a word, as in `file(s)`, which gets no button either. No task can newly wait for a question for information.
+- `agent_kind_efforts`: an effort may follow the weekly allowance, `{"effort": "xhigh", "below": 30, "then": "high"}`; the start line names value and reason.
+- Less repeated work: the registry of running agents and the disk panel are parsed once per change of their file, Antigravity transcripts are listed once per request, a section of a document is looked up in the matching files only, statistics rows are read line by line, `agent-mail` loads no listener.
+- Less repeated work: answers of a question, owners of ledger entries, linked and started tasks, token totals after a charge, status folders, times of the registry, write places, waiting jobs of a shared queue.
+- The ledger lock is held for a shorter time: the checks of a status, completion, answer or dependency no longer draw the lists, the charge of an agent run and the questions of an answer are worked out before the lock, an agent's end that owns no progress reads no task titles, and the lasting facts are written at most 10 at a time.
+- Windows: a process waits for a busy lock in the system instead of asking again and again. Network drives are still polled.
+- Less repeated work in queue planning, the queue charts, waiting agent jobs, status file lookup, the leftover-process watchdog and multi-task briefs.
+- macOS: the start time and the state of one process come from the kernel instead of a `ps` for each question; `ps` still gives the process table, command lines and the processes of other users.
+- macOS: the queue reads the memory level from the kernel instead of starting `sysctl`.
+- `proc-wait`, the watch over a taken-over dashboard server and the queued command after a demo react when the process ends (kqueue, pidfd, a wait on the process handle) instead of at their next look; their other checks keep their times.
+- The dashboard asks the file system once per request about each transcript, for all projects, the quota check and the token chart together.
+
+### Fixed
+
+- `feedback-ledger.py verify`: a `FAIL` line which fits two items (one name is the start of the other) fails both, so no failure is cleared by the text behind a name.
+- One-click answers: an option of which the button would show no words (`(b) !`, `(b) ; explain`) no longer counts as an answer, and `(b) Other!` is the free-text one.
+- Token usage panel: a changed row between the newest and the largest one is counted at once, not after 15 seconds.
+- Hooks: a path or command which is no valid text (half a character) is refused on every system, on Windows too.
+- Log search: excluded projects and topics stay out also behind long text, under another spelling or link of a folder, for tasks the ledger does not know yet and after a cut-off clean-up; an unreadable configuration file is an error.
+- Windows: the names of side files kept for a moved or replaced project are shorter, so that they stay within the path limit.
+- Windows: with registered projects, the code and document indexes are built again (the folder of the registry is in lower case; the refusal `index root must match the selected project` no longer appears).
+- Windows: the log search and the search for session transcripts find a project folder written in another letter case.
+- Windows without long paths: the side folder of a deeply nested folder gets a short name, so its files can be written.
+- The file cache of a queue machine grew without a size limit and could fill a disk in memory.
+- Work declared with `queue works` went on after its job was evicted, cancelled, timed out or lost; the queue ends it now. Containers are removed by their id and processes signalled only while number, start and group are the same; what cannot be told stays, with a line in the service's log.
+- A reservation whose waiting process had ended kept its place until its time limit; it is given back within a minute.
+- The SQLite panel lists every database of each project's index folder, among them the database of `log-search.py` (**Session logs**) with its query times; the file of another project stays hidden in a project's view.
+- Java: classes and methods below a qualified annotation with arguments are indexed; methods of anonymous classes are no calls; calls in field initializers are found.
+- Kotlin: base classes, type parameters, extension functions and calls of a one-line function to itself; in languages with braces a definition ends with its closing brace.
+- The word "stop" in a message or a post no longer holds agent jobs or ends a chain; use `queue hold` or the buttons of the panel.
+- The write check no longer takes the star of a Python argument list in the text of a script (`def f(a, *, b)`) for a file pattern of the settings.
+- A queue reservation whose waiting process has ended but was not reaped by its parent is given back too.
+- A queue machine without room for the folder of a job was left out for good, also after a retry; it is asked again after 10 minutes, and only a machine which may run the job counts as another one.
+- `queue release` no longer turns a redo, or the approval of another picture with a note, into the consent an agent job waits for.
+- `batch fit`, `batch run`: lines that patches add to `CHANGELOG.md` join under their version heading.
+- `batch check` checks a patch made on top of earlier changes of its batch.
+- `batch fit` no longer warns about an equal word in a file that does not use the removed name.
+- `agent_kind_efforts.<provider>.review` applies to briefed reviews.
+- A handed-over agent whose successor is registered counts as closed in `status-all`, `agent-done` and the task loop.
+- Task drift counts only real differences: no entry for a task blocked on its own working agent, for a finished run with closed tasks whose process cannot be verified, or for a missing result of a run closed more than a day ago or with `agent-done --result`.
+- The search hint names the full path of the search tool and the searched word.
+- A job which needs a whole machine keeps room only against the jobs behind it in the order. A job put first (`queue first`, a higher priority) starts in a free place beside it, a background job too, also while the machine drains for it.
+- A test of the queue's agent rows ran a signal at a process which was not its child and failed under the signal guard of the test boxes.
+- A link named like a report or patch keeps the temporary folder. A file written late into a closed job's folder is no longer deleted. The lock file of a copy is never removed.
+- `job-patch`: executable bits of group and others and of `base/` are checked, as is the mode a patch gives a new file; an incomplete record is refused; a record which cannot be saved leaves the former patch; only the checked bytes are accepted and joined; long names work; the umask is kept; a replaced run writes nothing.
+- A patch made again under a name which differs in case only is joined.
+- Similar questions: lists still without embeddings are asked again after a pause; a late refresh no longer replaces newer scores; a damaged row is made again.
+- The test against phone widths sees viewport objects, short loop variables and loops over several lines.
+- A reopened chat question without an answer record gets one; a task text set on an imported task is kept.
+- The queue refuses to release an agent job of another installation.
+- The topics of a question are read without loading every thread.
+- A queued hook call keeps the project folder.
+- A task link keeps the first request.
+- A batch install checks and applies under one lock of the target.
+- A missing model of the helper answers with the same short error on every provider.
+- The agent work folder pattern no longer matches a script file.
+- The unread inbox notice checks the master session again under its lock.
+- git is started only by the git modules of the kit.
+- The refusal texts name what to do.
+- `coverage.sh`, `test-kit-linux.sh` and `ci-local-windows.py` say SKIP or FAIL plainly when their tool is missing.
+- The write check of an agent no longer refuses a command that only names a master-only module or the git setting (a list of tests, a report, a text that Python code only edits); importing, loading, running, changing and calling them stays refused.
+- The write check no longer ends with an error on a `cp` to a relative path in a folder that cannot be told.
+- Copies and loops inside the own work folder and quoted search patterns are no longer refused.
+- An agent's run no longer starts the shared index watcher of its state folder; an install restarts a running watcher of the project, also when the caller uses another state folder, leaves one stopped by hand as it is, and says what became of it when it cannot.
+- A state file that could not be read is not overwritten until it has been read again, also when the same write is repeated.
+- One script run with a damaged record or a report that fails does not hold up the reports of the other runs.
+- `api.sqlite`: the connection of a thread is closed when the thread ends, with an unfinished write.
+- A sub-agent's Python script is no longer refused as a settings change for a `*` in an operator context, a comment, a regular expression class or a patch marker line.
+- A `for` loop over plain words which only reads a settings file counts as a read.
+- Line counts of a patch: files with the same or a nested base name get their own counts.
+- The reread guard sees a second change of a file within one second.
+- The file lock check looks up the session process only for a claimed file.
+- Clean-up keeps a work folder whose process record or lease cannot be read. The archive refuses a second report of the same name in a month and adds no rows twice after a failed rewrite. A log which its writer replaced is not cut.
+- Batches: a change which fits only on top of a removed one leaves the batch with it; fault numbers are never given twice; the install puts in exactly the checked bytes and stops at a conflict.
+- `copy-refresh` and `merge-patches` look at the permission bits too; `kit-restore` stops at an unfinished install; an installed file with a kept size and time is compared by its content.
+- `heavy run` starts only when its slot is saved.
+- Claude: a sub-agent whose end notice was written before it was asked for is shown as done; notices of a replaced transcript do not count; a damaged token count no longer stops the quota check; a refresh looks for a newer status line reading right before it saves; a transcript or log which grew and whose last read line is another one now is read again from the start.
+- Gemini: usage figures which are no number are ignored; a transcript which could not be read once is read again for its sub-agents.
+- A saved or asked-for compaction with an invalid time no longer stops the Context window panel.
+- Self-compaction: a request by the marker ends with the session.
+- Codex: the hook example also covers the tool name `shell_command`.
+- A finished run whose launcher died before it could put the change on the list of joint reviews is put there by the next start of the job.
+- Transcript discovery sees a rewritten file of the same size, and a longer folder name after a match at the end of the text; each project's cache file gets its own entries only.
+- `brief` keeps a review limit named in the brief. Hook arguments which are no JSON object count as none. A setting which stands twice in the settings file is changed at the place that counts.
+- Plugins: `api.sqlite` gives each thread its own connection; overlapping actions restore the output streams; the depth of `api.emit` counts per thread; a plugin folder may have brackets in its name.
+- A ledger write that fails after its line was appended takes the line back before other readers are let in, whatever the error is; a line is never cut once its commit went through.
+- `ledger-copies --restore` refuses parts of a revision which contradict each other or the whole line.
+- `feedback-ledger.py`: a failed read under the lock no longer lets older data replace newer; two commands which find the same new item keep both changes; `verify` passes no item after a failed check whose output names none of them, and reads names in folders with spaces, commas or `.json` in their name.
+- A failed read of the process registry or of the service records is never followed by a write of the empty result.
+- Question details and task waits follow merged and superseded questions; `v_questions` shows a merged question as closed; `ledger-stats` counts a question as closed when it was closed.
+- An author message longer than one output is printed in parts and counts as shown after the last one.
+- Damaged inbox posts, a shortened list of ended agents, a new master during a service check, two agents of the same name in two installations and two leases of one millisecond are handled.
+- Shared queue: a stop before the grant reaches the other machine, `status` shows the real order during a reservation, `--host=NAME` and `--until-pid=N` are accepted.
+- A log cut by its size limit keeps what the script writes meanwhile; `caffeine` status checks that the process runs; the handover age keeps its time limit in folders without files; a configuration emptied on disk counts as changed.
+- Usage and quota: unreadable statistics no longer count as 100 % left; model summaries, estimate caches, supplemental usage and cached-only checks corrected.
+- Work folder cleanup keeps a folder it could not scan completely or whose copies registry is unreadable; system optimisations and todo-open corrected.
+- Readers and search: fences, keys, lists, quotes and tags; literal "_" and "%" in names; index watcher clean-up.
+- Dashboard: unread counts, task figures after a refresh, transcripts read in part, hook retries, failed thread starts, replaced ledgers.
+- Queue: an older update no longer removes or brings back the note a waiting client reads; a confirmed start drops the "not confirmed" reason; a change of the metrics settings alone is published; the plan no longer changes the stored jobs; a queued agent job gets all its task numbers.
+- A replaced status file is read again; collecting a report never replaces one written meanwhile; a status file moved during a check no longer stops the check or a batch close; `close-status --all` refuses a non-finite `--min-hours` and counts only files it closed.
+- Workflow usage that could not be read is asked again, and the read budget is a limit; a refused half of an overrun review is queued at the next settlement; one half-context reminder per crossing.
+- The facts cache keeps its limit in memory; a too deeply nested statistics line is skipped; the last moment of a five-minute step is counted; `queue next --task ,` is a usage error.
+- macOS: an input/output error of the full disk flush is reported instead of being hidden by the weaker `fsync`; that one is used only where the file system has no full flush.
+- Two processes which write the same `q-message` at once save it once; the second is refused.
+- The queue's look at a provider's saved figures no longer switches the live checks of other threads off.
+- One missing row of the process table no longer marks a running process as ended in `proc-wait`, at a claim or when reports are closed.
+- A stop of a process tree, the last signal to a queue job's group and `shared-queue.py hold --until-pid` no longer follow a process number to the next process that gets it; a zombie no longer keeps such a hold.
+- Windows: a process that ended with exit code 259 no longer counts as running.
+- A transcript replaced by another file of the same size and time is read again.
+- A question about process number 0 no longer answers with another process where `ps` gives the table.
+- A task waits for the answer to the latest request: neither an earlier answer nor a word of the user about a message for information releases it.
+- An approval counts only when the decision or the whole text of the answer approves; a text which only begins with "Approved" does not.
+- A question changed into information closes by itself after the full time from that change, not from the day it was asked.
+- A damaged record of what a session was shown shows the user's message again from its start and stops no command.
+- A ledger write that a full disk cut short and that could not be taken back says "nothing was saved" when only a part of the line is there.
+- Session statistics saved under an older name of a neighbouring transcript folder are replaced, not counted twice; transcripts of one name from two providers keep a row each.
+- One save can change the hard limit and the safety-net size together.
+- The provider which is the last one for reviews cannot be switched off.
+- The number of waiting reviews counts jobs recorded before the review mark in any spelling; a reset time behind the year 9999 no longer stops the Context window panel.
+- The SQLite panel lists an index folder on another Windows drive.
+- A list of similar questions keeps the entries of a run which read later events. The watcher of the question search reads a ledger line which was unfinished at its first look.
+
+### Tests
+
+- The kit's tests cannot change a database or state file of the kit outside the folder made for the test, nor open a database there; links are judged by their target, and plain Python children are guarded too (not with `-I`, `-E` or `-S` unless they import the kit).
+- New tests of these faults, of the programs the kit starts, of the CI list, of the offline page, of skipped harnesses and of the refusal texts. The check of the started programs runs with the integration tests.
+- Fixed a test that depended on a second boundary.
+- The release line check accepts `## X.Y.Z - unreleased` above the first release when X.Y.Z is higher than `VERSION`.
+
 ## 15.11.0 - 2026-12-28
 
 Upgrade: install, restart the services and the dashboard, reload open pages. Records of 15.10.0 are read, settings and saved layouts stay, no state format changes. A script or plugin of yours which runs `master.py ci-timings-import`, reads a removed dashboard field or calls `platform_compat.worker_command`, `suspend_worker` or `pid_is_keepawake` must drop that use.

@@ -1,5 +1,6 @@
 """Transcripts: provider formats, project fit, tail readers and the parsing of a record."""
 import json
+import os
 import re
 
 from smk.base import timefmt
@@ -15,6 +16,15 @@ def provider_of_format(fmt):
 	return next((p for p in providers() if p.DEFAULT_TRANSCRIPT), None)
 
 
+# path -> ((file stamp, provider order), format) of the files whose records named their format: not opened again while unchanged
+_FORMATS = {}
+_FORMATS_MOST = 4096
+
+
+def _stamp(st):
+	return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+
+
 def detect_transcript_format(path):
 	"""Sniff the transcript file format: the format name a provider recognises in the file, else the default transcript format."""
 	provs = sorted(providers(), key=lambda p: p.SNIFF_PRIORITY)
@@ -22,7 +32,12 @@ def detect_transcript_format(path):
 		fmt = p.sniff_path(path)
 		if fmt:
 			return fmt
+	order = tuple(map(id, provs))
 	try:
+		stamp = _stamp(os.stat(path))
+		kept = _FORMATS.get(path)
+		if kept is not None and kept[0] == (stamp, order):
+			return kept[1]
 		with open(path, encoding="utf-8", errors="replace") as f:
 			for _ in range(10):
 				line = f.readline()
@@ -37,6 +52,10 @@ def detect_transcript_format(path):
 				for p in provs:
 					fmt = p.sniff_record(r)
 					if fmt:
+						if _stamp(os.fstat(f.fileno())) == stamp:
+							if len(_FORMATS) >= _FORMATS_MOST:
+								_FORMATS.clear()
+							_FORMATS[path] = ((stamp, order), fmt)
 						return fmt
 	except Exception:
 		pass
@@ -116,7 +135,7 @@ def has_session_prefix(key):
 
 def is_session_key(key, session_id):
 	"""True when the transcript key KEY belongs to the session SESSION_ID: equal, or a prefixed key that ends in "-<session id>"."""
-	return bool(session_id) and (key == session_id or (has_session_prefix(key) and key.endswith("-" + session_id)))
+	return bool(session_id) and (key == session_id or (key.endswith(f"-{session_id}") and has_session_prefix(key)))
 
 
 def _inclusive_input(inp, cached):

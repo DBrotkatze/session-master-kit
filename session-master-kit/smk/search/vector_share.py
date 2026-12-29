@@ -40,7 +40,7 @@ def _settings(key, project, config, rag, projects):
 	if projects:
 		folder, own = projects.folder(key), projects.search_config(key)
 	private = (projects.rows[key] if projects and key != "home" else config).get("private")
-	if private not in (None, False):	# a mistyped value keeps the project private
+	if private is not None and private is not False:	# a mistyped value keeps the project private
 		raise KitError("project %s is private: nothing of it is exported" % key, code=2)
 	return folder, paths.indexes(folder, own, rag, projects, key)
 

@@ -398,6 +398,29 @@ written = facts.collect(ST, owner)
 print('NAPS', written, naps.count(facts.YIELD))""")
 ok("NAPS (10, False) 2" in out, "a pause between two portions, none after the last", out)
 
+p.write("compactions.jsonl", *[{"event": "pre", "ts": OLD + 370 + i} for i in range(23)], mode="a")
+rc, out = p.run(py="""holds, names = [], []
+locked, publish, ident, real = facts._locked, revisions.publish, facts._ident, facts._round
+def hold(fn):
+	holds.append(0)
+	return locked(fn)
+def write(*a, **k):
+	holds[-1] += 1
+	return publish(*a, **k)
+def named(kind, fact):
+	names.append(kind)
+	return ident(kind, fact)
+def round_(*a):
+	facts._ident = named
+	try:
+		return real(*a)
+	finally:
+		facts._ident = ident
+facts._locked, revisions.publish, facts._round = hold, write, round_
+print('HOLDS', facts.collect(ST, owner), holds, len(names))""")
+ok("HOLDS (23, False) [0, 10, 10, 3] " in out, "at most ten facts under one hold of the lock", out)
+ok(int(out.split()[-1]) < 60, "a chunk does not look at the facts of the ones before it again", out)
+
 # ---- the loop: interval, news ----
 p.write("compactions.jsonl", *[{"event": "pre", "ts": OLD + 400 + i} for i in range(3)], mode="a")
 rc, out = p.run(py="""facts.CHUNK, facts.BUDGET = 1, 0

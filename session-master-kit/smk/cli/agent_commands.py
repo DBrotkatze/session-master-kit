@@ -111,6 +111,12 @@ def cmd_agent_done(name, a):
 	job_done.finish(a[0])
 
 
+def cmd_finish(name, a):
+	"""finish JOB --patch FILE [--result TEXT]: after the install: the project's steps, agent-done and, with --result, t-done."""
+	from smk.cli import finish
+	return None if finish.run(a) else table.NO_MATCH
+
+
 def cmd_models(name, a):
 	"""models [--kind K] [--json]: agent results by provider, model and kind."""
 	kind = options._opt(a, "--kind")
@@ -141,7 +147,7 @@ def one_wait(pids, path, pattern, limit, every=1.0):
 	"""Block until one of PIDS ends, a line of the file PATH matches PATTERN, or LIMIT seconds pass; print one line.
 	-> 0 ended or matched, 3 time limit. Reads only: the registry is not touched. The file may appear later or be rewritten."""
 	started = time.monotonic()
-	offset, identity = 0, None
+	offset, identity, ends = 0, None, PC.EndWatch()
 	while True:
 		# The process first, the file second: a last line written just before the end is still seen.
 		ended = next((p for p in pids if PC.pid_alive(p) is False or PC.pid_zombie(p)), None)
@@ -168,7 +174,7 @@ def one_wait(pids, path, pattern, limit, every=1.0):
 		if waited >= limit:
 			print("WAIT: time limit of %g s reached, nothing happened yet" % limit)
 			return 3
-		time.sleep(min(every, limit - waited))
+		ends.wait(pids, min(every, limit - waited))
 
 
 def cmd_close_status(name, args):

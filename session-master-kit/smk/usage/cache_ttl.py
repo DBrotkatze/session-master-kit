@@ -184,11 +184,13 @@ def view(P, state, config, project, provider, role, doc, compact_config):
 	"""Return the cache lifetime of ROLE of the provider id PROVIDER for the CLI and the dashboard.
 
 	{"offered" (the kit can set it), "in_use" (the value in the settings file, None = the host's default), "chosen", "recommended",
-	"reason", "note" (how to set it, or why not)}; DOC is the tuning document."""
+	"reason", "why" (the measured costs in one short line, "" without a measurement), "note" (how to set it, or why not)}; DOC is the
+	tuning document."""
 	prov = P.get_provider(provider)
 	offered = role in prov.CACHE_TTL_KEYS
 	e = (((doc or {}).get("cache") or {}).get(provider) or {}).get(role)
-	out = {"offered": offered, "in_use": None, "chosen": None, "recommended": prov.CACHE_TTL_RECOMMENDED, "reason": "", "note": prov.CACHE_TTL_NOTE}
+	out = {"offered": offered, "in_use": None, "chosen": None, "recommended": prov.CACHE_TTL_RECOMMENDED, "reason": "", "why": "",
+	       "note": prov.CACHE_TTL_NOTE}
 	if offered:
 		out["in_use"] = prov.held_setting(settings_path(project, config, prov, compact_config), prov.CACHE_TTL_KEYS[role])
 		out["chosen"] = chosen(P, state, config, provider, role)
@@ -198,6 +200,7 @@ def view(P, state, config, project, provider, role, doc, compact_config):
 		if e["measured"]:
 			out["reason"] += "; %d pause(s) of 5 to 60 minutes, %s tokens to re-use: cache writes of %d session(s) cost $%.2f with 5m, $%.2f with 1h" % (
 				e["pauses"], format(e["reused"], ","), e["measured"], e["usd_5m"], e["usd_1h"])
+			out["why"] = "Cache writes cost $%.2f with 5m, $%.2f with 1h; %d pause(s) of 5 to 60 minutes" % (e["usd_5m"], e["usd_1h"], e["pauses"])
 		else:
 			out["reason"] += "; no session with recorded pauses and a price yet"
 	elif offered:

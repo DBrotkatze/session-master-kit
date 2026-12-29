@@ -172,9 +172,7 @@ def retune_if_stale(now=None):
 	"""Recompute the cached tuning recommendation when it is stale (cheap stat calls otherwise). Recommend only: no limit and no
 	host setting is written here. Returns the new tuning document, or None when nothing was recomputed. Never raises."""
 	try:
-		if not T.tune_config(_FULL_CFG)["enabled"] or not T.is_stale(STATE, _FULL_CFG, now=now):
-			return None
-		return T.run_tune(STATE, _FULL_CFG, P, now=now)
+		return T.retune_if_stale(STATE, _FULL_CFG, P, now=now)
 	except Exception:
 		return None
 
@@ -532,6 +530,8 @@ def unread_inbox_notice(session_id=None):
 	try:
 		sf = P.PC.state_files()
 		with sf.locked(os.path.join(STATE, "master.json"), sf.HOOK_WAIT, suffix=".flock"):
+			if not _is_master_session(session_id):	# a handoff may have come before the guard
+				return None
 			if os.path.exists(inbox_path + ".pending"):
 				return "MASTER INBOX: run `master.py inbox` to finish archive recovery and check unread posts."
 			sf.heal_inbox(inbox_path)	# a cursor past the last row: all unread again
@@ -603,7 +603,7 @@ def shared_rag_notice():
 		return None
 	return (
 		f"SHARED SQLITE RAG ({', '.join(dbs)}): query `python3 -I session-master-kit/doc-search.py q|section` "
-		f"and `code-search.py q|def|outline|callers` before reading large docs/code; after editing docs or source files, "
+		f"and `code-search.py q|def|refs|outline|callers|tree` before reading large docs/code; after editing docs or source files, "
 		f"re-index with `doc-search.py index` / `code-search.py index` so all agents share fresh references."
 	)
 

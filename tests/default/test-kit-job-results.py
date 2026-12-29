@@ -58,7 +58,7 @@ class JobResults(unittest.TestCase):
 	def config(self, **settings):
 		"""Write result settings and fixture cleanup paths to the kit configuration."""
 		self.config_path.write_text(json.dumps({"tooling": {"agent_cache_dir": str(self.work), "status_dir": str(self.status)},
-		                                       "work_sweep": {"grace_hours": 0}, "results": settings}), encoding="utf-8")
+		                                       "work_sweep": {"enabled": True, "grace_hours": 0}, "results": settings}), encoding="utf-8")
 
 	def call(self, *args, code=0, write_error=None):
 		"""Run a fixture CLI command, optionally inject a write error and check its exit status."""

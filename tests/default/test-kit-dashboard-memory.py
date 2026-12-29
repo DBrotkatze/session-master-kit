@@ -55,6 +55,8 @@ def test_new_transcript_is_not_held_whole():
 	path = os.path.join(F.TMP, "large.jsonl")
 	other = json.dumps({"type": "user", "text": "x" * 4000}) + "\n"
 	with open(path, "w", encoding="utf-8", newline="\n") as f:
+		start = json.dumps({"type": "user", "text": ""}) + "\n"	# the first request lies across the end of the first block read
+		f.write(start.replace('""', '"%s"' % ("x" * (rows._READ_BLOCK - len(start) - 50))))
 		for number in range(100):
 			f.write(usage_line(number) + other * 60)
 		f.write(json.dumps({"type": "user", "text": "y" * (3 * MB)}) + "\n" + usage_line(100) + usage_line(101)[:30])

@@ -8,6 +8,7 @@ import time
 
 from smk.base import platform_compat as PC
 from smk.base.errors import KitError
+from smk.project import settings
 from smk.session import home
 
 FAULTS = "faults.md"
@@ -24,6 +25,8 @@ SIZES = re.compile(r"(?m)^CHANGE SIZES: (\{.*\})[ \t]*\r?$")
 MARKER = re.compile(r"(?m)^JOINT REVIEW: batch (\S+); changes: (.+?)[ \t]*\r?$")
 ORDER_PATH = re.compile(r"""[^\s"'`()|]*batch-[^\s"'`()|/\\]+[/\\]review(?:-[\w-]+)?\.md""")
 FINDING = re.compile(r"(?m)^(?:[^|\n#]+\|){3}[^\n]*$")
+SINGLE = re.compile(r"(?m)^[ \t]*SINGLE REVIEW:[ \t]*(?![<\s])[^\n]*[^\W\d_]{3}")
+PRE_RELEASE = re.compile(r"(?m)^[ \t]*PRE-RELEASE REVIEW:[ \t]*\d+\.\d+\.\d+(?!\w|\.\d)")
 PLACE = re.compile(r"\b[\w./-]+\.[A-Za-z]{1,5}:\d+\b")
 
 
@@ -60,20 +63,19 @@ def reminder(faults, context, limit, now=None):
 	faults, now = Path(faults), time.time() if now is None else now
 	state = faults.with_name("faults.state")
 	count = len(entries(faults))
-	try:
-		seen = json.loads(state.read_text(encoding="utf-8"))
-	except (OSError, ValueError):
-		seen = None
 	due = None
-	if not seen or count > seen["count"]:
-		seen = {"count": count, "time": now, "context": context}
-	elif now - seen["time"] >= QUIET_SECONDS:
-		due = "%d minutes" % ((now - seen["time"]) // 60)
-	elif limit and seen["context"] < limit / 2 <= context:
-		due = "half of your context"
-	if due:
-		seen = {"count": count, "time": now, "context": context}
-	PC.state_files().update_json(str(state), lambda _: seen)
+
+	def change(seen):
+		nonlocal due
+		fresh = {"count": count, "time": now, "context": context}
+		if not seen or count > seen["count"]:
+			return fresh
+		if now - seen["time"] >= QUIET_SECONDS:
+			due = "%d minutes" % ((now - seen["time"]) // 60)
+		elif limit and seen["context"] < limit / 2 <= context:
+			due = "half of your context"
+		return fresh if due else seen
+	PC.state_files().update_json(str(state), change)
 	return ("REVIEW: no new line in %s since %s. Write every fault you know of now, one line each, before you read on; none yet: "
 	        "add `no fault so far` with what you have read." % (faults, due)) if due else None
 
@@ -85,10 +87,14 @@ def compaction_text():
 	        "pass; still finish the report." % path) if path else None
 
 
+def _findings(text):
+	"""The finding lines `JOB | kind | PLACE | what` of the report TEXT."""
+	return [line for line in FINDING.findall(text) if not set(line) <= set("|-: ") and not line.lstrip().startswith("|")]
+
+
 def reports_faults(text):
 	"""True when the report TEXT names faults: `GATE: FAIL`, a finding line `JOB | kind | PLACE | what`, or a file:line."""
-	return bool(re.search(r"\bGATE: FAIL\b", text) or PLACE.search(text)
-	            or any(not set(line) <= set("|-: ") and not line.lstrip().startswith("|") for line in FINDING.findall(text)))
+	return bool(re.search(r"\bGATE: FAIL\b", text) or PLACE.search(text) or _findings(text))
 
 
 def verdict(overrun, report, faults):
@@ -97,10 +103,15 @@ def verdict(overrun, report, faults):
 	state, why = overrun
 	if state in ("compacted", "limit"):
 		return "overrun", why
-	if reports_faults(report) and not entries(faults):
+	said = entries(faults)
+	if re.search(r"\bGATE: FAIL\b", report) or _findings(report):	# a failed review: the placeholder of an empty file is no fault
+		said = [line for line in said if not line.lstrip(" -*`>\t").lower().startswith("no fault")]
+	if reports_faults(report) and not said:
 		return "faults.md missing", "the report names faults and faults.md holds none"
 	if state != "clean":
 		return "unknown", why
+	if not report.strip():
+		return "unknown", "it left no report"
 	return "ok", ""
 
 
@@ -109,14 +120,14 @@ def verdict(overrun, report, faults):
 def joint(brief):
 	"""Return (batch number, [changes], order file or None) of the joint review the BRIEF is for, else None."""
 	found = MARKER.search(brief)
-	if found:
+	if found and found[2].split():
 		return found[1], found[2].split(), None
 	for path in ORDER_PATH.findall(brief):
 		try:
 			found = MARKER.search(Path(os.path.expanduser(path)).read_text(encoding="utf-8"))
 		except (OSError, UnicodeDecodeError):
 			continue
-		if found:
+		if found and found[2].split():
 			return found[1], found[2].split(), path
 	return None
 
@@ -139,6 +150,19 @@ def halves(changes, weights, related):
 	for unit in sorted(units, key=lambda u: -sum(weights.get(n, 1) for n in u)):
 		min(parts, key=lambda p: (sum(weights.get(n, 1) for n in p), len(p))).extend(unit)
 	return [sorted(part, key=changes.index) for part in parts if part]
+
+
+def single_refusal(key, brief):
+	"""Why a review with the BRIEF may not start in project KEY: with joint reviews on, one outside the batch list needs a reason."""
+	if home.PROJECTS and key != "home":	# as upkeep.batch.setting, which is above this layer
+		on = settings.own("batch.review", key, home.PROJECTS.rows[key])
+	else:
+		on = settings.checked("batch.review", (home.CONFIG.get("batch") or {}).get("review"))
+	if not on or joint(brief) or SINGLE.search(brief) or PRE_RELEASE.search(brief):
+		return ""
+	return ("batch.review: changes are reviewed together. Put the change on the list (`master.py batch add JOB`) and review it with "
+	        "`master.py batch review N`; a review of one change outside the list needs the brief line `SINGLE REVIEW: <reason>`, one "
+	        "before a release `PRE-RELEASE REVIEW: X.Y.Z`")
 
 
 def part_text(text, changes, keep):
@@ -211,7 +235,7 @@ def record(row):
 		rows = doc.setdefault("runs", [])
 		if row.get("repeat") and any(r.get("repeat") and r.get("batch") == row.get("batch") and r.get("changes") == row.get("changes") for r in rows):
 			fresh[0] = False
-			row["repeat"] = []
+			row["repeat"] = row["refused"] = []
 		rows.append(row)
 		return doc
 	os.makedirs(home.STATE, exist_ok=True)
@@ -228,6 +252,15 @@ def refusal(number, jobs):
 	bad = ["%s: %s (%s), job %s" % (job, latest[job]["verdict"], latest[job]["why"], latest[job]["job"])
 	       for job in jobs if job in latest and latest[job]["verdict"] != "ok"]
 	return "; ".join(bad)
+
+
+def unproven(number, jobs):
+	"""The changes of JOBS for which batch NUMBER has no verdict that counts from a review job other than the coders of JOBS; the latest one of each counts, a GATE: FAIL never."""
+	latest = {}
+	for row in results():
+		if row.get("batch") == number:
+			latest.update((job, row) for job in row.get("changes") or ())
+	return [job for job in jobs if job not in latest or latest[job]["verdict"] != "ok" or latest[job].get("gate") == "FAIL" or latest[job]["job"] in jobs]
 
 
 def void(paths, why):
@@ -254,6 +287,8 @@ def settle(*, job, run, brief, work, tasks, provider, model, overrun, status_pat
 	if found:
 		row.update(batch=found[0], changes=found[1])
 	if name == "ok":
+		if re.search(r"\bGATE: FAIL\b", report):	# a valid review which passes nothing
+			row["gate"] = "FAIL"
 		record(row)
 		return ""
 	void(reports + ([Path(status_path)] if status_path and os.path.isfile(status_path) else []), name + ": " + why)
@@ -274,15 +309,46 @@ def settle(*, job, run, brief, work, tasks, provider, model, overrun, status_pat
 		return message + " The automatic repeat is off (reviews.repeat_on_overrun)."
 	parts = halves(changes, weights, related)
 	names = ["%s-%s" % (job, "ab"[i]) for i in range(len(parts))]
-	row["repeat"] = names
-	if not record(row):
-		return message + " Its repeat was queued before."
+	row.update(repeat=names, refused=list(names))	# a part leaves this list once the queue has it: whatever stops this, the next settlement goes on
+	os.makedirs(home.STATE, exist_ok=True)
 	folder = os.path.join(home.STATE, "review-briefs")
-	for part, new in zip(parts, names):
-		path = part_brief(brief, order, job, new, changes, part, folder)
-		problem = queue(new, path)
-		message += " Part %s (%s): %s." % (new, " ".join(part), "not queued (%s), brief %s" % (problem, path) if problem else "queued")
+	os.makedirs(folder, exist_ok=True)
+	with open(os.path.join(folder, "batch-%s.lock" % re.sub(r"\W", "_", str(number))), "a+") as guard:	# one lock per batch: another batch never waits
+		if not PC.lock_ex(guard, 5):
+			record(row)
+			return message + " Another settlement queues its repeat."
+		names, left = (names, names) if record(row) else _pending(found)	# recorded before, perhaps by another review job: its parts go on
+		if not left:
+			return message + " Its repeat was queued before."
+		for part, new in zip(parts, names):
+			if new not in left:
+				continue
+			path = part_brief(brief, order, job, new, changes, part, folder)
+			problem = queue(new, path)
+			if not problem or problem.endswith("is in the queue already"):
+				problem = ""
+				_queued(found, names, new)
+			message += " Part %s (%s): %s." % (new, " ".join(part), "not queued (%s), brief %s" % (problem, path) if problem else "queued")
 	return message
+
+
+def _pending(found):
+	"""(names, those which the queue does not have yet) of the parts of the recorded repeat of the joint review FOUND."""
+	for row in results():
+		if row.get("repeat") and row.get("batch") == found[0] and row.get("changes") == found[1]:
+			return row["repeat"], [n for n in row.get("refused") or () if n in row["repeat"]]
+	return [], []
+
+
+def _queued(found, names, name):
+	"""Take the part NAME, which the queue has now, off the open ones of the recorded repeat NAMES of the joint review FOUND."""
+	def change(doc):
+		for row in doc.get("runs", []):
+			if row.get("repeat") == names and row.get("batch") == found[0] and row.get("changes") == found[1]:
+				row["refused"] = [n for n in row.get("refused") or () if n != name]
+				return doc
+		return None
+	PC.state_files().update_json(results_path(), change)
 
 
 def _kb(size):

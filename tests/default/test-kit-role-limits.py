@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """One hard context limit per provider and role (master, sub-agent, research), the host settings derived from it and the
 mandatory limit of top/deep jobs."""
+import contextlib
+import io
 import json
 import os
 from pathlib import Path
@@ -336,29 +338,94 @@ class CodexWiderWindow(unittest.TestCase):
 			self.assertEqual(owner.model_window_limits("gpt-6.3-astra"), (300000, 9000000))
 
 
-class ReviewProvider(unittest.TestCase):
-	"""`reviews.prefer_codex`: off unless set, and only while Codex can run and has allowance."""
+class Reviewers(unittest.TestCase):
+	"""The "Use for reviews" ticks: who may review, and which reviewer a job without --provider gets."""
 
-	def chosen(self, config, installed=True, refusal=None):
-		"""Return the preferred provider under CONFIG."""
+	def setUp(self):
 		tkit.load_path("kit_master", str(KIT / "master.py"))
-		from smk.agents import launch
-		gpt = P.get_provider("gpt")
-		with mock.patch.object(launch.home, "CONFIG", config, create=True), \
-		     mock.patch.object(launch.home, "P", P, create=True), \
-		     mock.patch.object(gpt, "agent_executable", return_value="codex" if installed else None), \
-		     mock.patch.object(launch, "check_quota", side_effect=refusal):
-			return launch.review_provider()
+		from smk.agents import launch, reviewers
+		self.launch, self.reviewers = launch, reviewers
+		self.settings = {"enabled_providers": ["claude", "gpt"], "follow_master_only": False}
+		self.config = {}
+		from smk.session import home
+		for target, name, value in ((home, "CONFIG", self.config), (home, "P", P), (home, "STATE", tempfile.gettempdir()),
+		                            (reviewers, "_settings", lambda: self.settings)):
+			patcher = mock.patch.object(target, name, value, create=True)
+			patcher.start()
+			self.addCleanup(patcher.stop)
 
-	def test_setting_allowance_and_installation(self):
-		"""Each condition alone takes the preference away."""
-		on = {"reviews": {"prefer_codex": True}}
-		self.assertEqual(self.chosen(on), "gpt")
-		for config in ({}, {"reviews": {"prefer_codex": False}}, {"reviews": "gpt"}):
-			self.assertIsNone(self.chosen(config))
-		self.assertIsNone(self.chosen(on, installed=False))
-		from smk.agents import launch
-		self.assertIsNone(self.chosen(on, refusal=launch.QuotaRefused("gpt quota 1% remaining, launch refused")))
+	def tick(self, **values):
+		self.settings["provider_rules"] = {name: {"use_for_reviews": value} for name, value in values.items()}
+
+	def test_nothing_set_restricts_nothing(self):
+		"""Every provider ticked: no restriction, also for a provider that is off."""
+		self.assertIsNone(self.reviewers.reviewers())
+		self.reviewers.check("review", "gemini")
+
+	def test_older_setting_ticks_only_gpt_until_a_tick_is_saved(self):
+		self.config["reviews"] = {"prefer_codex": True}
+		self.assertEqual(self.reviewers.reviewers(), ["gpt"])
+		self.tick(claude=True)
+		self.assertEqual(self.reviewers.reviewers(), ["claude", "gpt"])
+
+	def test_only_ticked_and_enabled_providers_review(self):
+		self.tick(claude=False)
+		self.assertEqual(self.reviewers.reviewers(), ["gpt"])
+		self.reviewers.check("code", "claude")
+		for kind in ("review", "code,review"):
+			with self.assertRaisesRegex(ValueError, "Use for reviews.*gpt; claude is not ticked"):
+				self.reviewers.check(kind, "claude")
+		with self.assertRaisesRegex(ValueError, "gemini is off in the Providers settings"):
+			self.reviewers.check("review", "gemini")
+
+	def test_a_model_of_another_provider_is_refused(self):
+		self.tick(claude=False)
+		with self.assertRaisesRegex(ValueError, "model claude-sonnet-5-6"):
+			self.reviewers.check("review", "gpt", "claude-sonnet-5-6")
+		self.reviewers.check("review", "gpt", "gpt-6.3-astra")
+
+	def test_following_the_master_disables_the_other_ticks(self):
+		self.settings.update(follow_master_only=True)
+		self.tick(claude=False)
+		from smk.session import master_lock
+		with mock.patch.object(master_lock, "read_lock", return_value={"provider": "claude"}):
+			self.assertEqual(self.reviewers.reviewers(), [])
+			with self.assertRaisesRegex(ValueError, "no provider ticked"):
+				self.reviewers.check("review", "claude")
+
+	def pick(self, left, installed=("claude", "gpt"), **kw):
+		"""pick() with the remaining allowance LEFT {provider: percent or an exception}."""
+		def quota(name):
+			if isinstance(left[name], Exception):
+				raise left[name]
+			return {"status": "ok", "remaining_pct": left[name]}
+		patches = [mock.patch.object(self.launch, "check_quota", quota)]
+		patches += [mock.patch.object(P.get_provider(n), "agent_executable", return_value=n if n in installed else None) for n in ("claude", "gpt")]
+		for patcher in patches:
+			patcher.start()
+		try:
+			return self.reviewers.pick(**kw)
+		finally:
+			for patcher in patches:
+				patcher.stop()
+
+	def test_the_reviewer_with_allowance_is_picked_else_the_review_waits(self):
+		self.tick(gemini=False, kimi=False)
+		out = self.launch.QuotaRefused("used up")
+		self.assertEqual(self.pick({"claude": 20, "gpt": 90}), "gpt")
+		self.assertEqual(self.pick({"claude": 20, "gpt": out}), "claude")
+		self.assertEqual(self.pick({"claude": 20, "gpt": 90}, installed=("claude",)), "claude")
+		self.tick(claude=False)
+		with self.assertRaisesRegex(self.launch.QuotaRefused, "review waits.*gpt: used up"):
+			self.pick({"gpt": out})
+		self.assertEqual(self.pick({"gpt": out}, strict=False), "gpt")
+
+	def test_a_name_that_sounds_like_a_review_is_warned_about(self):
+		for job, kind, warned in (("t1-re-review-x", "code", True), ("t1-gate", None, True), ("t1-gate", "code,review", False),
+		                          ("t1-gateway", "code", False), ("T1-Audit-2", "fix", True)):
+			with contextlib.redirect_stderr(io.StringIO()) as err:
+				self.reviewers.name_warning(job, kind)
+			self.assertEqual("use --kind review" in err.getvalue(), warned, (job, kind))
 
 
 if __name__ == "__main__":

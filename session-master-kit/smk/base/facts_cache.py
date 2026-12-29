@@ -101,8 +101,9 @@ def save():
 			tag, entries, new = box
 			if new < SAVE_AFTER or _code() != _LOADED:
 				continue
-			if len(entries) > LIMIT:
-				entries = dict(list(entries.items())[-LIMIT:])
+			for key in list(entries)[:-LIMIT]:
+				entries.pop(key, None)	# the resident entries too, not only the file
+			entries = dict(entries)	# other threads add on
 			PC.state_files().write_file(path, json.dumps({"tag": tag, "entries": entries}, separators=(",", ":")), fsync=False)
 			box[2] = 0
 	except Exception:

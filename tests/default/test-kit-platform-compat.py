@@ -2,7 +2,7 @@
 """Tests of platform_compat.py: every function on each OS branch (PLATFORM patched, system calls stubbed), lock contention and release by
 a dead holder, detached spawn and process-group kill of children the test starts itself.
 Usage: python3 -I test-kit-platform-compat.py [KIT_ROOT]"""
-import importlib.util, io, json, os, signal, subprocess, sys, tempfile, time, types, unittest
+import importlib.util, io, json, os, signal, subprocess, sys, tempfile, threading, time, types, unittest
 import ctypes
 import errno
 import ntpath
@@ -662,9 +662,10 @@ class OsHelpers(unittest.TestCase):
 			self.assertEqual(rep.call_count, 1)
 
 	def test_flush_to_disk(self):
-		"""macOS asks for F_FULLFSYNC and falls back to fsync when the file system refuses it; Linux and Windows use fsync."""
+		"""macOS asks for F_FULLFSYNC and falls back to fsync when the file system does not know it; Linux and Windows use fsync. A fault of
+		the disk is raised, never hidden by a later fsync."""
 		fake = types.SimpleNamespace(F_FULLFSYNC=51, fcntl=mock.Mock())
-		for platform, module, refuse, full, sync in (("darwin", fake, None, 1, 0), ("darwin", fake, OSError(45, "refused"), 1, 1),
+		for platform, module, refuse, full, sync in (("darwin", fake, None, 1, 0), ("darwin", fake, OSError(errno.ENOTSUP, "refused"), 1, 1),
 		                                             ("darwin", None, None, 0, 1), ("linux", fake, None, 0, 1), ("win32", None, None, 0, 1)):
 			fake.fcntl.reset_mock(side_effect=True)
 			fake.fcntl.side_effect = refuse
@@ -676,6 +677,12 @@ class OsHelpers(unittest.TestCase):
 				fake.fcntl.assert_called_with(7, 51)
 			if sync:
 				fsync.assert_called_once_with(7)
+		for code in (errno.EIO, errno.ENOSPC):
+			fake.fcntl.side_effect = OSError(code, "fault")
+			with mock.patch.object(PC, "PLATFORM", "darwin"), mock.patch.dict(sys.modules, fcntl=fake), \
+			     mock.patch.object(PC.os, "fsync") as fsync, self.assertRaises(OSError) as raised:
+				PC.flush_to_disk(7)
+			self.assertEqual((raised.exception.errno, fsync.call_count), (code, 0))
 		with tempfile.TemporaryFile() as f:
 			f.write(b"x")
 			f.flush()
@@ -946,6 +953,81 @@ class WindowsLocks(unittest.TestCase):
 			PC.lock_un(f)
 			PC.lock_un(f)
 			self.assertEqual(self.modes[-2:], [0, 0])
+
+	def kernel(self, answers=(), name="\\\\?\\C:\\x\\log", thread=9):
+		"""A stand-in kernel32: LockFileEx answers with ANSWERS in turn (True, an error number, or "wait" = until it is cancelled)."""
+		answers, waiting, cancelled, error = list(answers), threading.Event(), threading.Event(), [0]
+		self.api = api = mock.Mock()
+
+		def final(handle, buffer, size, flags):
+			"""The path of the open file."""
+			buffer.value = name
+			return len(name)
+
+		def lock(*args):
+			"""One wait in the kernel."""
+			answer = answers.pop(0)
+			if answer == "wait":
+				cancelled.clear()
+				waiting.set()
+				self.assertTrue(cancelled.wait(20))
+				waiting.clear()
+				answer = 995
+			error[0] = 0 if answer is True else answer
+			return answer is True
+
+		def cancel(handle):
+			"""Reaches only a thread that waits already."""
+			if waiting.is_set():
+				cancelled.set()
+
+		api.GetFinalPathNameByHandleW.side_effect, api.LockFileEx.side_effect, api.CancelSynchronousIo.side_effect = final, lock, cancel
+		api.OpenThread.return_value = thread
+		sys.modules["msvcrt"].get_osfhandle = lambda fd: 5
+		for attribute, value in (("WinDLL", lambda *a, **k: api), ("get_last_error", lambda: error[0])):
+			patch = mock.patch.object(ctypes, attribute, value, create=True)
+			patch.start()
+			self.addCleanup(patch.stop)
+
+	def test_wait_in_the_kernel(self):
+		"""After a busy try the system hands the byte over, without a pause and with the thread handle closed."""
+		self.kernel([True])
+		with open(self.path, "a+b") as f:
+			self.busy = 1
+			self.assertTrue(PC.lock_ex(f, timeout=30))
+		self.assertEqual((self.modes, PC.time.sleep.call_count), ([2], 0))
+		self.assertEqual(self.api.LockFileEx.call_args.args[:5], (5, 2, 0, 1, 0))
+		self.assertEqual(bytes(self.api.LockFileEx.call_args.args[5]).strip(b"\0"), b"")
+		self.api.CloseHandle.assert_called_once_with(9)
+
+	def test_wait_in_the_kernel_ends_at_the_limit(self):
+		"""The wait is cancelled at the time limit, also in slices; a byte that is free by then is still taken."""
+		with open(self.path, "a+b") as f:
+			for limit, longest, most in ((0.03, 30, 1), (0.05, 0.02, 3)):
+				self.kernel(["wait"] * 9)
+				self.busy = 99
+				start = time.monotonic()
+				with mock.patch.object(PC, "_WAIT_SLICE", longest):
+					self.assertFalse(PC.lock_ex(f, timeout=limit))
+				self.assertGreaterEqual(time.monotonic() - start, limit)
+				self.assertIn(self.api.LockFileEx.call_count, range(1, most + 1))
+			self.kernel(["wait"])
+			self.busy = 1
+			with mock.patch.object(PC, "_WAIT_SLICE", 0.01):
+				self.assertTrue(PC.lock_ex(f))	# no limit: the next try after a slice
+		self.assertEqual(PC.time.sleep.call_count, 0)
+
+	def test_wait_falls_back_to_polling(self):
+		"""A network drive, a refused call, no thread handle and a system without these calls are polled as before."""
+		with open(self.path, "a+b") as f:
+			for how in (dict(name="\\\\?\\UNC\\host\\share\\log"), dict(answers=[5]), dict(thread=None)):
+				with self.subTest(how):
+					self.kernel(**how)
+					self.busy, self.modes = 2, []
+					PC.time.sleep.reset_mock()
+					self.assertTrue(PC.lock_ex(f, timeout=30))
+					self.assertEqual((self.modes, PC.time.sleep.call_count), ([2, 2, 2], 2))
+					self.assertEqual(self.api.LockFileEx.call_count, len(how.get("answers", ())))
 
 	def test_best_effort_never_raises(self):
 		"""A lock call that fails leaves the file unlocked without an error."""

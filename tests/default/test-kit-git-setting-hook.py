@@ -83,6 +83,34 @@ class Hook(unittest.TestCase):
 		self.assertNotEqual(self.reason("cat session-master-kit/session-master-config.json > x.json", agent_id="a1"), refused)
 
 
+	def test_stars_of_a_run_python_script(self):
+		"""A Python script which the line runs may hold operators, comments, regular expressions and patch markers; a star which may
+		be a file pattern, and a text which is no Python, count as before."""
+		def line(body, run="python3 -I docs/probe.py", file="docs/probe.py"):
+			return "cat > %s <<'PY'\nplace = 'session-master-kit'\n%s\nPY\n%s" % (file, body, run)
+
+		for body in ("size = 2 ** 10", "total = place.count('s') * 3", "def f(*a, **kw):\n\treturn a", "n = 1  # as in *.json",
+		             "import re\nre.search(r'a\\s*b', 'ab')", "patch = '*** Begin Patch\\n*** End Patch\\n'",
+		             "edit('x.py', 'def f(a, b):', 'def f(a, *, b=False):')", "new = 'def f(a, *, b, c):'", "new = 'self.run([\"wait\"] * 9)'"):
+			self.assertIsNone(self.reason(line(body), agent_id="a1"), body)
+		for command in (line("import glob\nfor f in glob.glob('*', root_dir=place):\n\topen(f, 'w')"),
+		                line("import os\nos.system('cd %s; rm * 9' % place)"), line("import os\nos.system('cd %s; rm a, * b=1' % place)"),
+		                line("import os\nos.system('cd %s; rm {a,*,b=1}' % place)"), line("import os\nos.system('cd %s; rm [a] * 9' % place)"),
+		                line("open(place + '/session-master-config.json', 'w')"),
+		                line("cp x.json session-master-kit/*", run="bash docs/probe.sh", file="docs/probe.sh")):
+			self.assertTrue(self.reason(command, agent_id="a1"), command)
+
+	def test_loop_over_words_which_only_reads(self):
+		"""A loop over plain words whose body only reads is a read; one which writes, or may change its variable, is not."""
+		names = "session-master-kit/session-master-config.json AGENTS.md"
+		for command in ('for f in %s; do wc -l "$f"; done' % names, 'for f in %s; do grep -n git "${f}" | head -3; done' % names,
+		                "for f in %s\ndo\n\tcat $f\ndone" % names):
+			self.assertIsNone(self.reason(command, agent_id="a1"), command)
+		for command in ('for f in %s; do sed -i 1d "$f"; done' % names, 'for f in %s; do cp x.json "$f"; done' % names,
+		                'for f in %s; do cat x.json > "$f"; done' % names, 'for f in %s; do read f < x; sort -o "$f" x; done' % names,
+		                'for f in %s; do python3 x.py "$f"; done' % names, 'for f in %s; do cat "$f"; done; rm "$f"' % names):
+			self.assertTrue(self.reason(command, agent_id="a1"), command)
+
 	def settings(self, text=b'{"git": "read-only", "a": 1}'):
 		"""The settings file of the home with TEXT, restored afterwards; returns (path, decision for an agent's call of a tool)."""
 		path = self.home / "session-master-kit" / "session-master-config.json"

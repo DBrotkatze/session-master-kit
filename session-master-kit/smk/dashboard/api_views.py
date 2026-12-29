@@ -39,7 +39,7 @@ _VIEW_OPTIONS = {
 	"sortBy": ("provider", "est_usd", "fresh", "total_in", "sessions",
 	           "bytes", "avg_ms", "queries", "rows", "name"),
 }
-_USAGE_VIEW_OPTIONS = {"range": tuple(row[0] for row in api_core.USAGE_RANGES), "provider": "providers", "mode": ("fresh", "all")}
+_USAGE_VIEW_OPTIONS = {"range": tuple(row[0] for row in api_core.USAGE_RANGES), "provider": "providers", "mode": ("fresh", "all"), "masterOnly": bool}
 _PANEL_VIEW_OPTIONS = {
 	"context": {"subagentsLimit": int, "inboxLimit": int, "showSubagents": bool},
 	"providers": {"showAll": bool, "settingsOpen": bool, "showUsage": bool},

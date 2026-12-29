@@ -12,6 +12,7 @@ from smk.ledger import format
 from smk.ledger import timing
 from smk.ledger import token_sums
 from smk.ledger import item_facts
+from smk.ledger.item_facts import _answer_records, continuous_questions  # noqa: F401
 from smk.ledger.merge_view import _follow_merge, _link_lines, _merged_threads
 from smk.ledger.statuses import PRERELEASE_STATUS, POSTRELEASE_STATUS, WAIT_STATUS, is_paused, is_prerelease, is_postrelease, wait_reason, is_held
 
@@ -59,12 +60,21 @@ def question_threads(events):
 		if action == "set" and "title" in ev:
 			thread["title"] = ev["title"]
 		thread["revision"] = ev.get("thread_revision", thread["revision"] + 1)
+		if action == "edit" and ev.get("no_answer"):	# the open message now only informs: a new one to read
+			informs = item_facts.turns(thread)[-1]
+			if thread["turn"] == "author":	# it asked until now: the author never answered that
+				informs["asks"] = True
+			informs["informs"] = True
+			thread.update(turn="answered", info=True, master_replied=True, reply_order=order,
+			              status_at=ev.get("ts") or thread.get("status_at", ""), master_revision=ev.get("revision", thread["revision"]))
 		if action == "edit":
 			if "title" in ev:
 				thread["title"] = ev["title"]
 			if "text" in ev:
 				item_facts.turns(thread)[-1]["text"] = ev["text"]
 				item_facts.edited(thread)
+			if "text" in ev or ev.get("no_answer"):
+				thread["edited_at"] = ev.get("ts") or thread.get("edited_at", "")
 			continue
 		if action == "set":
 			continue
@@ -74,16 +84,16 @@ def question_threads(events):
 		# A master response can also ask the author to choose, and a question the master opened is a master message too.
 		# Reopening the old prompt alone isn't a new reply. A master message after a master message doesn't take an earlier reply away.
 		if not item_facts.closes(ev):	# a close is no message: a question the master replied to stays replied to
-			thread["master_replied"] = action in ("reply", "add") or (
+			thread["master_replied"] = action in ("reply", "add") or ev.get("no_answer") is True or (
 				action == "reopen" and bool(ev.get("text")) and not thread.get("closure")
 				and (item_facts.turns(thread)[-1]["side"] == "author" or thread["turn"] != "closed" and thread.get("master_replied", False)))
 		stamp = ev.get("ts") if not ev.get("imported") else None
-		thread["status_at"] = stamp or ev.get("asked") or ev.get("date") or thread.get("status_at", "")	# the last status change
+		thread["status_at"] = ev.get("informed_at") or stamp or ev.get("asked") or ev.get("date") or thread.get("status_at", "")	# the last status change
 		thread.pop("closure", None)	# a later event ends an earlier closure; only an explicit `closure` key on a close or answer event sets it (never read from text)
 		thread.pop("closure_days", None)
 		if item_facts.closes(ev):
 			thread.pop("continuous", None)	# the flag of an older ledger ends with a close
-		if action == "close":
+		if action == "close":	# `info` stays: such a question is reopened like a conversation
 			thread["turn"] = "closed"
 			if ev.get("closure"):
 				thread["closure"], thread["closing_text"] = ev["closure"], ev.get("text", "")
@@ -99,13 +109,17 @@ def question_threads(events):
 		elif action == "superseded":
 			text = "Superseded by Q%s" % ev.get("by")
 			thread["superseded_by"] = ev.get("by")
-		if action == "reopen" or item_facts._asks_author(ev):	# acts on the earlier answers, like `_answer_records`
+		thread.pop("info", None)
+		thread["edited_at"] = ev.get("edited_at", "")	# of this message
+		if item_facts.asked(ev):	# acts on the earlier answers, like `_answer_records`
 			for old in thread["messages"]:
 				if "handled" in old:
 					old["reopened"] = True
 		message = {"side": side, "time": stamp or ev.get("asked") or ev.get("date") or "", "text": text}
-		if side == "master" and (action == "reopen" or item_facts._asks_author(ev)):
+		if side == "master" and item_facts.asked(ev):
 			message["asks"] = True
+		if side == "master" and ev.get("no_answer"):
+			message["informs"] = True
 		if action == "answer" and ev.get("answer_id") in answers:
 			state = answers[ev["answer_id"]]
 			message["handled"] = bool(state.get("handled_by"))
@@ -132,7 +146,9 @@ def question_threads(events):
 			thread.pop("by_answer", None)
 		if action == "answer" and ev.get("stays") and not thread["chat"]:
 			thread["by_answer"] = True
-		if item_facts._asks_author(ev) or action in ("add", "reopen"):
+		if ev.get("no_answer") and side == "master":
+			thread.update(turn="answered", info=True, reply_order=order)
+		elif item_facts._asks_author(ev) or action in ("add", "reopen"):
 			thread["turn"] = "author"
 		elif action in ("ask", "followup") or (action == "answer" and (thread["chat"] or ev.get("stays"))):
 			thread["turn"] = "master"
@@ -149,18 +165,6 @@ def question_threads(events):
 		threads[n]["approval"] = False
 	_merged_threads(threads, events)
 	return threads
-
-
-def continuous_questions(events):
-	"""Numbers of the questions an older ledger still holds as continuous (flag set and not closed since)."""
-	flags = {}
-	for ev in events:
-		if ev.get("kind") == "q" and str(ev.get("id")).isdigit():
-			if ev.get("event") == "continuous":
-				flags[int(ev["id"])] = ev.get("continuous") is True
-			elif item_facts.closes(ev):
-				flags.pop(int(ev["id"]), None)
-	return {n for n, on in flags.items() if on}
 
 
 def _transcript(thread):
@@ -208,25 +212,29 @@ def _new_prompt(block, ev, date):
 	return re.sub(r"(?m)^- Asked: (\S+) \(last: \S+\)$", lambda m: f"- Asked: {m[1]} (last: {date})", block)
 
 
-def ledger_replay(kind, events, waits=None, active_waits=None, dependencies=None, announced=None, author=None, threads=None):
+def ledger_replay(kind, events, waits=None, active_waits=None, dependencies=None, announced=None, author=None, threads=None, *, checks_only=False):
 	"""(open blocks by id, closed blocks in closing order) of one kind, the same markdown entries the commands used to write.
 	WAITS (a dict) receives {task number: (numbers it waits for, note, date)} of the open tasks with a t-block wait, free or not.
 	ACTIVE_WAITS receives the unmet references and open questions for each task the wait currently blocks.
 	DEPENDENCIES receives the current stored waits, including paused and satisfied waits. ANNOUNCED receives their released task IDs.
-	AUTHOR receives the author-started conversations outside the open queue."""
+	AUTHOR receives the author-started conversations outside the open queue.
+	CHECKS_ONLY: of tasks, only what a check under the lock reads: the open blocks without the lines a list adds, WAITS, DEPENDENCIES and ANNOUNCED."""
 	# Task waits also depend on time, running jobs and the installed version.
 	if kind == "q" and isinstance(events, store._AnswerEvents) and all(
 	        arg is None for arg in (waits, active_waits, dependencies, announced, author, threads)):
 		if events.questions is None:
 			events.questions = _replay(kind, events)
 		return events.questions
-	return _replay(kind, events, waits, active_waits, dependencies, announced, author, threads)
+	return _replay(kind, events, waits, active_waits, dependencies, announced, author, threads, checks_only=checks_only and kind == "t")
 
 
-def _replay(kind, events, waits=None, active_waits=None, dependencies=None, announced=None, author=None, threads=None, *, question_view=None):
-	"""A paired refresh can supply its own question replay for task dependency checks."""
+def _replay(kind, events, waits=None, active_waits=None, dependencies=None, announced=None, author=None, threads=None, *, question_view=None, checks_only=False,
+            numbers_only=False):
+	"""A paired refresh can supply its own question replay for task dependency checks. NUMBERS_ONLY: only the references of the open
+	questions, without their facts, conversations and links."""
 	blocks, base, state, closed, rawc = {}, {}, {}, [], set()
 	author_ids = set()
+	info_ids = set()	# of these: the questions which are there only because they are for information
 	waiting = set()	# answered questions which are not closed yet
 	actions_done = {}
 	waits = {} if waits is None else waits
@@ -235,9 +243,9 @@ def _replay(kind, events, waits=None, active_waits=None, dependencies=None, anno
 		if kind == "t" and ev.get("kind") == "q":
 			if ev.get("event") == "answer" and not ev.get("closure"):
 				have_answer.add(int(ev["id"]))
-			elif ev.get("event") in ("reopen", "followup") or item_facts._asks_author(ev):	# an old reopen record has no text
+			elif ev.get("event") == "followup" or item_facts.asked(ev):	# an old reopen record has no text
 				have_answer.discard(int(ev["id"]))
-		if kind == "t" and ev.get("kind") == "q" and item_facts._asks_author(ev):
+		if kind == "t" and ev.get("kind") == "q" and (item_facts._asks_author(ev) or ev.get("ask") and ev.get("no_answer")):
 			ref = "Q%s" % ev.get("id")
 			for tid, (refs, _, _) in waits.items():
 				if ref in refs:
@@ -254,6 +262,29 @@ def _replay(kind, events, waits=None, active_waits=None, dependencies=None, anno
 		except Exception:
 			continue
 		d = ev.get("date") or str(ev.get("ts", ""))[:10]
+		if kind == "q" and n in info_ids and (e == "followup" or e in ("reply", "reopen") and item_facts._asks_author(ev)):
+			info_ids.discard(n)
+			if e != "followup":	# a plain question of the master again
+				author_ids.discard(n)
+				if n in closed:
+					closed.remove(n)
+					blocks[n] = _raw_open_form(kind, base[n])
+				blocks[n] = _new_prompt(blocks[n], ev, d)
+				state[n] = "open"
+				continue
+		if kind == "q" and ev.get("no_answer") and e in ("reply", "reopen", "edit") and n in blocks:
+			if n not in author_ids:
+				author_ids.add(n)
+				info_ids.add(n)
+				if n in closed:
+					closed.remove(n)
+					blocks[n] = _raw_open_form(kind, base[n])
+			state[n] = "chat"
+			if e != "reply":
+				blocks[n] = _with_question_fields(blocks[n], dict({k: ev[k] for k in ("title", "text") if k in ev}, default=None))
+			if ev.get("project"):
+				blocks[n] = entries._with_project(blocks[n], ev["project"])
+			continue
 		if kind == "q" and e == "answer" and ev.get("stays"):
 			waiting.add(n)
 		if kind == "t" and "on" in ev:
@@ -272,6 +303,10 @@ def _replay(kind, events, waits=None, active_waits=None, dependencies=None, anno
 				if ev.get("on"):
 					waits[n] = (list(ev["on"]), "", d)
 			state[n] = "open"
+			if kind == "q" and ev.get("no_answer"):
+				author_ids.add(n)
+				info_ids.add(n)
+				state[n] = "chat"
 			if ev.get("raw"):	# imported entry kept verbatim (ledger_import)
 				blocks[n] = entries._raw_with_edits(kind, ev)
 				if kind == "q" and ev.get("topic") and not entries.q_field(blocks[n], "Topic"):
@@ -382,9 +417,12 @@ def _replay(kind, events, waits=None, active_waits=None, dependencies=None, anno
 			blocks[n] = _raw_open_form(kind, base[n]) if kind == "t" else _new_prompt(base[n], ev, d)
 			state[n] = "open"
 			closed.remove(n)
-	if waits:	# BLOCKED is derived from unmet dependencies
-		busy, open_questions, held = _open_numbers(events, blocks, state, waits, question_view()[0] if question_view else None)
-		owners = store.project_ids(events) if host.up("PROJECTS") else {}
+	if numbers_only:	# whether a question is open is decided by the events above; nothing below changes it
+		return {"Q%d" % n for n in blocks if state[n] == "open"}
+	stored_only = checks_only and dependencies is None	# nobody asks whether a wait is over
+	owners = store.project_ids(events) if host.up("PROJECTS") and not stored_only else {}
+	if waits and not stored_only:	# BLOCKED is derived from unmet dependencies
+		busy, open_questions, held = _open_numbers(events, blocks, state, waits, question_view)
 		for n, (on, note, d) in waits.items():
 			left = [x for x in on if busy(x, actions_done.get(n, ()))]
 			questions = [int(ref[1:]) for ref in left if ref in open_questions]
@@ -401,6 +439,8 @@ def _replay(kind, events, waits=None, active_waits=None, dependencies=None, anno
 				blocks[n] = re.sub(r"(?m)^- Status: .*$", lambda m: f"- Status: {WAIT_STATUS}{', '.join(left)}{': ' + note if note else ''} ({d})", blocks[n])
 				if active_waits is not None:
 					active_waits[n] = {"remaining": left, "questions": questions}
+	if checks_only:
+		return [blocks[n] for n in sorted(blocks) if state[n] == "open"], []
 	# 10.2.0: "- Tokens:" / "- Created:" / "- Ledger:" lines after the Status line, only for items with such data (others byte-identical)
 	if kind == "t":
 		spans, summ, facts = timing.task_spans(events), token_sums.task_token_summary(events), item_facts.task_facts(events)
@@ -437,6 +477,8 @@ def _replay(kind, events, waits=None, active_waits=None, dependencies=None, anno
 					status = {"master": "Waiting for master", "answered": "Answered", "closed": "Closed"}[thread["turn"]]
 					first = next(m for m in thread["messages"] if not m.get("copied"))
 					blocks[n] = _with_question_fields(blocks[n], {"text": first["text"], "default": None})
+					if thread.get("info") and thread["turn"] == "answered":
+						status = "For information"
 					blocks[n] = blocks[n].replace("\n- Status: open\n", f"\n- Status: {status}\n")
 				blocks[n] += _transcript(threads[n])
 			elif n in threads and (len(threads[n]["messages"]) > 2 or threads[n].get("split_from")):
@@ -447,7 +489,6 @@ def _replay(kind, events, waits=None, active_waits=None, dependencies=None, anno
 				ct, ft = item_facts.q_created_text(facts[n]), item_facts.q_facts_text(facts[n])
 				blocks[n] = item_facts._insert_after_status(blocks[n], (["- Created: " + ct] if ct else []) + (["- Ledger: " + ft] if ft else []))
 	if host.up("PROJECTS"):
-		owners = store.project_ids(events)
 		for n in blocks:
 			blocks[n] = _with_project_id(blocks[n], owners.get((kind, str(n)), "home"))
 	if kind == "q" and threads:
@@ -481,13 +522,14 @@ def _finished_jobs(jobs):
 	return finished
 
 
-def _open_numbers(events, blocks, state, waits, opened=None):
+def _open_numbers(events, blocks, state, waits, question_view=None):
 	"""Return the dependency predicate, the open question references and those closed without an answer (`unanswered`), which
 	still block. A task dependency lasts until pre-release or closure.
 	A number without events counts as closed when it was archived (watermark), else as open."""
-	if opened is None:
-		opened = ledger_replay("q", events)[0]
-	questions = {"Q%d" % q_num(b) for b in opened}
+	questions = set()
+	if any(ref[:1] == "Q" for refs, _, _ in waits.values() for ref in refs):	# no wait names a question: none is replayed
+		made = question_view() if question_view else events.questions if isinstance(events, store._AnswerEvents) else None
+		questions = _replay("q", events, numbers_only=True) if made is None else {"Q%d" % q_num(b) for b in made[0]}
 	known = {"%s%s" % (str(ev.get("kind")).upper(), ev.get("id")) for ev in events if ev.get("event") in ("add", "ask")}
 	marks = {str(ev.get("kind")).upper(): int(format._num(ev.get("max_id"))) for ev in events if ev.get("event") == "watermark"}
 	version = _release_version(host.up("kit_version")()) if any(ref.startswith("version ") for refs, _, _ in waits.values() for ref in refs) else None
@@ -496,7 +538,7 @@ def _open_numbers(events, blocks, state, waits, opened=None):
 	now = time.time()
 	shut = {ref for refs, _, _ in waits.values() for ref in refs if ref[0] == "Q" and ref in known and ref not in questions}
 	threads = question_threads(events) if shut else {}
-	held = {ref for ref in shut if item_facts.unanswered(threads, int(ref[1:]))}
+	held = {ref for ref in shut if item_facts.unanswered(threads, int(ref[1:])) or item_facts.refused(threads, int(ref[1:]))}
 
 	def is_open(ref, completed=()):
 		"""True while the referenced item, job, action, date or version is outstanding."""
@@ -547,25 +589,6 @@ def _with_pictures(block, paths, replace=False):
 	if re.search(r"(?m)^- Pictures: ", block):
 		return re.sub(r"(?m)^- Pictures: .*$", lambda m: line, block, count=1)
 	return re.sub(r"\n", lambda m: "\n" + line + "\n", block, count=1)
-
-
-def _answer_records(events):
-	"""Tracked answers in ledger order, with their handling receipts. A later reopen or ask on the same question marks them `reopened`."""
-	answers = {}
-	for ev in events:
-		if ev["kind"] == "q" and (ev["event"] == "reopen" or item_facts._asks_author(ev)):	# acts on the earlier answers of that question
-			for old in answers.values():
-				if old["id"] == ev["id"]:
-					old["reopened"] = True
-			continue
-		ref = ev.get("answer_id")
-		if ev["kind"] != "q" or not isinstance(ref, str) or not ref:
-			continue
-		if ev["event"] == "answer" and not ev.get("imported"):
-			answers[ref] = dict(ev)
-		elif ev["event"] == "handled" and ref in answers and ev["id"] == answers[ref]["id"] and ev.get("by"):
-			answers[ref].update(handled_by=ev["by"], handled_at=ev.get("ts"))
-	return answers
 
 
 def _release_version(text):

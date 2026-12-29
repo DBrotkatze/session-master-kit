@@ -1,5 +1,6 @@
 """Build complete ledger records after command validation, and project current facts for views."""
 import re
+import sys
 
 from smk.base.errors import KitError
 from smk.ledger import host
@@ -34,6 +35,8 @@ def _task(put, current, ref, action, body):
 		for key in ("title", "text", "project", "only_provider", "project_id", "category", "pref_provider", "pref_model", "importance", "topic"):
 			if key in body:
 				task[key] = body[key]
+		if "text" in body and task.get("imported"):
+			task["text_set"] = True	# the verbatim entry is rewritten with this text, also with its first line alone
 	elif action in STAGES:
 		if action == "done" or action == "prerelease" or action == "status" or (
 		        action == "resume" and task.get("stage") not in ("pause", "postrelease", "prerelease")):
@@ -60,6 +63,14 @@ def _task(put, current, ref, action, body):
 		if action == "block" and task.get("stage") not in ("pause", "postrelease", "prerelease"):
 			task["stage"] = "open"
 	put[ref] = task
+
+
+def _only_answered(get, ref, q):
+	"""True when nothing but a staying answer made the thread a conversation."""
+	turns = [get(f"{ref}/{i}") or {} for i in range(1, q.get("last", 0) + 1)]
+	if q.get("starter") == "author" or any(t.get("turn") in ("ask", "followup") or t.get("turn") == "reply" and t.get("ask") for t in turns):
+		return False
+	return any(t.get("turn") == "answer" and t.get("stays") for t in turns)
 
 
 def _question(state, put, get, ref, action, body):
@@ -94,8 +105,17 @@ def _question(state, put, get, ref, action, body):
 	if action in ("add", "ask"):
 		q["starter"] = "author" if action == "ask" else "master"
 	if action == "edit":
+		if body.get("no_answer"):
+			q.update(turn="answered", info=True)
 		key = f"{ref}/{q['last']}"
 		turn = dict(get(key))
+		if body.get("no_answer"):	# the replayed message is this one, not the edit
+			if not turn.get("no_answer") and turn["turn"] in ("add", "reopen"):
+				turn["ask"] = True	# it asked the author before: an earlier answer is none to this message
+			turn["no_answer"] = True
+			turn["informed_at"] = body.get("ts")
+		if body.get("ts") and ("text" in body or body.get("no_answer")):
+			turn["edited_at"] = body["ts"]
 		if "text" in body:
 			turn["revision"] = q["revision"]
 		for field in ("text", "default", "snap"):
@@ -109,15 +129,20 @@ def _question(state, put, get, ref, action, body):
 		q["turn"] = "closed"
 		put[f"{ref}/close/{_number(body)}"] = body
 	elif action in TURNS:
-		asks = action in ("add", "reopen") or (action == "reply" and body.get("ask"))
+		asks = not body.get("no_answer") and (action in ("add", "reopen") or (action == "reply" and body.get("ask")))
+		q.pop("info", None)
 		# as in replay.question_threads: a thread that only an answer made a conversation is a plain one again on a new prompt
+		if action == "reopen" and q.get("chat") and "by_answer" not in q:
+			q["by_answer"] = _only_answered(get, ref, q)	# a summary of an earlier kit does not say it
 		if action == "reopen" and q.pop("by_answer", False):
 			q["chat"] = False
 		if action == "followup" or action == "reply" and body.get("ask"):
 			q.pop("by_answer", None)
 		if action == "answer" and body.get("stays") and not q.get("chat"):
 			q["by_answer"] = True
-		if asks:
+		if body.get("no_answer"):
+			q.update(turn="answered", info=True)
+		elif asks:
 			q["turn"] = "author"
 			for tid in body.pop("skip_tasks", []):
 				task = f"T{tid}"
@@ -340,3 +365,43 @@ def active(state, events=None):
 		if any(key.startswith(prefix) for key in archived):
 			rows.append(dict(kind=kind, id=0, event="watermark", max_id=state.next_ids[prefix] - 1))
 	return rows
+
+
+def stage_charges(state, run, usage, put, size, saved, stamp, projected=None):
+	"""Allocate only previously uncharged measurements and retain independent size corrections. PROJECTED: all facts of STATE, when they are there already."""
+	from smk.ledger import format
+	tasks, run_id = run["tasks"], run.get("run_id")
+	missing = [n for n in tasks if f"T{n}" not in state.values]
+	if missing:
+		print(f"WARNING: no such task {missing}. Usage remains unallocated.", file=sys.stderr)
+		return
+	owners = [state.values[f"T{n}"].get("project_id", "home") for n in tasks]
+	evs = facts(state) if projected is None else list(projected)
+	fields = [k for k in ("tokens", "seconds") if k in usage and
+	          (usage.get("charged") is False or k in usage.get("unallocated", ()))]
+	duplicates = format.tasks_with_agent_tokens(tasks, run["agent"], evs, run_id) if "tokens" in fields else []
+	if duplicates:
+		if saved is not None:
+			saved["duplicate_tasks"] = duplicates
+		fields = []
+	if fields:
+		usage.pop("charged", None)
+		usage.pop("unallocated", None)
+		for key, value in dict(stamp, order=[state.n + 1, 0], date=stamp["ts"][:10]).items():
+			usage.setdefault(key, value)
+		if any(p != run["project_id"] for p in owners):
+			usage["owners"] = owners
+		if saved is not None:
+			charges = list(allocations(run, usage))
+			for ev in charges:
+				for k in ("tokens", "seconds"):
+					if k not in fields:
+						ev.pop(k, None)
+			saved.update(tokens=charges, events=evs)
+	if size and not any(e.get("event") == "size" and e.get("run_id") == run_id and run_id and
+	                    all(e.get(k, 0) == size.get(k, 0) for k in ("files", "plus", "minus", "assets")) for e in evs):
+		ev = dict(stamp, kind="t", id=tasks[0], event="size", agent=run["agent"], run_id=run_id,
+		          project_id=owners[0], date=stamp["ts"][:10], **size)
+		put.update(command(state, [ev])["put"])
+		if saved is not None:
+			saved["size"] = ev

@@ -22,6 +22,7 @@ class Arguments(unittest.TestCase):
 		folder = Path(F.PROJ) / "args"
 		folder.mkdir(exist_ok=True)
 		(folder / "run.sh").write_text("#!/bin/sh\necho hello\n", encoding="utf-8", newline="\n")
+		(folder / "run.sh").chmod(0o755)
 		cls.script = "args/run.sh"
 		cls.pictures = []
 		for name in ("a.png", "b.png", "c.png"):
@@ -62,7 +63,7 @@ class Arguments(unittest.TestCase):
 	def test_text_after_two_dashes_is_the_text(self):
 		n = self.question()
 		for command in ("q-write", "q-reply"):
-			text = "Text of %s with --action in it" % command
+			text = "Text of %s with `--action` in it" % command
 			if command == "q-write":
 				self.ok(command, n, "--replace", "--action", "Demo", self.script, "one", "--", text)
 				self.assertEqual(self.buttons(n)[0]["args"], ["one"])

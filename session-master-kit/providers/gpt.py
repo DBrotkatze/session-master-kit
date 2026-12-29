@@ -19,6 +19,7 @@ import threading
 import time
 
 from provider_base import Provider
+from smk.base import once
 from smk.base import timefmt
 
 
@@ -884,6 +885,61 @@ class GptProvider(Provider):
 		d = os.path.join(os.path.expanduser(os.environ.get("CODEX_HOME") or "~/.codex"), "sessions")
 		return d if os.path.isdir(d) else None
 
+	log_kind = "codex"
+	log_text_kinds = ("text", "input_text", "output_text")
+
+	def log_line(self, reader, raw, line):
+		"""Entries of one line of a session of this provider (log search)."""
+		h = reader.helpers
+		if not any(kind in raw for kind in (b'"session_meta"', b'"turn_context"', b'"item_completed"', b'"task_complete"')):
+			return
+		o = h.load(raw)
+		p, ts, st = o.get("payload") or {}, o.get("timestamp"), reader.state
+		if o.get("type") == "session_meta":
+			if "cwd" not in st:
+				src = p.get("originator") or ""
+				st.update(skip=p.get("thread_source") == "guardian_review" or "trial" in src,
+						  agent=src == "codex_exec" or p.get("thread_source") == "subagent")
+			roots = p.get("runtime_workspace_roots") or []
+			if not st.get("skip"):
+				reader.enter([p.get("cwd"), *(roots if isinstance(roots, list) else [None])])
+			return
+		if st.get("skip"):
+			return
+		if o.get("type") == "turn_context":  # a turn can work in another folder
+			if p.get("cwd") and p["cwd"] not in st.get("cwd", "").split("\0"):
+				reader.enter([p["cwd"]])
+			return
+		cwd, agent = st.get("cwd", ""), st.get("agent")
+		if p.get("type") == "task_complete":
+			if agent and p.get("last_agent_message"):
+				reader.add("agent", ts, p["last_agent_message"], cwd, line)
+			return
+		it = p.get("item") or {}
+		kind = it.get("type")
+		if kind == "UserMessage":
+			text = h.text_of(it.get("content"))
+			m = h.BRIEF.search(text[:3000])
+			if m:
+				reader.take_job(m.group(1), cwd)
+			elif not agent and not text.startswith("# AGENTS.md"):
+				reader.add("author", ts, h.author_text(text), cwd, line)
+		elif kind == "AgentMessage" and not agent and it.get("phase") != "commentary":
+			reader.add("master", ts, h.text_of(it.get("content")), cwd, line)
+		elif kind == "CommandExecution":
+			cmd = it.get("command")
+			cmd = str(cmd[-1] if isinstance(cmd, list) and cmd else cmd or "")
+			out, code = str(it.get("aggregated_output") or ""), it.get("exit_code")
+			if code not in (0, None) or (h.TESTCMD.search(cmd) and h.TESTBAD.search(out[:200000])):
+				reader.failed(ts, reader.command(cmd, cwd), out, cwd, line, code)
+
+	def log_sources(self):
+		"""The session files, the archived ones too ($CODEX_TRANSCRIPTS_DIR, else the Codex home)."""
+		given = os.environ.get("CODEX_TRANSCRIPTS_DIR")
+		home = os.path.expanduser(os.environ.get("CODEX_HOME") or "~/.codex")
+		roots = [os.path.expanduser(given)] if given else [os.path.join(home, d) for d in ("sessions", "archived_sessions")]
+		return [(p, "codex") for d in roots for p in glob.glob(os.path.join(glob.escape(d), "**", "*.jsonl"), recursive=True)]
+
 	def _optimization_config(self, folder):
 		"""Read only root approval_policy and the native worker limit from one config layer."""
 		path = os.path.join(folder, "config.toml")
@@ -1130,7 +1186,7 @@ class GptProvider(Provider):
 					continue
 				sid = os.path.splitext(os.path.basename(p))[0]
 				try:
-					mt = os.path.getmtime(p)
+					mt = once.stat(p).st_mtime
 				except OSError:
 					mt = 0
 				sessions.append({"provider": "gpt", "sid": sid, "main_path": p, "mtime": mt, "files": [(p, "session")]})

@@ -8,6 +8,7 @@ from .scan import TRIPLE_QUOTES
 class DartReader(LineReader):
     """Identify Dart declarations in source order."""
     NAME, LABEL = 'dart', 'Dart'
+    BRACES = True
     SYNTAX = TRIPLE_QUOTES
     EXTENSIONS = ('.dart',)
     MODIFIERS = ('abstract', 'final', 'sealed', 'base')

@@ -103,8 +103,7 @@ class Order(unittest.TestCase):
 		places = [block.index(m) for m in ("0. RULES:", "7. REPORT:", "THIS JOB: <job>", "Status file: ", "1. USER'S WORDS", "8. MODEL:")]
 		self.assertEqual(places, sorted(places))
 		self.assertEqual(prompt_order.check(block.replace("<job>", "t12-fix").replace("<yyyymmdd>", "20261227"), "t12-fix"), ("", ""))
-		for name in ("hard-rules.md", "starter/docs/hard-rules.md"):
-			self.assertIn("FIXED PARTS OF A PROMPT FIRST", (KIT / "templates" / name).read_text(encoding="utf-8"), name)
+		self.assertIn("FIXED PARTS OF A PROMPT FIRST", (KIT / "templates" / "starter/docs/hard-rules.md").read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

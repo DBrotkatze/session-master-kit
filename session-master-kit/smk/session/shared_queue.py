@@ -110,23 +110,46 @@ def load(folder):
 
 
 def save(folder, st):
-	"""Write the state atomically (temporary file + rename)."""
+	"""Write the state atomically (temporary file + rename), only when the file holds another one: a waiting job looks every POLL seconds."""
 	path = os.path.join(folder, "queue.json")
+	text = json.dumps(st, indent=1)
+	try:
+		with open(path, encoding="utf-8") as f:
+			if f.read() == text:
+				return
+	except (OSError, ValueError):
+		pass
 	tmp = "%s.%d.tmp" % (path, os.getpid())
 	with open(tmp, "w", encoding="utf-8") as f:
-		json.dump(st, f, indent=1)
+		f.write(text)
 	os.replace(tmp, path)
 
 
 # ---- processes ----
 
-def start_time(pid):
-	"""Start time of process PID (Linux /proc), or None where the system has no /proc."""
+def _process(pid):
+	"""(start time, True for a zombie) of process PID from Linux /proc or the macOS kernel; None = the system does not say (no such
+	process, one of another user on macOS, another system)."""
 	try:
+		if sys.platform == "darwin":
+			import ctypes
+			buf = ctypes.create_string_buffer(136)	# struct proc_bsdinfo: status at 4, pid at 12, start in seconds at 120
+			ask = ctypes.CDLL(None).proc_pidinfo
+			ask.argtypes = (ctypes.c_int, ctypes.c_int, ctypes.c_uint64, ctypes.c_void_p, ctypes.c_int)
+			if ask(pid, 3, 1, buf, 136) != 136:	# PROC_PIDTBSDINFO; 1 = a zombie too
+				return None
+			num = lambda at, length: int.from_bytes(buf.raw[at:at + length], sys.byteorder)
+			return (str(num(120, 8)), num(4, 4) == 5) if num(12, 4) == pid else None
 		with open("/proc/%d/stat" % pid, encoding="ascii", errors="replace") as f:
-			return f.read().rsplit(")", 1)[1].split()[19]
-	except (OSError, IndexError):
+			row = f.read().rsplit(")", 1)[1].split()
+		return row[19], row[0] == "Z"
+	except (OSError, IndexError, AttributeError):
 		return None
+
+
+def start_time(pid):
+	"""Start time of process PID, or None where the system does not say."""
+	return (_process(pid) or (None,))[0]
 
 
 def _alive_windows(pid):
@@ -145,7 +168,7 @@ def _alive_windows(pid):
 
 
 def alive(entry):
-	"""True while the process of ENTRY runs (same pid and, where known, the same start time)."""
+	"""True while the process of ENTRY runs (same pid and, where known, the same start time); a zombie has ended."""
 	pid = entry.get("pid")
 	if not isinstance(pid, int) or pid <= 0:
 		return False
@@ -157,7 +180,8 @@ def alive(entry):
 		return False
 	except OSError:
 		pass
-	return entry.get("start") is None or start_time(pid) in (None, entry["start"])
+	now = _process(pid)
+	return now is None or not now[1] and entry.get("start") in (None, now[0])
 
 
 def legacy_owner(legacy):
@@ -263,6 +287,11 @@ def grant(st, me):
 	me.pop("kept", None)
 	me["granted"] = time.time()
 	st["holder"] = me
+	_settle(st, me)
+
+
+def _settle(st, me):
+	"""The reservation of ST after ME got the machine: used up by its own job, else less time for others."""
 	r = st["reserved"]
 	if r:
 		if r["name"] == me["name"]:
@@ -372,6 +401,7 @@ def stop_event(watch_stdin):
 def cmd_hold(folder, a):
 	"""hold on the machine: print the id once granted, hold until stdin ends, a signal, `release` or the --until-pid process ends."""
 	ev = stop_event(watch_stdin=a.until_pid is None)
+	until = None if a.until_pid is None else {"pid": a.until_pid, "start": start_time(a.until_pid)}	# the number can go to another process later
 	me = wait_turn(folder, a, ev)
 	if me is None:
 		return EXIT_BUSY
@@ -384,7 +414,7 @@ def cmd_hold(folder, a):
 		raise
 	try:
 		while not ev.wait(POLL):
-			if not holding(folder, me["id"]) or (a.until_pid is not None and not alive({"pid": a.until_pid})):
+			if not holding(folder, me["id"]) or (a.until_pid is not None and not alive(until)):
 				break
 	finally:
 		release(folder, me["id"], a.keep, a.let_in)
@@ -458,13 +488,12 @@ def snapshot(folder, legacy=None):
 		st = load(folder)
 		clean(st, now)
 		save(folder, st)
-	order, rest = [], dict(st, waiting=list(st["waiting"]), holder=None)
+	order, rest = [], dict(st, waiting=list(st["waiting"]), holder=None, reserved=st["reserved"] and dict(st["reserved"]))
 	while rest["waiting"]:
 		w = pick(rest, now) or sorted(rest["waiting"], key=lambda e: e["since"])[0]
 		order.append(w)
 		rest["waiting"] = [e for e in rest["waiting"] if e["id"] != w["id"]]
-		if rest["reserved"] and w["name"] == rest["reserved"]["name"]:
-			rest["reserved"] = None
+		_settle(rest, w)
 	st["waiting"] = order
 	st["now"] = now
 	st["legacy_owner"] = legacy_owner(os.path.expanduser(legacy)) if legacy else None
@@ -553,7 +582,14 @@ def _pass_stderr(p, timeout):
 
 
 def _first_line(p, ev):
-	"""The first stdout line of ssh (the granted id, b'' at its end or on a stop) while its stderr is passed on."""
+	"""The first stdout line of ssh (the granted id, b'' at its end or on a stop) while its stderr is passed on, when it is a pipe."""
+	if p.stderr is None:	# a thread reads: Windows cannot select on a pipe
+		got = []
+		reader = threading.Thread(target=lambda: got.append(p.stdout.readline()), daemon=True)
+		reader.start()
+		while reader.is_alive() and not ev.is_set():
+			reader.join(0.5)
+		return got[0] if got else b""
 	import select
 	while not ev.is_set():
 		ready = select.select([p.stdout] + ([] if p.stderr.closed else [p.stderr]), [], [], 0.5)[0]
@@ -563,14 +599,30 @@ def _first_line(p, ev):
 			_pass_stderr(p, 0)
 	return b""
 
+
+def _without(argv, option):
+	"""ARGV without OPTION and its value, in every form the parser takes (`--host X`, `--host=X`, a shortened name); the command after
+	the first -- stays as it is."""
+	cut = argv.index("--") if "--" in argv else len(argv)
+	out, i = [], 0
+	while i < cut:
+		name, given, _ = argv[i].partition("=")
+		if len(name) > 2 and option.startswith(name):
+			i += 1 if given else 2
+			continue
+		out.append(argv[i])
+		i += 1
+	return out + argv[cut:]
+
+
 def remote(a, argv):
 	"""Run ARGV (without --host) on A.host through ssh, sending this file as the program; returns the exit code."""
 	with open(os.path.abspath(__file__), "rb") as f:
 		src = f.read()
 	until = a.until_pid if a.cmd == "hold" else None
 	if until is not None:	# the machine side holds until the ssh connection ends; this side watches the process
-		i = argv.index("--until-pid")
-		argv = argv[:i] + argv[i + 2:]
+		until = {"pid": until, "start": start_time(until)}
+		argv = _without(argv, "--until-pid")
 	cmd = SSH + [a.host, " ".join(shlex.quote(x) for x in ["python3", "-c", BOOT] + argv)]
 	hold = a.cmd == "hold"
 	# with --until-pid this side goes to the background, so ssh must not keep the caller's stderr: it is piped and passed on here
@@ -582,8 +634,7 @@ def remote(a, argv):
 		p.stdin.close()
 		return p.wait()
 	ev = stop_event(watch_stdin=until is None)
-	line = _first_line(p, ev) if until is not None else p.stdout.readline()
-	line = line.decode("utf-8", "replace").strip()
+	line = _first_line(p, ev).decode("utf-8", "replace").strip()
 	if not line:
 		p.stdin.close()
 		return p.wait() or EXIT_BUSY
@@ -595,7 +646,7 @@ def remote(a, argv):
 	while not ev.is_set() and running():
 		if until is None:
 			ev.wait(POLL)
-		elif not alive({"pid": until}):
+		elif not alive(until):
 			break
 		else:
 			_pass_stderr(p, POLL)
@@ -645,8 +696,7 @@ def main(argv=None):
 	argv = list(sys.argv[1:] if argv is None else argv)
 	a = parse(argv)
 	if a.host:
-		i = argv.index("--host")
-		return remote(a, argv[:i] + argv[i + 2:])
+		return remote(a, _without(argv, "--host"))
 	folder = os.path.expanduser(a.dir)
 	return {"hold": cmd_hold, "run": cmd_run, "release": cmd_release, "status": cmd_status}[a.cmd](folder, a)
 

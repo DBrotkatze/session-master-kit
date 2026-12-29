@@ -2,6 +2,7 @@
 import json
 import os
 import re
+import threading
 import time
 
 from smk.base import once
@@ -25,6 +26,7 @@ def claude_projects_dir(project_dir):
 _PROJ_MENTION_CACHE = {}
 _PROJ_MENTION_CACHE_FILE = None
 _PROJ_MENTION_CACHE_DIRTY = False
+_PROJ_MENTION_LOCK = threading.RLock()	# the entries, their file and the mark above change together
 
 
 def _project_mention_cache_path(project_dir):
@@ -39,36 +41,39 @@ def _project_mention_cache_path(project_dir):
 
 
 def _load_project_mention_cache(project_dir):
-	"""Load the project-mention cache of PROJECT_DIR into memory once per cache file."""
-	global _PROJ_MENTION_CACHE, _PROJ_MENTION_CACHE_FILE
+	"""Load the project-mention cache of PROJECT_DIR into memory once per cache file and return its entries; those of the file
+	used before are written first."""
+	global _PROJ_MENTION_CACHE, _PROJ_MENTION_CACHE_FILE, _PROJ_MENTION_CACHE_DIRTY
 	cp = _project_mention_cache_path(project_dir)
-	if not cp or cp == _PROJ_MENTION_CACHE_FILE:
-		return
-	_PROJ_MENTION_CACHE_FILE = cp
-	try:
-		with open(cp, encoding="utf-8") as f:
-			d = json.load(f)
-		if isinstance(d, dict):
-			_PROJ_MENTION_CACHE = d
-	except Exception:
-		_PROJ_MENTION_CACHE = {}
+	with _PROJ_MENTION_LOCK:
+		if cp and cp != _PROJ_MENTION_CACHE_FILE:
+			_flush_project_mention_cache()
+			try:
+				with open(cp, encoding="utf-8") as f:
+					d = json.load(f)
+			except Exception:
+				d = None
+			_PROJ_MENTION_CACHE = d if isinstance(d, dict) else {}
+			_PROJ_MENTION_CACHE_FILE, _PROJ_MENTION_CACHE_DIRTY = cp, False
+		return _PROJ_MENTION_CACHE
 
 
 def _flush_project_mention_cache():
 	"""Write the project-mention cache to disk when it changed, keeping at most the newest 400 entries once it passes 500."""
 	global _PROJ_MENTION_CACHE_DIRTY
-	if not _PROJ_MENTION_CACHE_DIRTY or not _PROJ_MENTION_CACHE_FILE:
-		return
-	try:
-		if len(_PROJ_MENTION_CACHE) > 500:
-			keys = list(_PROJ_MENTION_CACHE.keys())[-400:]
-			trimmed = {k: _PROJ_MENTION_CACHE[k] for k in keys}
-		else:
-			trimmed = _PROJ_MENTION_CACHE
-		write_atomic(_PROJ_MENTION_CACHE_FILE, json.dumps(trimmed), fsync=False)
-		_PROJ_MENTION_CACHE_DIRTY = False
-	except Exception:
-		pass
+	with _PROJ_MENTION_LOCK:
+		if not _PROJ_MENTION_CACHE_DIRTY or not _PROJ_MENTION_CACHE_FILE:
+			return
+		try:
+			if len(_PROJ_MENTION_CACHE) > 500:
+				keys = list(_PROJ_MENTION_CACHE.keys())[-400:]
+				trimmed = {k: _PROJ_MENTION_CACHE[k] for k in keys}
+			else:
+				trimmed = _PROJ_MENTION_CACHE
+			write_atomic(_PROJ_MENTION_CACHE_FILE, json.dumps(trimmed), fsync=False)
+			_PROJ_MENTION_CACHE_DIRTY = False
+		except Exception:
+			pass
 
 
 def _file_mentions_project(path, project_dir, head_bytes=131072):
@@ -78,33 +83,38 @@ def _file_mentions_project(path, project_dir, head_bytes=131072):
 	"""
 	global _PROJ_MENTION_CACHE_DIRTY
 	norm_p = PC.strip_trailing_sep(os.path.abspath(project_dir))
-	_load_project_mention_cache(norm_p)
+	entries = _load_project_mention_cache(norm_p)
 	try:
-		st = os.stat(path)
+		st = once.stat(path)
 		sz = st.st_size
 		mt = st.st_mtime_ns
 	except OSError:
 		return False
-	ckey = f"v5|{path}|{norm_p}|{head_bytes}"	# v5: an entry names the file it was read from (v4: none for sessions of other projects)
-	ent = _PROJ_MENTION_CACHE.get(ckey)
-	if isinstance(ent, dict) and ent.get("ino") == st.st_ino and sz >= int(ent.get("sz") or 0):	# else another file took the path
-		# Once file exceeds head_bytes, first head_bytes are immutable; otherwise validate size+mtime
-		if ent.get("match") is True:
-			return True
-		if sz >= head_bytes and int(ent.get("sz") or 0) >= head_bytes:
-			return False
-		if int(ent.get("sz") or -1) == sz and int(ent.get("mt") or -1) == mt:
-			return False
+	any_case = PC.is_windows()	# one folder in either case there; the registry names it in lower case
+	ckey = f"v6|{path}|{norm_p}|{head_bytes}" + ("|i" if any_case else "")	# v6: an entry says whether its match holds only by the end of the text ("open")
+	ent = entries.get(ckey)
+	if isinstance(ent, dict) and ent.get("ino") == st.st_ino:	# else another file took the path
+		old = int(ent.get("sz") or 0)
+		# a file that only grew keeps its first bytes: a whole head stays as it is, so does a match which more text cannot end
+		if (old == sz and ent.get("mt") == mt) or (old < sz and (old > head_bytes or (ent.get("match") is True and not ent.get("open")))):
+			return ent.get("match") is True
 	try:
 		with open(path, "rb") as f:
-			chunk = f.read(head_bytes).decode("utf-8", "replace")
+			head = f.read(head_bytes + 1)	# the byte behind the limit tells whether a name at the limit goes on
 	except OSError:
 		return False
+	chunk = head.decode("utf-8", "replace")
+	if any_case:
+		chunk = chunk.lower()
 	# 10.8.1: the path must end at a quote, separator, whitespace or end of text: /x/proj never matches /x/proj-b
-	matched = any(re.search(re.escape(c) + r"(?=[\"'/\\\s,}\]]|$)", chunk)
-	              for c in dict.fromkeys((norm_p, PC.posix_path(norm_p), json.dumps(norm_p)[1:-1])) if c)
-	_PROJ_MENTION_CACHE[ckey] = {"match": matched, "sz": sz, "mt": mt, "ino": st.st_ino}
-	_PROJ_MENTION_CACHE_DIRTY = True
+	forms = [c for c in dict.fromkeys((norm_p, PC.posix_path(norm_p), json.dumps(norm_p)[1:-1])) if c]
+	if any_case:
+		forms = [c.lower() for c in forms]
+	whole = any(re.search(re.escape(c) + r"(?=[\"'/\\\s,}\]])", chunk) for c in forms)
+	matched = whole or len(head) <= head_bytes and any(chunk.endswith(c) for c in forms)
+	with _PROJ_MENTION_LOCK:	# the entries again: another call can have changed the cache file meanwhile
+		_load_project_mention_cache(norm_p)[ckey] = {"match": matched, "open": not whole, "sz": sz, "mt": mt, "ino": st.st_ino}
+		_PROJ_MENTION_CACHE_DIRTY = True
 	return matched
 
 
@@ -114,15 +124,15 @@ _CWD_CACHE = {}
 def transcript_cwd(path):
 	"""Return the working folder a JSONL transcript starts in (the first `cwd` of its first records, also inside `payload`), or None.
 
-	Only the first lines are read. A found folder stays while the same file only grows; a miss is tried again once it has grown.
+	Only the first lines are read. A found folder stays while the same file only grows; a miss is tried again once it has changed.
 	"""
 	try:
-		st = os.stat(path)
+		st = once.stat(path)
 	except OSError:
 		return None
 	size = st.st_size
 	ent = _CWD_CACHE.get(path)
-	if ent and ent[2] == st.st_ino and (ent[0] == size or ent[1] and ent[0] < size):
+	if ent and ent[2] == st.st_ino and (ent[0] == size and ent[3] == st.st_mtime_ns or ent[1] and ent[0] < size):
 		return ent[1]
 	cwd = None
 	try:
@@ -143,7 +153,7 @@ def transcript_cwd(path):
 					break
 	except OSError:
 		return None
-	_CWD_CACHE[path] = (size, cwd, st.st_ino)
+	_CWD_CACHE[path] = (size, cwd, st.st_ino, st.st_mtime_ns)
 	return cwd
 
 
@@ -186,7 +196,8 @@ def _inside_either(path, folder):
 
 def _same_dir(a, b):
 	"""True when the folders A and B are the same, by the path as written or resolved."""
-	return PC.strip_trailing_sep(os.path.abspath(a)) == PC.strip_trailing_sep(os.path.abspath(b)) or _realpath(a) == _realpath(b)
+	return (os.path.normcase(PC.strip_trailing_sep(os.path.abspath(a))) == os.path.normcase(PC.strip_trailing_sep(os.path.abspath(b)))
+	        or os.path.normcase(_realpath(a)) == os.path.normcase(_realpath(b)))
 
 
 def cwd_belongs(cwd, project_dir):

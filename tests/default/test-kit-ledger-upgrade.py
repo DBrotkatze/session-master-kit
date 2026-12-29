@@ -149,6 +149,25 @@ class LedgerUpgrade(unittest.TestCase):
 				self.upgrade.restore()
 		self.assertEqual(out.getvalue().count("was not restored"), 1)
 
+	def test_a_list_that_is_gone_comes_back(self):
+		"""restore() writes a list of another project that was removed after the upgrade; only a project folder that is away gets a warning."""
+		tasks, questions = self.with_lists()
+		former, out = tasks.read_bytes(), io.StringIO()
+		with contextlib.ExitStack() as stack, contextlib.redirect_stdout(out):
+			self.upgrade.lock(stack)
+			self.upgrade.apply()
+			tasks.unlink()
+			self.upgrade.restore()
+		self.assertEqual(tasks.read_bytes(), former)
+		self.assertNotIn("was not restored", out.getvalue())
+		with contextlib.ExitStack() as stack, contextlib.redirect_stdout(out):
+			self.upgrade.lock(stack)
+			self.upgrade.apply()
+			tasks.parent.rename(tasks.parent.parent / "away")
+			self.upgrade.restore()
+		self.assertIn("%s was not restored" % tasks, out.getvalue())
+		self.assertFalse(tasks.parent.exists())
+
 	def test_lists_that_cannot_be_used(self):
 		"""A list of another project that cannot be read, or that is a link out of it, gets a warning; the conversion succeeds. A link
 		without a target survives also a failed install."""

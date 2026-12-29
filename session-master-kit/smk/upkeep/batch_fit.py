@@ -75,24 +75,32 @@ def _defined(lines):
 def _symbols(source, change):
 	"""({name removed or renamed: file}, {file: added lines without comments}, names defined after) of CHANGE."""
 	texts = _texts(source, change)
+	whole = {rel: b.decode("utf-8", "replace") for rel, (_a, b) in batch_run.measure(source, change)[0].items()}
+	for rel, _old, new in texts:	# a patch that does not fit by itself: the project's file and the patch's lines
+		if rel not in whole:
+			data = batch_run._read(os.path.join(source, rel)) or b""
+			whole[rel] = "\n".join([data.decode("utf-8", "replace")] + new)
 	after = set().union(*[_defined(new) for _rel, _old, new in texts])
-	removed = {name: rel for rel, old, _new in texts for name in _defined(old) - after}
+	removed = {name: rel for rel, old, _new in texts for name in _defined(old) - after - _defined(whole[rel].splitlines())}
 	added = {rel: [x for x in (collections.Counter(new) - collections.Counter(old)) if not x.lstrip().startswith(COMMENT)]
 	         for rel, old, new in texts}
-	return removed, added, after
+	return removed, added, after, whole
 
 
 def _symbol_warnings(source, names, changes):
 	"""One line per name that one change removes or renames and another one adds a use of."""
 	found = [_symbols(source, c) for c in changes]
 	out = []
-	for i, (removed, _added, _after) in enumerate(found):
-		for j, (_removed, added, after) in enumerate(found):
+	for i, (removed, _added, _after, _whole) in enumerate(found):
+		for j, (_removed, added, after, whole) in enumerate(found):
 			if i == j:
 				continue
 			for name in sorted(set(removed) - after):
 				word = re.compile(r"\b%s\b" % re.escape(name))
-				users = [rel for rel, lines in sorted(added.items()) if any(word.search(x) for x in lines)]
+				# an equal word of another file is no use of the name: that file defines its own, or never names the defining one
+				module = re.compile(r"(?i)\b%s\b" % re.escape(Path(removed[name]).stem))
+				users = [rel for rel, lines in sorted(added.items()) if any(word.search(x) for x in lines)
+				         and name not in _defined(whole[rel].splitlines()) and (rel == removed[name] or module.search(whole[rel]))]
 				if users:
 					out.append("warning: %s removes or renames `%s` (%s), %s adds a use of it (%s)"
 					           % (names[i], name, removed[name], names[j], ", ".join(users)))

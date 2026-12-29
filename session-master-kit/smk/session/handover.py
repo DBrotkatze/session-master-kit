@@ -35,6 +35,15 @@ HANDOVER_SKIP_NAMES = (".git", ".state", folders.TEMP, "node_modules", "__pycach
 HANDOVER_CAPPED = False	# True when the last handover_age() walk stopped at its time or file cap (the count is then a lower bound)
 
 
+def _entries(directory):
+	"""The entries of DIRECTORY one by one, so a huge folder does not run past the time cap; none of one that cannot be read."""
+	try:
+		with os.scandir(directory) as it:
+			yield from it
+	except OSError:
+		return
+
+
 def handover_age():
 	"""(minutes since docs/handover.md changed, files changed after it, 0) or None. Walks the project with os.scandir (no git), skips
 	installed kit files, HANDOVER_SKIP_NAMES and TOOLING["skip_dirs"], and stops after HANDOVER_WALK_SECONDS or HANDOVER_WALK_FILES files
@@ -49,18 +58,17 @@ def handover_age():
 	kit = os.path.join(home.REPO, home.KIT_FOLDER)
 	if not os.path.isfile(os.path.join(kit, "master.py")) or os.path.isfile(os.path.join(home.REPO, "tests", "test-kit.sh")):
 		kit = None  # Ordinary project folder or kit source checkout.
-	deadline = time.time() + HANDOVER_WALK_SECONDS
-	changed = seen = 0
+	deadline = time.monotonic() + HANDOVER_WALK_SECONDS
+	changed = seen = steps = 0
 	HANDOVER_CAPPED = False
 	stack = [home.REPO]
 	while stack and not HANDOVER_CAPPED:
-		try:
-			directory = stack.pop()
-			with os.scandir(directory) as it:
-				entries = list(it)
-		except OSError:
-			continue
-		for en in entries:
+		directory = stack.pop()
+		for en in _entries(directory):
+			steps += 1	# folders and skipped names cost time too
+			if steps % 256 == 0 and time.monotonic() > deadline:
+				HANDOVER_CAPPED = True
+				break
 			if directory == kit and en.name not in ("plugins", "briefs") + P.CONFIG_NAMES:
 				continue
 			try:
@@ -74,9 +82,10 @@ def handover_age():
 					changed += 1
 			except OSError:
 				continue
-			if seen >= HANDOVER_WALK_FILES or (seen % 256 == 0 and time.time() > deadline):
+			if seen >= HANDOVER_WALK_FILES:
 				HANDOVER_CAPPED = True
 				break
+		HANDOVER_CAPPED = HANDOVER_CAPPED or bool(stack) and time.monotonic() > deadline
 	return int((time.time() - ht) / 60), changed, 0
 
 

@@ -72,6 +72,11 @@ def normalize_hook_payload(data):
 	_one_reading(norm)
 	if "tool_input" in norm and not isinstance(norm["tool_input"], dict):
 		norm["tool_input"] = {}
+	# the child id under the one name that checks and plugins read, whatever the host's payload calls it
+	owner = protocol_owner(proto)
+	child = owner.hook_agent_id(norm) if owner is not None else ""
+	if child and not norm.get("agent_id"):
+		norm["agent_id"] = child
 	return proto, norm
 
 
@@ -113,6 +118,8 @@ def _normalize_hook_payload(data):
 			try:
 				raw_inp = json.loads(data["toolArgs"])
 			except Exception:
+				raw_inp = {}
+			if not isinstance(raw_inp, dict):
 				raw_inp = {}
 		elif not raw_inp and isinstance(data.get("toolArgs"), dict):
 			raw_inp = data["toolArgs"]

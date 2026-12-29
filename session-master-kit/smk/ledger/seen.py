@@ -12,6 +12,7 @@ from smk.ledger import store
 
 SESSIONS_KEPT = 200
 PRINT_MAX = 9000	# agent hosts cut a tool result above 10000 characters: more than this does not count as read
+PART = 8000	# characters of a longer message printed at once
 
 
 def _path():
@@ -32,7 +33,13 @@ def _load():
 	if status == "missing":
 		return {}
 	data = data or {}	# a record that cannot be used takes an empty baseline: a new one "now" would release every held message
-	data.setdefault("baseline", {})
+	for part in ("baseline", "sessions", "partly"):	# a damaged part counts as empty: the messages are shown again
+		if part in data and not isinstance(data[part], dict):
+			del data[part]
+	data["baseline"] = {n: rev for n, rev in data.get("baseline", {}).items() if type(rev) is int}
+	if "sessions" in data:
+		data["sessions"] = {pid: {n: [rev for rev in revs if type(rev) is int] for n, revs in row.items() if isinstance(revs, list)}
+		                    for pid, row in data["sessions"].items() if isinstance(row, dict)}
 	return data
 
 
@@ -97,6 +104,25 @@ def current(n, pid, events):
 	return not latest or latest in _load().get("sessions", {}).get(str(pid), {}).get(str(n), ())
 
 
+def _read_so_far(data, pid, n, rev, size):
+	"""How many of the SIZE characters of the author message REV of question N were printed to session PID, as parts of a long one.
+	A record that names no part of this message counts as none: it is printed from its start."""
+	part = data.get("partly", {}).get(str(pid))
+	if not isinstance(part, list) or len(part) != 3 or part[:2] != [n, rev] or type(part[2]) is not int:
+		return 0
+	return part[2] if 0 < part[2] < size and part[2] % PART == 0 else 0
+
+
+def _keep_part(data, pid, part):
+	"""Record PART (question, revision, characters printed) as what session PID reads now, None when it has read the message."""
+	partly = data.setdefault("partly", {})
+	partly.pop(str(pid), None)
+	if part:
+		partly[str(pid)] = part
+	for old in list(partly)[:-SESSIONS_KEPT]:
+		del partly[old]
+
+
 def refuse(numbers, pid=None, events=None):
 	"""Print the author messages of NUMBERS that this session missed, record the printed ones and raise, so that nothing is written."""
 	pid = pid or _session()
@@ -107,9 +133,16 @@ def refuse(numbers, pid=None, events=None):
 	missed = [(n, rev, message) for n in numbers for rev, message in _unshown(data, threads, n, pid)]
 	if not missed:
 		return
-	lines, shown, size = [], {}, 0
+	lines, shown, size, part = [], {}, 0, None
 	for n, rev, message in missed:
-		line = "Q%d: author message of %s, not shown to this session before:\n%s" % (n, message["time"], PC.terminal_text(message["text"]))
+		text = PC.terminal_text(message["text"])
+		start = _read_so_far(data, pid, n, rev, len(text)) if not lines else 0
+		line = "Q%d: author message of %s, not shown to this session before%s:\n%s" % (
+			n, message["time"], " (continued)" if start else "", text[start:])
+		if not lines and len(line) > PRINT_MAX:	# longer than one output: in parts, and seen after the last one
+			part = [n, rev, start + PART]
+			lines = [line[:len(line) - len(text) + part[2]], "%d more characters not printed here: repeat the command to read on." % (len(text) - part[2])]
+			break
 		size += len(line)
 		if lines and size > PRINT_MAX:
 			lines.append("%d more not printed here: repeat the command to read them." % (len(missed) - len(lines)))
@@ -118,6 +151,8 @@ def refuse(numbers, pid=None, events=None):
 		shown.setdefault(n, []).append(rev)
 	if not os.environ.get("SMK_REQUEST_WAITING"):	# a run from the waiting folder: nobody reads its output
 		mark(shown, pid)
+		if part or str(pid) in data.get("partly", {}):
+			_update(lambda d: _keep_part(d, pid, part))
 	names = ", ".join("Q%d" % n for n in dict.fromkeys(n for n, _, _ in missed))
 	raise KitError("\n".join(lines) + "\nNothing was written: an author message of %s was not shown to this session (q-show). "
 	               "Read it, then repeat the command." % names)
@@ -173,7 +208,7 @@ def note_printed(text):
 	if "Q" not in text or len(text) > PRINT_MAX:
 		return
 	pid = _session()
-	if not pid:
+	if not pid or "Answer for Q" not in text and "Author question Q" not in text and "baseline" in _load():
 		return
 	threads = replay.question_threads(store.ledger_events(False))
 	data, shown = _record(threads), {}

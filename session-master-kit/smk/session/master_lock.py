@@ -330,7 +330,7 @@ def verify_owner_fence(expected):
 	        and type(lock.get("fence_token")) is int and lock["fence_token"] > 0
 	        and all(lock.get(k) == expected.get(k) for k in ("pid", "lstart", "fence_token"))
 	        and processes.owner_state(lock) == "alive"):
-		raise KitError("BLOCKED (master lock): recurring owner fence changed or cannot be verified")
+		raise KitError("BLOCKED (master lock): recurring owner fence changed or cannot be verified; start the operation again from the master session")
 	return lock
 
 

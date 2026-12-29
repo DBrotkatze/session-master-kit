@@ -51,10 +51,12 @@ def code_agents(paths=(), key=None):
 			names.add(os.path.splitext(b)[0])
 	out = []
 	for e in running.read_procs():
-		if e.get("kind") != "agent" or not registry.execution.may_run(e) or registry.agent_state(e) not in registry.execution.RESERVED:
+		if e.get("kind") != "agent" or not registry.execution.may_run(e):
 			continue
 		project = e.get("project_id") or "home"
-		if home.PROJECTS and key not in (None, project):
+		if home.PROJECTS and key not in (None, project):	# before the state is read from files and processes
+			continue
+		if registry.agent_state(e) not in registry.execution.RESERVED:
 			continue
 		if project not in patterns:
 			patterns[project] = _source_names(project)

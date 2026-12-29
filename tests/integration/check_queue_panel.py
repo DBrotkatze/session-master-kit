@@ -178,7 +178,7 @@ async function run(w, h, theme) {
   await refresh();
   check(name + ' empty queue in words', await waitFor(seen('[data-queue-nomachines]'), 5000) && await js(seen('[data-queue-empty]')) && await js(seen('[data-queue-paused]'))
     && await js(`${PANEL}.querySelectorAll('[data-job], [data-machine]').length`) === 0, await text('.card-body'));
-  answer = structuredClone(example); answer.agents.hold = 'the word stop in the chat'; await refresh();
+  answer = structuredClone(example); answer.agents.hold = 'by hand'; await refresh();
   check(name + ' next agents: all held', await waitFor(seen('[data-agents-held]'), 5000), await text('[data-queue-agents]'));
   answer = { ...structuredClone(example), service: false }; await refresh();
   check(name + ' service not running: said, buttons still work', await waitFor(seen('[data-queue-down]'), 5000) && await js(`!!${IN('[data-job="11"] [data-cancel]')} && !${IN('[data-job="11"] [data-cancel]')}.disabled`) === true, await text('.card-body'));

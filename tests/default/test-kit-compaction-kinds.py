@@ -174,6 +174,18 @@ class KindTests(unittest.TestCase):
 		self.assertEqual(self.save([auto], sid=None), [])
 		self.assertEqual(self.claude.compactions_to_save(None, 'master-id', [auto]), [])
 
+	def test_safety_net_is_its_own_kind(self):
+		"""A safety-net row of this session gives its compaction the kind, through the mod or typed; other sessions keep theirs."""
+		write_rows(self.transcript, boundary(1), summary(1, ASKED), boundary(3), summary(3), boundary(5))
+		row = lambda n, **more: dict({'event': 'safety-net', 'provider': 'claude', 'session_id': 'master-id',
+		                              'ts': D.P._iso_to_epoch(stamp(n)) - 2, 'end': D.P._iso_to_epoch(stamp(n))}, **more)
+		write_rows(self.log, row(1), row(3), row(5, session_id='other-id'), row(5, provider='gpt'))
+		events = self.events()
+		self.assertEqual([e['kind'] for e in events], ['safety-net', 'safety-net', 'unknown'])
+		self.assertEqual([r['kind'] for r in self.save(events)], ['safety-net', 'safety-net', 'unknown'])
+		self.transcript.unlink()
+		self.assertEqual([e['kind'] for e in self.events()], ['safety-net', 'safety-net', 'unknown'])
+
 	def test_dashboard_saves_and_counts_kinds(self):
 		"""Reading the context panel saves the entries; the history payload counts every kind over all entries."""
 		write_rows(self.transcript, boundary(1, 'auto'), boundary(2), summary(2, ASKED), boundary(3), summary(3), boundary(4),
@@ -187,7 +199,7 @@ class KindTests(unittest.TestCase):
 			source = ('claude', 'master-id', str(self.transcript), str(self.log))
 			with mock.patch.dict(D._COMPACTION_SOURCES, {'master': source}, clear=True):
 				data = D.compaction_history('master', 1)
-		self.assertEqual(data['summary']['kinds'], {'auto': 2, 'self': 1, 'manual': 1, 'unknown': 1})
+		self.assertEqual(data['summary']['kinds'], {'auto': 2, 'self': 1, 'safety-net': 0, 'manual': 1, 'unknown': 1})
 		self.assertEqual(data['summary']['count'], 5)
 
 	def test_dashboard_lists_every_compaction_without_a_limit(self):

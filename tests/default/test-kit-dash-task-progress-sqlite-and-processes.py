@@ -9,6 +9,7 @@ import sqlite3
 import sys
 import tempfile
 import time
+from types import SimpleNamespace
 from unittest.mock import patch
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import ledger_fixture as lf
@@ -84,6 +85,27 @@ def test_sqlite_panel_lists_only_sqlite_files():
 	wanted = {"real.sqlite", "upper.SQLITE", "deep/copies/kept.sqlite"}
 	assert names & {os.path.relpath(p, M.STATE).replace(os.sep, "/") for p in made} == wanted, names
 	assert "real.sqlite" in top and not top & {"text.sqlite", "database.db"}, top
+
+
+def test_sqlite_index_on_another_drive():
+	"""On Windows an index folder on another drive has no path relative to the state folder: its databases are listed by their own folder."""
+	from smk.dashboard import metrics_sqlite
+	folder = tempfile.mkdtemp(prefix="drive-")
+	c = sqlite3.connect(os.path.join(folder, "docs.sqlite"))
+	c.execute("CREATE TABLE t(x)")
+	c.commit()
+	c.close()
+	real = os.path.relpath
+
+	def relpath(path, start=os.curdir):
+		if path.startswith(folder) and not start.startswith(folder):
+			raise ValueError("path is on mount 'D:', start on mount 'C:'")
+		return real(path, start)
+	for projects, prefix, name in ((None, "", "docs.sqlite"), ({"b": 1}, "rag/projects/b/", "rag/projects/b/docs.sqlite")):
+		with patch.object(metrics_sqlite, "shared", SimpleNamespace(M=SimpleNamespace(STATE=M.STATE, PROJECTS=projects), P=metrics_sqlite.shared.P)), patch.object(metrics_sqlite, "_index_folders", lambda: [(folder, prefix, "b")]), \
+				patch.object(os.path, "relpath", relpath):
+			found = {path: rel for rel, path in metrics_sqlite._walk_sqlite_dbs()}
+		assert found[os.path.join(os.path.abspath(folder), "docs.sqlite")] == name, found
 
 
 def test_sqlite_totals_skip_agent_copies_and_unlisted():

@@ -311,7 +311,7 @@ class StatusList(unittest.TestCase):
 		self.assertNotIn("QUIET", full)
 
 	def test_handoffs_need_open_tasks_and_no_successor(self):
-		"""An unverified successor leaves an open handoff actionable in both views."""
+		"""A registered successor settles a handoff in both views; without one it stays actionable."""
 		for name in ("waiting", "replaced", "closed", "in-place"):
 			self.status(name, b"STATUS: HANDOFF\n- handed over the report\n")
 		self.status("in-place", b"STATUS: HANDOFF\n- 2025-04-06 11:00 successor briefed: continue.md\n")
@@ -328,19 +328,19 @@ class StatusList(unittest.TestCase):
 		self.assertIn("brief waiting --continue", short)
 		self.assertIn("t3-successor UNKNOWN", short)
 		self.assertIn("in-place UNKNOWN", short)
-		self.assertIn("replaced HANDOFF", short)
-		self.assertIn("brief replaced --continue", short)
+		self.assertNotIn("replaced HANDOFF", short)
+		self.assertNotIn("brief replaced --continue", short)
 		self.assertNotIn("closed HANDOFF", short)
 		full = self.view("--full")
 		self.assertIn("closed HANDOFF", full)
 		self.assertIn("replaced HANDOFF", full)
-		self.assertIn("brief replaced --continue", full)
+		self.assertNotIn("brief replaced --continue", full)
 		self.assertNotIn("brief closed --continue", full)
 
 	def test_only_verified_successors_cover_handoffs(self):
-		"""A failed attempt or a registration alone cannot settle a handoff."""
-		pending = ("failed", "conflict", "registered", "unproven", "elsewhere")
-		covered = ("live", "completed", "retried")
+		"""A registered successor settles a handoff; a failed attempt or one of another project does not."""
+		pending = ("failed", "conflict", "elsewhere")
+		covered = ("live", "completed", "retried", "registered", "unproven")
 		agents = []
 		for name in pending + covered:
 			self.status(name, b"STATUS: HANDOFF\n")

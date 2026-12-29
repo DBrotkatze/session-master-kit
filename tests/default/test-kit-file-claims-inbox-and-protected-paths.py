@@ -324,7 +324,7 @@ class AgentEnd(unittest.TestCase):
 	def setUp(self):
 		"""A project with an event-recording plugin, an open task 1 and the agent `job-x` (id `aid123`, work folder, claims)."""
 		self.agents = os.path.join(os.path.realpath(TMP), "agents-%d" % Proj.n)
-		self.P = P = Proj({"tooling": {"agent_cache_dir": self.agents}})
+		self.P = P = Proj({"tooling": {"agent_cache_dir": self.agents}, "work_sweep": {"enabled": True}})
 		P.env["MASTER_NO_PLUGINS"] = "0"
 		write(os.path.join(P.kit, "plugins", "rec.py"), self.PLUGIN)
 		self.assertEqual(P.run("claim", "boss").returncode, 0)

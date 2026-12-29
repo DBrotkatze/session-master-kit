@@ -47,8 +47,48 @@ from xml.parsers.expat import ExpatError
 
 TESTS = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(TESTS)
-# a test never writes into the caller's index folders, nor works as the caller's project (runner and direct runs)
-for _name in ("SESSION_MASTER_RAG_DIR", "CLAUDE_RAG_DIR", "SESSION_MASTER_PROJECT_ID"):
+
+
+def _set_box():
+	"""Name the box of this process, the folders in which it may change kit databases and state files (KIT_TEST_SANDBOX). A test gets a new
+	folder, which also takes its temporary files and those of its children; KIT_TEST_BOX tells a test that the mark it got is a test's."""
+	script = os.path.basename(sys.argv[0])
+	mark = os.environ.get("KIT_TEST_SANDBOX")
+	if script.startswith("run"):	# a runner only marks the whole run; each test file makes its own box
+		os.environ.setdefault("KIT_TEST_SANDBOX", os.path.realpath(tempfile.gettempdir()))
+		return
+	if mark and (mark == os.environ.get("KIT_TEST_BOX") or not script.startswith(("test-", "test_", "live_"))):
+		return
+	box = tempfile.mkdtemp(prefix="b")
+	atexit.register(shutil.rmtree, box, True)	# registered first, so it runs after the clean-ups inside the box
+	own = [os.path.realpath(box)]
+	# the folder which tests/run-parallel.py made for this one file, with its copy of the kit, state and home
+	work = os.environ.get("SMK_TEST_SANDBOX")
+	if work and os.path.realpath(ROOT).startswith(os.path.realpath(work) + os.sep):
+		own.append(os.path.realpath(work))
+	os.environ["KIT_TEST_SANDBOX"] = os.environ["KIT_TEST_BOX"] = os.pathsep.join(own)
+	os.environ["TMPDIR"] = os.environ["TEMP"] = os.environ["TMP"] = box
+	tempfile.tempdir = None
+
+
+# from here on a write to a kit database or state file outside the box is refused (smk/base/sandbox.py), also in started programs
+_set_box()
+os.environ.setdefault("KIT_TEST_LIVE", os.environ.get("SESSION_MASTER_DIR", ""))
+# a plain Python child which never calls the loader reads guard_site/sitecustomize.py (not with -I, -E or -S)
+_site = os.path.join(TESTS, "guard_site")
+os.environ["PYTHONPATH"] = os.pathsep.join([_site, *(p for p in os.environ.get("PYTHONPATH", "").split(os.pathsep) if p and p != _site)])
+# an import of a kit module in this checkout may name it as the project, whose .smk then gets its .gitignore: made before the guard stands
+_hidden = os.path.join(ROOT, ".smk", ".gitignore")
+if not (os.path.isfile(_hidden) and os.path.getsize(_hidden)):
+	try:
+		os.makedirs(os.path.dirname(_hidden), exist_ok=True)
+		with open(_hidden, "a", encoding="utf-8") as _f:
+			_f.write("*\n")
+	except (OSError, RuntimeError):	# a read-only checkout; RuntimeError: a guard which this process inherited refuses it
+		pass
+# a test never writes into the caller's index folders, nor works as the caller's project (runner and direct runs); the state folder
+# goes with isolate_home() below, so that a child keeps the one its test gave it
+for _name in ("SESSION_MASTER_RAG_DIR", "CLAUDE_RAG_DIR", "SESSION_MASTER_PROJECT_ID", "SESSION_MASTER_PROJECT_DIR"):
 	os.environ.pop(_name, None)
 os.environ.setdefault("SMK_NO_TOOL_HINTS", "1")	# no test sees the tools of this machine
 os.environ.setdefault("SESSION_MASTER_WORK_ZONE", "off")	# fixtures write in temp folders; test-kit-work-folders.py tests the checks
@@ -57,6 +97,11 @@ KIT_FOLDER = "session-master-kit"
 KIT = os.path.join(ROOT, KIT_FOLDER)
 
 # Public module name -> file below the kit folder, for names that are not simply NAME.py (the single place to change when files move).
+_spec = importlib.util.spec_from_file_location("kit_test_sandbox", os.path.join(KIT, "smk", "base", "sandbox.py"))
+if os.path.isfile(_spec.origin):	# not in an unpacked older release
+	sandbox = importlib.util.module_from_spec(_spec)
+	_spec.loader.exec_module(sandbox)
+	sandbox.guard()
 _FILES = {"providers": "providers/__init__.py", "readers": "readers/__init__.py"}
 # Modules that moved into the package smk: the new place is used when the kit folder has it (a folder of an older version has the old one).
 _MOVED = {"platform_compat": "smk/base/platform_compat.py", "state_files": "smk/base/state_files.py", "readers": "smk/readers/__init__.py"}

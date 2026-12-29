@@ -7,10 +7,16 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 import kit as tkit  # noqa: E402  (shared test helper)
 
+if hasattr(time, "tzset"):	# five past twelve here: no test runs over the full hour or the midnight at which a waiting batch starts by itself
+	_now = time.gmtime()
+	_off = _now.tm_hour * 60 + _now.tm_min - 725
+	os.environ["TZ"] = "TST%s%d:%02d" % ("-" if _off < 0 else "+", abs(_off) // 60, abs(_off) % 60)
+	time.tzset()
 ROOT = Path(sys.argv.pop(1)).resolve() if len(sys.argv) > 1 and not sys.argv[1].startswith("-") else Path(__file__).resolve().parents[1]
 T = tempfile.mkdtemp(prefix="kitflow-")
 atexit.register(shutil.rmtree, T, ignore_errors=True)
@@ -104,6 +110,11 @@ class BatchCase(unittest.TestCase):
 	def open_faults(self):
 		"""Return the open faults of batch 1."""
 		return [f for f in self.batches()["1"]["faults"] if f["open"]]
+
+	def reviewed(self):
+		"""The verdict of a review job which is no coder, for every change of batch 1."""
+		tkit.write(os.path.join(STATE, "review-results.json"), json.dumps({"runs": [
+			{"job": "reader", "batch": "1", "verdict": "ok", "why": "", "changes": [c["job"] for c in self.batches()["1"]["changes"]]}]}))
 
 	def two(self):
 		"""Add two changes to different files."""

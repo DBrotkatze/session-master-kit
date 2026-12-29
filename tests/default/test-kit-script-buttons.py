@@ -36,6 +36,7 @@ class Buttons(unittest.TestCase):
 	def script(self, name, text="#!/bin/sh\necho hello\n"):
 		path = self.folder / name
 		path.write_text(text, encoding="utf-8", newline="\n")
+		path.chmod(0o755)
 		return "scripts/" + name
 
 	def question(self, *action, title="Buttons"):
@@ -235,10 +236,10 @@ class Buttons(unittest.TestCase):
 
 	def test_options_of_the_command_are_not_swallowed(self):
 		script = self.script("opt.sh")
-		n = self.question("--action", "L", script, "--default", "a")
+		n = self.question("--action", "L", script, "--board", "B")
 		self.assertEqual(self.of(n)[0]["args"], [])
 		self.assertNotEqual(F.cli("q-action", n, "--action", "L", script, "--clear", "--action", "M", script)[0], 0)
-		n = self.question("--action", "L", script, "--default", "--end-action", "--default", "a")
+		n = self.question("--action", "L", script, "--default", "--end-action", "--board", "B")
 		self.assertEqual(self.of(n)[0]["args"], ["--default"])
 
 	def test_end_of_a_run_is_urgent(self):
@@ -248,6 +249,7 @@ class Buttons(unittest.TestCase):
 	def test_state_folder_is_allowed(self):
 		path = Path(F.STATE) / "in-state.py"
 		path.write_text("print(1)\n", encoding="utf-8")
+		path.chmod(0o755)
 		n = self.question("--action", "State", str(path))
 		self.assertEqual(self.of(n)[0]["path"], os.path.realpath(path))
 
@@ -297,7 +299,7 @@ class Buttons(unittest.TestCase):
 		n = self.question("--action", "Go", self.script("d.sh"))
 		F.cli("q-answer", n, "done", check=True)
 		self.assertTrue(self.detail(n)["scripts_active"])	# answered, it waits for the master: still open
-		F.cli("q-reply", n, "Ran it", check=True)
+		F.cli("q-reply", n, "--ask", "Ran it", check=True)
 		F.cli("q-done", n, "finished", check=True)
 		q = self.detail(n)
 		self.assertFalse(q["scripts_active"])

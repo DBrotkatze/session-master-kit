@@ -143,11 +143,13 @@ def summarize_by_provider_and_model(project_dir, config=None):
 	"""Return {"by_provider": {...}, "by_model": {...}}: per key the task count, average quality, per-complexity averages, latest confidence and the highest complexity with average quality >= 3."""
 	rows = {"by_provider": {}, "by_model": {}}
 	for rec in load_records(project_dir, config):
+		counted = set()
 		for item in normalize_models(rec.get("models")):
 			# Each outcome contributes once to both its provider and model summary.
 			for group, key in (("by_provider", item["provider"]), ("by_model", item["model"])):
-				if not key:
+				if not key or (group, key) in counted:
 					continue
+				counted.add((group, key))
 				s = rows[group].setdefault(key, {"count": 0, "avg_quality": None, "by_complexity": {}, "latest_confidence": "", "confidence_notes": [], "recommended_max_complexity": ""})
 				s["count"] += 1
 				if rec.get("quality") is not None:

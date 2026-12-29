@@ -111,14 +111,12 @@ def _ended(pid, marker):
 
 
 def _record_alive(path):
-	"""Return True when the pid record or lease PATH names a process that runs or cannot be checked."""
+	"""Return False only when the pid record or lease PATH names a process that has ended. One that cannot be read, or that names no process,
+	proves nothing."""
 	if path.endswith(".pid"):
-		pid = _plain_pid(path)
-		return pid is not None and not _ended(pid, "dashboard.py")
+		return not _ended(_plain_pid(path), "dashboard.py")
 	rec = _load(path)
-	if not isinstance(rec, dict) or not rec.get("pid"):
-		return False
-	return M.owner_state(rec) != "dead"
+	return not isinstance(rec, dict) or M.owner_state(rec) != "dead"
 
 
 def _lock_held(path):
@@ -202,7 +200,7 @@ def _deletable(path, limit, guard):
 	size, locks, records = _scan(path, limit)
 	guard.check(path)
 	if any(_record_alive(p) for p in records):
-		raise _Keep("a recorded process is alive")
+		raise _Keep("a recorded process is alive or cannot be checked")
 	if any(_lock_held(p) for p in locks):
 		raise _Keep("a lock in it is held")
 	return size
@@ -268,15 +266,19 @@ def _clean(label, paths, limit, dry, deadline):
 # ---- part logs ----
 
 def _log_files():
-	"""Return the log files of the kit, by exact name: text written for people that no part of the kit reads back as data."""
+	"""Return the log files of the kit, by exact name: text written for people that no part of the kit reads back as data. A log that an
+	interrupted rotation left only as NAME.rotating (Windows) is named too."""
+	def found(*parts):
+		"""The logs that match the pattern, whole or half rotated."""
+		pattern = os.path.join(*parts)
+		return glob.glob(pattern) + [p.removesuffix(".rotating") for p in glob.glob(pattern + ".rotating")]
 	state = glob.escape(M.STATE)
 	out = [M.AFTER_LOG]
 	for name in ("plugin.log", "spawn.log"):
-		out += glob.glob(os.path.join(state, "plugins", "*", name))
-	out += [p for p in glob.glob(os.path.join(glob.escape(home.KIT_STATE), "dashboard-*.log"))
-	        if re.match(r"dashboard-\d+\.log$", os.path.basename(p))]
+		out += found(state, "plugins", "*", name)
+	out += [p for p in found(glob.escape(home.KIT_STATE), "dashboard-*.log") if re.match(r"dashboard-\d+\.log$", os.path.basename(p))]
 	try:
-		out += glob.glob(os.path.join(glob.escape(M._submod("copies").copies_dir()), "logs", "*-test.log"))
+		out += found(glob.escape(M._submod("copies").copies_dir()), "logs", "*-test.log")
 	except Exception:	# a damaged copies setting: its logs stay as they are
 		pass
 	return sorted(set(out))
@@ -289,18 +291,24 @@ def _shift(path, keep):
 			M.PC.replace_atomic("%s.%d.gz" % (path, n), "%s.%d.gz" % (path, n + 1))
 
 
+def _copy_upto(src, out, size):
+	"""Copy the file SRC from its position to the offset SIZE into OUT."""
+	while src.tell() < size and (data := src.read(min(1 << 20, size - src.tell()))):
+		out.write(data)
+
+
 def _copy_settled(path, dst):
-	"""Compress PATH into DST and follow its growth until it stays unchanged for SETTLE_S. Return the number of bytes copied, or None when
-	the file was still written to after BUSY_S."""
+	"""Compress PATH into DST and follow its growth until it stays unchanged for SETTLE_S. Return (bytes copied, state of the file), or None
+	when the file was still written to after BUSY_S."""
 	end = time.monotonic() + BUSY_S
 	with open(path, "rb") as src, gzip.open(dst, "wb") as out:
 		while True:
-			shutil.copyfileobj(src, out)
+			_copy_upto(src, out, os.fstat(src.fileno()).st_size)	# not to the end: a busy writer moves it on
 			before = os.fstat(src.fileno())
 			time.sleep(SETTLE_S)
 			after = os.fstat(src.fileno())
 			if (before.st_size, before.st_mtime_ns) == (after.st_size, after.st_mtime_ns) and after.st_size == src.tell():
-				return src.tell()
+				return src.tell(), after
 			if after.st_size < src.tell() or time.monotonic() > end:	# cut by its writer, or busy
 				return None
 
@@ -313,7 +321,6 @@ def _rotate(path, keep):
 	Windows: a writer that holds the file would go on at its old position, so the file is renamed instead. The rename fails while the file is
 	open; then the log stays until its writer has ended."""
 	tmp, first = path + ".rotate.gz", path + ".1.gz"
-	mode = stat.S_IMODE(os.stat(path).st_mode)
 	if M.PC.is_windows():
 		side = path + ".rotating"
 		if not os.path.exists(side):	# else: left by an interrupted run, finished now
@@ -327,9 +334,10 @@ def _rotate(path, keep):
 		M.PC.replace_atomic(tmp, first)
 		os.remove(side)
 	else:
+		mode = stat.S_IMODE(os.stat(path).st_mode)
 		try:
-			done = _copy_settled(path, tmp)
-			if done is None:
+			settled = _copy_settled(path, tmp)
+			if settled is None:
 				os.remove(tmp)
 				return False
 		except OSError:
@@ -339,13 +347,15 @@ def _rotate(path, keep):
 		M.PC.apply_mode(tmp, mode)
 		_shift(path, keep)
 		M.PC.replace_atomic(tmp, first)
+		done, copied = settled
 		with open(path, "r+b") as f:
-			while os.fstat(f.fileno()).st_size > done:
+			if not os.path.samestat(os.fstat(f.fileno()), copied):
+				return True	# its writer made a new file meanwhile: nothing of that one is archived, so it is not cut
+			while (size := os.fstat(f.fileno()).st_size) > done:
 				f.seek(done)
-				more = f.read()
 				with gzip.open(first, "ab") as out:
-					out.write(more)
-				done += len(more)
+					_copy_upto(f, out, size)
+				done = f.tell()
 			f.truncate(0)
 	with open(path, "ab") as f:
 		f.write(("--- %s log rotated, older lines: %s ---\n" % (timefmt.format_local(), os.path.basename(first))).encode("utf-8"))
@@ -387,11 +397,13 @@ def part_logs(conf, dry, now):
 	limit, keep = _num(conf, "log_max_mb", 5) * 1048576, max(1, int(_num(conf, "log_keep", 3)))
 	big = []
 	for path in _log_files():
+		half = path + ".rotating" if M.PC.is_windows() else ""	# left by an interrupted rotation: finished whatever its size
+		half = half if os.path.isfile(half) else ""
 		try:
-			st = os.lstat(path)
+			st = os.lstat(half or path)
 		except OSError:
 			continue
-		if stat.S_ISREG(st.st_mode) and st.st_size > limit:
+		if stat.S_ISREG(st.st_mode) and (half or st.st_size > limit):
 			big.append((path, st.st_size))
 	if dry or not big:
 		return actions + ["would rotate %s (%s)" % (p, _mb(s)) for p, s in big], warnings
@@ -515,6 +527,24 @@ def _state_folders(root, test_temp=None):
 	return out
 
 
+def _sum_until(tops, deadline):
+	"""(bytes of the files below the folders TOPS, True when all were counted before the time DEADLINE)."""
+	size = 0
+	for top in tops:
+		if time.monotonic() > deadline:
+			return size, False
+		for dp, _dn, fn in os.walk(top):
+			for i in range(0, max(len(fn), 1), 1000):
+				if time.monotonic() > deadline:
+					return size, False
+				for f in fn[i:i + 1000]:
+					try:
+						size += os.lstat(os.path.join(dp, f)).st_size
+					except OSError:
+						pass
+	return size, True
+
+
 def _unknown_work_dirs(deadline):
 	"""Return a warning line with number and size of the folders in the agents' work root that no registry knows, or None."""
 	roots = [r for r in M._work_roots() if os.path.isdir(r)]
@@ -529,17 +559,8 @@ def _unknown_work_dirs(deadline):
 	unknown = [e.path for root in roots for e in os.scandir(root) if e.is_dir(follow_symlinks=False) and os.path.realpath(e.path) not in known]
 	if not unknown:
 		return None
-	size, part = 0, ""
-	for path in unknown:
-		for dp, _dn, fn in os.walk(path):
-			if time.monotonic() > deadline:
-				part = "more than "
-				break
-			for f in fn:
-				try:
-					size += os.lstat(os.path.join(dp, f)).st_size
-				except OSError:
-					pass
+	size, complete = _sum_until(unknown, deadline)
+	part = "" if complete else "more than "
 	return "%d folder(s) in the agents' work folder are in no registry (%s%s), they are never deleted: %s; list: master.py sweep-work --dry-run" % (
 		len(unknown), part, _mb(size), ", ".join(roots))
 

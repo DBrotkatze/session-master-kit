@@ -19,6 +19,16 @@ JOBS = ["c1", "c2", "c3", "c4", "c5"]
 
 class Groups(BatchCase):
 	"""One review order per group."""
+	def test_what_counts_as_evidence(self):
+		"""A file of any name or a test; an abbreviation is none."""
+		def accepted(why):
+			return batch_review._arguments(["a=2/1", "--accept", "a=x | " + why])[1]
+		for why in ("see x.py", "see src/x.py", "see x.c", "covered by test_calc", "tests/test-x.py"):
+			self.assertIn("a", accepted(why))
+		for why in ("the same, e.g. nothing", "i.e. no change", "at 9 a.m. it ran", "no reason"):
+			with self.subTest(why=why), self.assertRaisesRegex(Exception, "needs evidence"):
+				accepted(why)
+
 	def joined(self, jobs=JOBS, **batch):
 		"""Join a batch of one new file per job."""
 		self.config(review=True, **batch)
@@ -135,16 +145,19 @@ class Groups(BatchCase):
 		self.assertIn("not JOB=", refuse("c5=1"))
 		self.assertIn("no change of batch 1: zz", refuse("c5=1/1", "zz=1/1"))
 		self.assertIn("for c1, c2, c3, c4, c5", self.fail_with("batch", "passed", "1"))
-		out = self.done("c5=0/0")
-		self.assertIn("no fault planted in c5", out)
+		self.assertIn("no fault planted", refuse("c5=0/0"))
+		out = self.done("c5=1/0")
+		self.assertIn("c5: 1 planted fault not caught", out)
 		self.assertIn("still to review: c1, c2, c3, c4", out)
 		self.assertIn("for c1, c2, c3, c4", self.fail_with("batch", "passed", "1"))
 		self.assertNotIn("still to review", self.done("c1=1/1", "c2=1/0", "c3=2/2", "c4=1/1"))
 		self.assertEqual(self.batches()["1"]["counts"]["c2"], [1, 0])
 		self.done("c1=4/4", "c2=1/1", "c3=1/1", "c4=1/1")
 		self.assertEqual(self.batches()["1"]["counts"]["c1"], [4, 4])
-		self.assertIn("no fault planted in c5", self.fail_with("batch", "passed", "1"))
+		self.assertIn("c5: 1 planted fault not caught", self.fail_with("batch", "passed", "1"))
 		self.done("c5=1/1")
+		self.assertIn("no review job has a verdict", self.fail_with("batch", "passed", "1"))
+		self.reviewed()
 		self.ok("batch", "passed", "1")
 
 	def test_reviews_side_by_side_keep_all_counts(self):

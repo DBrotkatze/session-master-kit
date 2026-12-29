@@ -1,6 +1,8 @@
 """The script buttons of a question in the ledger: attach or remove them (master only), read them, add the line of a finished run."""
+import hashlib
 import os
 
+from smk.base import platform_compat as PC
 from smk.base.errors import KitError
 from smk.ledger import append
 from smk.ledger import host
@@ -44,8 +46,42 @@ def attach(n, actions):
 	refuse_others()
 	if not any(ev.get("kind") == "q" and str(ev.get("id")) == str(n) and ev.get("event") in ("add", "ask") for ev in store.ledger_events(False)):
 		raise KitError(f"Q{n}: no such question")
-	append.ledger_append([{"kind": "q", "id": n, "event": "script", "actions": actions}])
+	append.ledger_append([event(n, actions)])
+	attached(n, actions)
+
+
+def event(n, actions):
+	"""The ledger event which makes ACTIONS the buttons of question N; a message written with it and the buttons change together."""
+	return {"kind": "q", "id": n, "event": "script", "actions": actions}
+
+
+def attached(n, actions):
+	"""After the write of event(N, ACTIONS): check what the ledger holds now and say it."""
+	_read_back(n, actions)
 	print(f"Q{n}: " + (f"{len(actions)} script button(s): " + ", ".join(a["label"] for a in actions) if actions else "script buttons removed"))
+
+
+def _read_back(n, actions):
+	"""The buttons of question N as the ledger now holds them are the ACTIONS asked for, and their scripts can run."""
+	stored = of(store.ledger_events(False), n)
+	fields = ("label", "path", "args", "sha256")
+	if [[a.get(f) for f in fields] for a in stored] != [[a.get(f) for f in fields] for a in actions]:
+		raise KitError(f"Q{n}: the stored script buttons differ from the ones asked for. Attach them again with q-action {n}.")
+	for action in actions:
+		path = action["path"]
+		try:
+			with open(path, "rb") as f:
+				same = hashlib.sha256(f.read()).hexdigest() == action["sha256"]
+			fault = "changed" if not same else "is not executable" if not PC.is_windows() and not os.access(path, os.X_OK) else ""
+		except OSError:
+			fault = "is missing or cannot be read"
+		if fault:
+			raise KitError(f"Q{n}: the button {action['label']!r} is stored but does not work: {path} {fault}. Attach it again with q-action {n}.")
+
+
+def check_skipped(n, reason):
+	"""Record that the master let a text naming buttons through on a question without one, and why."""
+	append.ledger_append([{"kind": "q", "id": n, "event": "button_check_skipped", "reason": reason}])
 
 
 def chat_line(n, run_id, text):

@@ -871,8 +871,11 @@ class StateCommands(unittest.TestCase):
 			self.assertTrue(saved["worker_exit"])
 			receipt = json.loads(history.read_text())
 			self.assertEqual(receipt["status"], "INTERRUPTED")
-			M.write_procs([dict(saved, pending_history=receipt)])
-			runner._recover("stale")
+			from smk.upkeep import batch
+			M.write_procs([dict(saved, pending_history=receipt, status="docs/agent-status/stale.md")])
+			with patch.object(batch, "job_ended") as listed:	# the launcher died between the record of the run and the list of the batch
+				runner._recover("stale")
+			listed.assert_called_once_with(receipt, os.path.join(M.PROJECT, "docs/agent-status/stale.md"))
 			self.assertEqual(json.loads(history.read_text()), receipt)
 			self.assertIsNone(M.read_procs()[0]["pending_history"])
 

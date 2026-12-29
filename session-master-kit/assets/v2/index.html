@@ -291,6 +291,11 @@ const viewSettings = JSON.parse(document.getElementById('view-settings').textCon
       <div class="small text-secondary" x-text="'Started ' + (fmtStart(c().start) || '—') + ' · span ' + fmtDur(c().duration_s) + ' · active ' + fmtDur(c().active_s)"></div>
       <div class="small"><span x-text="'Master ' + (m().name || '(none)') + ' · ' + (m().state || '') + ' · '"></span><span title="Number of the current claim of the master role. Every takeover gets the next number (fence token)" x-text="'claim no. ' + (m().fence_token ?? '—')"></span> · <button type="button" class="btn btn-link btn-sm p-0 align-baseline text-decoration-underline inbox-link" @click="openInbox()" :aria-label="'Open inbox, ' + (m().inbox_unread ?? '—') + ' unread'" x-text="'inbox unread ' + (m().inbox_unread ?? '—')"></button></div>
       <template x-if="hookResult"><div class="alert alert-success d-block mt-2 mb-0 small text-break" role="status" x-text="hookResult" data-hook-result></div></template>
+      <template x-if="c().review_allowance"><div class="alert alert-warning d-block mt-2 mb-0" role="status" data-review-allowance>
+        <div class="fw-semibold text-break">⚠ No allowance left for reviews</div>
+        <div class="small text-break" x-text="reviewAllowanceText(c().review_allowance)"></div>
+        <template x-for="p in c().review_allowance.providers" :key="p.id"><div class="small text-break" x-text="p.label + (p.resets_at ? ' · resets ' + fmtWhen(p.resets_at) : ' · reset time unknown')"></div></template>
+      </div></template>
       <template x-for="(w, i) in (c().hook_warnings || [])" :key="i + w.title">
         <div :class="w.minor ? 'small text-warning mt-1' : 'alert alert-warning d-block mt-2 mb-0'" :role="w.minor ? 'note' : 'status'" data-hook-warning>
           <div class="text-break" :class="!w.minor && 'fw-semibold'" x-text="'⚠ ' + w.title"></div>
@@ -358,7 +363,12 @@ const viewSettings = JSON.parse(document.getElementById('view-settings').textCon
       </template>
       <template x-if="c().self_compaction"><div class="mt-1" data-self-compaction>
         <label class="form-check m-0" title="The master session may compact itself at a clean point; it saves handover and notes first"><input type="checkbox" class="form-check-input" :checked="c().self_compaction.supported && c().self_compaction.enabled" :disabled="busy || !c().self_compaction.supported" @change="setSelfCompaction($event.target)"><span class="form-check-label">Self-compaction</span></label>
-        <div class="small text-secondary text-break" x-show="!c().self_compaction.supported" x-text="c().self_compaction.reason"></div></div></template>
+        <div class="small text-secondary text-break" x-show="!c().self_compaction.supported" x-text="c().self_compaction.reason"></div>
+        <template x-if="c().self_compaction.safety_net"><div class="d-flex flex-wrap align-items-center column-gap-2" data-safety-net :title="'A conversation left unused for an hour drops out of the prompt cache and is then written again at twice the input price; compacting it while it is still cached costs less for a large one. ' + c().self_compaction.safety_net.minutes + ' quiet minutes are ' + (60 - c().self_compaction.safety_net.minutes) + ' minutes before the cache ends (60 minus the set minutes).'">
+          <label class="form-check m-0"><input type="checkbox" class="form-check-input" :checked="c().self_compaction.safety_net.supported && c().self_compaction.enabled && c().self_compaction.safety_net.enabled" :disabled="busy || !c().self_compaction.safety_net.supported || !c().self_compaction.enabled" @change="setSafetyNet('enabled', $event.target)"><span class="form-check-label">Safety-net compaction</span></label>
+          <label class="d-flex align-items-center column-gap-1 m-0">after <input type="number" class="form-control form-control-sm" style="width: 5rem" min="5" max="55" step="1" aria-label="Minutes of quiet before the compaction" :value="c().self_compaction.safety_net.minutes" :disabled="busy || !c().self_compaction.safety_net.supported || !c().self_compaction.enabled || !c().self_compaction.safety_net.enabled" @change="setSafetyNet('minutes', $event.target)"> <span x-text="'quiet minutes (' + (60 - c().self_compaction.safety_net.minutes) + ' minutes before the cache ends),'"></span></label>
+          <label class="d-flex align-items-center column-gap-1 m-0">from <input type="number" class="form-control form-control-sm" style="width: 8rem" :min="Math.min(100000, c().self_compaction.safety_net.hard)" :max="c().self_compaction.safety_net.hard" step="10000" aria-label="Smallest context in tokens compacted before the cache runs out" :value="c().self_compaction.safety_net.tokens" :disabled="busy || !c().self_compaction.safety_net.supported || !c().self_compaction.enabled || !c().self_compaction.safety_net.enabled" @change="setSafetyNet('tokens', $event.target)"> tokens</label>
+        </div></template></div></template>
       <template x-for="advice in (c().session_optimization ? [c().session_optimization] : [])" :key="advice.fence_token">
         <div class="alert alert-warning advice-alert d-block mt-2 mb-0" role="status" x-data="{ sent: false }">
           <div class="advice-title fw-semibold mb-1">⚠ Settings differ from the recommended ones</div>
@@ -410,7 +420,7 @@ const viewSettings = JSON.parse(document.getElementById('view-settings').textCon
             <span class="badge" :class="pc.detected ? 'bg-green-lt' : 'bg-secondary-lt'" :title="pc.detected ? 'The provider is installed on this computer' : 'The provider was not found on this computer'" x-text="pc.detected ? 'Installed' : 'Not installed'"></span>
             <span class="badge" x-show="!showsBar(pc)" :class="'bg-' + pc.quota_view.color + '-lt'" :title="quotaTitle(pc)" x-text="pc.quota_view.label"></span>
             <span class="badge bg-azure-lt" x-show="pc.complexity" title="Level of task complexity this provider is meant for (provider rules)" x-text="'Complexity ' + cap(pc.complexity)"></span>
-            <span class="badge bg-yellow-lt" x-show="(pc.new_limits || []).length" :title="newLimitsTitle(pc)">New limits</span>
+            <span class="badge bg-yellow-lt" x-show="newCount(pc)" :title="newLimitsTitle(pc)">New recommendations</span>
             <div class="ms-auto dropdown"><button type="button" class="btn btn-sm dropdown-toggle" data-bs-toggle="dropdown" data-bs-popper-config='{"strategy":"fixed"}' aria-haspopup="true" :aria-label="'Settings of ' + pc.label" title="Model tiers, limits and quota">Settings</button>
               <div class="dropdown-menu dropdown-menu-end">
                 <button type="button" class="dropdown-item" @click="openTiers(pc)" :title="'Models: ' + pc.models.concat(pc.models_note || []).join(', ')">Model tiers</button>
@@ -483,9 +493,14 @@ const viewSettings = JSON.parse(document.getElementById('view-settings').textCon
       <div class="btn-group btn-group-sm" role="group">
         <button class="btn" :class="opt(p.id,'mode','fresh') === 'fresh' && 'active'" @click="setOpt(p.id,'mode','fresh')">Fresh</button>
         <button class="btn" :class="opt(p.id,'mode','fresh') === 'all' && 'active'" @click="setOpt(p.id,'mode','all')">All</button></div>
+      <label class="form-check form-switch form-check-inline m-0 small" title="Count only the sessions of the master, no agents">
+        <input type="checkbox" class="form-check-input" data-master-only :checked="opt(p.id,'masterOnly',false)" @change="setOpt(p.id,'masterOnly',$event.target.checked)">
+        <span class="form-check-label">Master session only</span></label>
       <button class="btn btn-sm btn-ghost-secondary gear" @click="openModal('panel', { pid: p.id })" aria-label="Panel options" title="Panel options">⚙</button></div></div>
   <div class="card-body panel-body">
     <div class="small text-secondary" :class="!d(p.id) && 'd-none'" x-text="d(p.id) && ('Input ' + fmtK(d(p.id).totals.input) + ' · cache creation ' + fmtK(d(p.id).totals.cache_creation) + ' · output ' + fmtK(d(p.id).totals.output) + ' · cache read ' + fmtK(d(p.id).totals.cache_read) + ' · ' + d(p.id).totals.requests + ' requests · ' + d(p.id).bucket + ' buckets')"></div>
+    <div class="small text-secondary" role="status" data-unknown-runs x-show="opt(p.id,'masterOnly',false) && d(p.id) && d(p.id).unknown_runs"
+         x-text="d(p.id) && d(p.id).unknown_runs ? d(p.id).unknown_runs + (d(p.id).unknown_runs === 1 ? ' run' : ' runs') + ' cannot be told apart and counted as agent' : ''"></div>
     <div :id="'chart-' + p.id" class="chart" :class="!d(p.id) && 'invisible'" role="img" :aria-label="p.title + ': tokens over time'"></div>
     <div :id="'heat-' + p.id" class="chart-heat" :class="!d(p.id) && 'invisible'" role="img" :aria-label="p.title + ': tokens by day and hour'"></div>
   </div></div>
@@ -516,7 +531,8 @@ const viewSettings = JSON.parse(document.getElementById('view-settings').textCon
     <time :class="!check().last_verified && 'text-warning'" x-text="check().last_verified ? 'Last verified ' + fmtWhen(check().last_verified) : 'Not verified: no execution report'"></time>
     <strong x-show="check().last_verified && (check().stale || now / 1000 - check().last_verified > 120)">Stale</strong>
     <details x-show="check().drift.length"><summary title="The task loop automatically rechecks these differences and fixes those it can verify."><strong x-text="'Drift · ' + check().drift.length"></strong></summary>
-      <template x-for="(item, i) in check().drift" :key="i"><div x-text="[item.task ? 'T' + item.task : '', item.agent, item.reason].filter(Boolean).join(' · ')"></div></template>
+      <template x-for="row in driftCounts(check().drift)" :key="row.reason"><div class="fw-bold" x-text="row.count + ' × ' + driftText(row.reason)"></div></template>
+      <template x-for="(item, i) in check().drift" :key="i"><div x-text="[item.task ? 'T' + item.task : '', item.agent, driftText(item.reason)].filter(Boolean).join(' · ')"></div></template>
     </details>
   </div></template>
   <div class="task-filter" x-show="d('tasks')">
@@ -944,6 +960,12 @@ const viewSettings = JSON.parse(document.getElementById('view-settings').textCon
   <div class="card-body panel-body">
     <template x-if="d('sqlite')"><div x-data="{ q: () => d('sqlite') }">
       <div class="small text-secondary" x-text="'SQLite ' + (q().sqlite_version || '') + ' · ' + (q().db_count || 0) + ' databases · ' + fmtBytes(q().total_bytes) + ' (WAL ' + fmtBytes(q().total_wal_bytes) + ') · ' + fmtK(q().total_rows) + ' rows · wasted ' + (q().wasted_pct || 0) + '% · queries ' + (q().total_queries || 0) + ' (errors ' + (q().total_errors || 0) + ') · avg ' + fmtMs(q().avg_query_ms || 0) + ' · p95 ' + fmtMs(q().p95_query_ms || 0)"></div>
+      <template x-if="(q().dbs || []).some(db => db.leftover === true)"><div class="d-flex flex-wrap align-items-center gap-2 mt-2" data-leftovers>
+        <button type="button" class="btn btn-sm btn-outline-primary" x-data="{ sent: false }" :disabled="busy || sent || !!q().leftover_request"
+                @click="if (!busy && !sent) act('POST', '/sqlite/leftovers/ask-master', { server_id: meta.server_id }).then(saved => { sent = !!saved })">Ask master to resolve leftovers</button>
+        <span class="small text-secondary" role="status" x-show="q().leftover_request"
+              x-text="q().leftover_request ? 'Sent to the master (inbox #' + q().leftover_request + '), waiting for the master' : ''"></span>
+      </div></template>
       <table class="table table-sm table-hover mt-2 nums-from-3 nums-text-last"><thead x-sorting="'sqlite'"><tr><th>Database</th><th>Project</th><th>Size</th><th>Rows</th><th>Wasted</th><th>Queries</th><th>Avg</th><th>p95</th><th>Status</th></tr></thead>
         <tbody><template x-for="db in sorted(q().dbs, 'sqlite')" :key="db.name"><tr class="cursor-pointer" @click="openDb(db.name)">
           <td><a href="#" @click.prevent.stop="openDb(db.name)" x-text="db.label || db.name" :title="db.rel_path || db.name"></a>
@@ -1338,7 +1360,8 @@ const viewSettings = JSON.parse(document.getElementById('view-settings').textCon
           <button type="button" class="btn btn-sm" x-show="s.status === 'running'" :disabled="busy" :aria-label="'Stop script: ' + s.label" :title="scriptStopNote" @click="runScript(s, 'stop')">■ Stop</button>
           <span class="small" role="status" x-text="scriptState(s)"></span>
         </div></template>
-        <div class="small text-secondary mt-1" x-show="!modal.question.scripts_active">Not active: this question is answered or closed.</div>
+        <div class="small text-secondary mt-1" x-show="!modal.question.scripts_active">Not active: this question is answered or closed.
+          <button type="button" class="btn btn-sm ms-2" data-test="open-again" x-show="canWrite(modal.question)" :disabled="busy" title="Sends the message 'Open again.' and makes the buttons usable" @click="openAgain()">Open again</button></div>
       </div>
       <div x-show="modal.question.open || modal.question.turn === 'answered'">
       <div class="mb-2" x-show="!modal.question.approval && modal.question.default"><b>Default (OK):</b> <span x-text="modal.question.default"></span></div>
@@ -1512,18 +1535,21 @@ const viewSettings = JSON.parse(document.getElementById('view-settings').textCon
     <div class="modal-header"><h5 class="modal-title" x-text="'Provider limits · ' + modal.pc.label"></h5><button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button></div>
     <div class="modal-body row g-2">
       <div class="col-12" x-show="modal.limits.length"><h6 class="mb-1">Context limits (tokens)</h6>
+        <div class="small fw-medium mb-1" data-tuning x-text="tuningText((d('providers').settings || {}).tuning)"></div>
         <div class="text-secondary small mb-2">One hard limit per role, for every model of the provider. The context tuning only recommends: nothing changes until you click Apply or save a typed value. Empty = the default. <span x-show="modal.pc.moves_compact_window">A master limit also moves the compaction window of the settings file when it already holds one.</span></div>
         <template x-for="r in modal.limits" :key="r.role"><div class="border rounded p-2 mb-2">
           <div class="row g-2 align-items-center"><label class="col-6 fw-semibold mb-0" :for="'limit-' + r.role"><span x-text="cap(r.label)"></span> <span class="badge bg-yellow-lt ms-1" x-show="r.new" title="This recommendation appeared since you last opened this dialog">New</span></label>
-            <div class="col-6"><input type="text" inputmode="numeric" class="form-control form-control-sm" :id="'limit-' + r.role" x-model="r.value" :placeholder="r.role === 'research' || r.role === 'review' ? 'max or a number' : 'default'" :aria-describedby="r.description ? 'about-' + r.role : null"></div></div>
+            <div class="col-6 d-flex align-items-center gap-2"><input type="text" inputmode="numeric" class="form-control form-control-sm" :id="'limit-' + r.role" :disabled="r.role === 'review' &amp;&amp; !modal.rule.use_for_reviews" x-model="r.value" :placeholder="r.role === 'research' || r.role === 'review' ? 'max or a number' : 'default'" :aria-describedby="r.description ? 'about-' + r.role : null"><template x-if="r.role === 'review'"><label class="form-check mb-0 flex-shrink-0" :title="reviewsHint(modal.pc, modal.rule.use_for_reviews)"><input type="checkbox" class="form-check-input" id="use-for-reviews" aria-describedby="use-for-reviews-hint" x-model="modal.rule.use_for_reviews" :disabled="modal.pc.reviews_last"><span class="form-check-label small">Use for reviews</span></label></template></div></div>
           <template x-if="r.description"><div class="small mt-1" :id="'about-' + r.role" x-text="r.description"></div></template>
+          <template x-if="r.role === 'review'"><div class="small text-secondary mt-1" id="use-for-reviews-hint" x-text="reviewsHint(modal.pc, modal.rule.use_for_reviews)"></div></template>
           <div class="d-flex align-items-center gap-2 mt-1" x-show.important="r.recommendation"><span class="small text-secondary flex-fill text-break" x-text="r.recommendation"></span>
             <button type="button" class="btn btn-sm btn-primary flex-shrink-0" x-show="r.recommended &amp;&amp; !r.matches" @click="applyLimits(r)" :disabled="busy" :aria-label="'Apply the recommended ' + r.label + ' limit'">Apply</button></div>
           <template x-if="r.cache"><div class="mt-1">
-            <div class="row g-2 align-items-center"><label class="col-6 mb-0 small" :for="'cache-' + r.role">Cache lifetime</label>
+            <div class="row g-2 align-items-center"><label class="col-6 mb-0 small" :for="'cache-' + r.role">Cache lifetime <span class="badge bg-yellow-lt ms-1" x-show="r.cache.new" title="This recommendation appeared since you last opened this dialog">New</span></label>
               <div class="col-6"><select class="form-select form-select-sm" :id="'cache-' + r.role" x-model="r.cacheValue" :disabled="!r.cache.offered"><option value="">Default (1 hour)</option><option value="5m">5 minutes</option><option value="1h">1 hour</option></select></div></div>
             <div class="d-flex align-items-center gap-2 mt-1"><span class="small text-secondary flex-fill text-break" x-text="cacheText(r.cache)"></span>
               <button type="button" class="btn btn-sm btn-primary flex-shrink-0" x-show="r.cache.offered &amp;&amp; r.cache.recommended &amp;&amp; r.cache.recommended !== r.cache.in_use" @click="applyCache(r)" :disabled="busy" :aria-label="'Apply the recommended ' + r.label + ' cache lifetime'">Apply</button></div>
+            <div class="small text-secondary text-break" data-cache-why x-show="r.cache.why" :title="r.cache.reason" x-text="r.cache.why"></div>
           </div></template>
         </div></template>
         <div class="alert alert-success py-1 mb-1" x-show="modal.note" x-text="modal.note"></div></div>

@@ -232,6 +232,8 @@ def _lock_expired(path):
 	try:
 		with open(path, encoding="utf-8") as f:
 			d = json.load(f)
+		if not isinstance(d, dict):
+			raise ValueError("not a lock record")
 		if PC.pid_alive(d.get("pid")) is False:	# the holder was killed: no wait for its expiry
 			return True
 		return _now() > float(d["ts"]) + float(d["max_age"])
@@ -396,7 +398,13 @@ def _http(method, path, cfg, payload=None, timeout=10.0):
 			body = resp.read()
 	except urllib.error.HTTPError as ex:
 		# no server text: the reason is saved in logs and down markers, and a server may echo the prompt
-		raise HelperError("%d http error" % ex.code)
+		missing = False
+		if ex.code == 404:	# a server without the endpoint and one without the model both answer 404
+			try:
+				missing = _http_provider().helper_missing_model(ex.read(4096))
+			except Exception:
+				pass
+		raise HelperError("404 model not found" if missing else "%d http error" % ex.code)
 	except Exception as ex:
 		raise HelperError("timeout" if "timed out" in str(ex).lower() else "request failed (%s)" % type(ex).__name__)
 	try:
@@ -587,9 +595,9 @@ def cli_chat(name, prompt, system=None, model=None, timeout=60.0):
 	use_stdin = "{prompt}" not in spec["argv"]
 	P = _providers()
 	work = P.temp_folder(P.project_dir(KIT_DIR), "helper", dir=_outside_temp()) if P else tempfile.mkdtemp(prefix="smk-helper-", dir=_outside_temp())
-	needed = agent_env.allowed(P.load_config(P.project_dir(KIT_DIR), KIT_DIR))
-	env = agent_env.clean(dict(os.environ, NO_COLOR="1"), P.get_provider(name).SIGN_IN_ENVS + needed)[0]
 	try:
+		needed = agent_env.allowed(P.load_config(P.project_dir(KIT_DIR), KIT_DIR))
+		env = agent_env.clean(dict(os.environ, NO_COLOR="1"), P.get_provider(name).SIGN_IN_ENVS + needed)[0]
 		kw = PC.session_kwargs()
 		proc = subprocess.Popen(argv, stdin=subprocess.PIPE if use_stdin else subprocess.DEVNULL, stdout=subprocess.PIPE,
 		                        stderr=subprocess.PIPE, cwd=work, env=env, **kw)
@@ -623,8 +631,12 @@ def _http_chat(cfg, state, prompt, system, model, timeout, respect_down):
 		if reason:
 			raise HelperError("skipped (%s)" % reason)
 	try:
-		check_reachable(cfg)
-		return chat(cfg, prompt, system=system, model=model, timeout=timeout)
+		start = time.monotonic()
+		check_reachable(cfg, timeout=min(float(cfg["connect_timeout"]), max(0.05, timeout)))
+		left = timeout - (time.monotonic() - start)	# the check is part of this backend's share
+		if left <= 0:
+			raise HelperError("timeout")
+		return chat(cfg, prompt, system=system, model=model, timeout=left)
 	except HelperError as ex:
 		if respect_down:
 			mark_down(state, cfg, str(ex))

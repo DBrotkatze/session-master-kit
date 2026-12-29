@@ -763,6 +763,67 @@ class Refresh(unittest.TestCase):
 		finally:
 			CM.apply_actions = real
 
+	def test_only_the_scanned_bytes_are_merged(self):
+		"""A file of the copy that changes, goes or comes back between the scan and the plan stops the merge before the first write."""
+		self.edit(self.C, "a.txt", "line 5", "LINE 5")
+		self.edit(self.C, "win.txt", "line 5", "LINE 5")
+		os.remove(os.path.join(self.C, "sub", "s.txt"))
+		before, copied, plan = tree(self.R), {n: read(os.path.join(self.C, n)) for n in ("a.txt", "win.txt")}, CM.plan_merge
+		for name, late in (("win.txt", lambda p: write(p, "unchecked\n")), ("win.txt", os.remove), ("sub/s.txt", lambda p: write(p, "s\n"))):
+			def planned(*args, **kw):
+				"""Another process works in the copy just before the plan."""
+				late(os.path.join(self.C, *name.split("/")))
+				return plan(*args, **kw)
+			with unittest.mock.patch.object(CM, "plan_merge", planned):
+				self.assertIn("%s changed in the copy while it was read" % name, self.merge(1))
+			self.assertEqual(tree(self.R), before)
+			for n, data in copied.items():
+				write(os.path.join(self.C, n), data)
+			if name == "sub/s.txt":
+				os.remove(os.path.join(self.C, "sub", "s.txt"))
+		self.merge()
+		self.assertEqual(tree(self.R), tree(self.C))
+
+	@unittest.skipIf(CM.PC.is_windows(), "no permission bits")
+	def test_a_chmod_during_the_refresh_stays(self):
+		"""The mode of a copy file that changes after the plan is not written back, whether the refresh replaces or deletes the file."""
+		self.edit(self.R, "a.txt", "line 5", "LINE 5")
+		os.remove(os.path.join(self.R, "bin.dat"))
+		plan = CM._plan_refresh
+		for name in ("a.txt", "bin.dat"):
+			path = os.path.join(self.C, name)
+
+			def planned(*args):
+				"""The agent makes the file executable after the plan."""
+				done = plan(*args)
+				os.chmod(path, 0o755)
+				return done
+			with unittest.mock.patch.object(CM, "_plan_refresh", planned):
+				self.assertIn("changed in the copy during the refresh: " + name, self.refresh(1))
+			self.assertEqual(CM._mode(os.stat(path)), 0o755)
+			os.chmod(path, 0o644)
+		self.refresh()
+		self.assertEqual(tree(self.R), tree(self.C))
+
+	def test_the_base_archive_is_opened_once(self):
+		"""One plan opens the archive of the base once, at the first file that needs it."""
+		write(os.path.join(self.C, "new.txt"), "n\n")
+		opened, real = [], CM.zipfile.ZipFile
+
+		def zipped(*args, **kw):
+			"""Count the archives that are opened."""
+			opened.append(args[0])
+			return real(*args, **kw)
+		for expected, change in ((0, lambda: None), (1, lambda: [self.edit(self.C, n, "line 5", "LINE 5") for n in ("a.txt", "win.txt", "bare.txt")])):
+			change()
+			info = CM.copy_info("j")
+			changes = CM.scan_changes(info)
+			opened.clear()
+			with unittest.mock.patch.object(CM.zipfile, "ZipFile", zipped):
+				actions, state, totals = CM.plan_merge("j", info, changes, self.R)
+			self.assertEqual((len(opened), len(actions), state), (expected, len(changes), "applied"))
+		self.assertEqual((totals["plus"], totals["minus"]), (4, 3))
+
 	def test_stopped_refresh_continues(self):
 		"""A file that changes meanwhile, a write error and Ctrl-C stop the refresh; the rerun completes it without doubling anything."""
 		for error in ("edit", PermissionError("locked"), KeyboardInterrupt()):

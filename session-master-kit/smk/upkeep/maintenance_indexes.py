@@ -253,4 +253,6 @@ def check_watcher(dry):
 	out = _watch_command(script, "start", "--automatic", "--every", str(every), *replace)
 	if re.search(r"(started|running) pid \d+", out):
 		return ["started " + what], []
+	if "agent's run does not start" in out:
+		return [], []	# the master's session starts it
 	return [], ["index watcher does not start (%s); by hand: python3 -I %s start" % (out or "no output", script)]

@@ -5,6 +5,7 @@ import re
 from typing import Optional, Sequence
 
 from .base import Definition, Hierarchy, Options, Pattern, Reader, Reference, Result, Source
+from .python_receivers import Receivers
 from .scan import Quote, Syntax
 from .syntax import doc_text
 
@@ -36,6 +37,7 @@ class _Visitor(ast.NodeVisitor):
         self.limit = limit
         self.rows, self.refs, self.bases = [], [], []
         self.parent = None
+        self.receivers = Receivers(source.path, self.rows, self.local)
 
     def references(self):
         """The candidates to keep, decided once every name of the module is known."""
@@ -71,6 +73,7 @@ class _Visitor(ast.NodeVisitor):
         key = len(self.rows)
         self.rows.append(row)
         previous = self.parent
+        self.receivers.declared(node, key, previous)
         self.parent = key
         self.generic_visit(node)
         self.parent = previous
@@ -93,9 +96,24 @@ class _Visitor(ast.NodeVisitor):
     def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
         """Remember the imported names."""
         self.local.update(alias.asname or alias.name for alias in node.names)
+        self.receivers.imported_from(node, self.parent)
+
+    def visit_Import(self, node: ast.Import) -> None:
+        """Remember the names given to imports."""
+        self.local.update(alias.asname for alias in node.names if alias.asname)
+        self.receivers.imported(node, self.parent)
 
     def visit_Assign(self, node: ast.Assign) -> None:
         """Index simple module and class fields, including tuple unpacking."""
+        names = list(node.targets if isinstance(node, ast.Assign) else [node.target])
+        while names:  # no second walk of the tree: only the targets and what they unpack
+            target = names.pop()
+            if isinstance(target, (ast.Tuple, ast.List)):
+                names.extend(target.elts)
+            elif isinstance(target, ast.Starred):
+                names.append(target.value)
+            elif isinstance(target, ast.Name):
+                self.local.add(target.id)
         if self.parent is None or self.rows[self.parent].kind == "class":
             owner = self.rows[self.parent].name if self.parent is not None else ""
             for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
@@ -103,9 +121,15 @@ class _Visitor(ast.NodeVisitor):
                     if isinstance(value, ast.Name):
                         signature = self.lines[node.lineno - 1].strip()[:self.limit]
                         self.rows.append(Definition(node.lineno, "field", value.id, signature, owner))
+        self.receivers.assigned(node, self.parent)
         self.generic_visit(node)
 
     visit_AnnAssign = visit_Assign
+
+    def visit_Name(self, node: ast.Name) -> None:
+        """A name bound in another way than by a simple assignment holds an unknown value."""
+        if type(node.ctx) is ast.Store:
+            self.receivers.bound(node, self.parent)
 
     def visit_Call(self, node: ast.Call) -> None:
         """Keep the first call per definition and callee name, on the line of the callee name.
@@ -123,6 +147,7 @@ class _Visitor(ast.NodeVisitor):
         else:
             name = ""
         if name:
+            self.receivers.called(func, line, kind, name, self.parent, len(self.refs) in self.builtin)
             self.refs.append(Reference(line, kind, name, self.parent))
         self.generic_visit(node)
 
@@ -188,7 +213,8 @@ class PythonReader(Reader):
             visitor.visit(tree)
         except (SyntaxError, ValueError, RecursionError):
             return super().parse(source, options)._replace(recovered=True)
-        return Result(tuple(visitor.rows), tuple(visitor.references()), tuple(visitor.bases))
+        return Result(tuple(visitor.rows), tuple(visitor.references()), tuple(visitor.bases),
+                      sites=visitor.receivers.sites({b.key: b for b in visitor.bases}))
 
 
 READER = PythonReader()

@@ -54,9 +54,9 @@ def config_paths(project=None, kit_dir=None):
 	under the primary name). Keys of a later file replace the same keys of an earlier one. A kit that runs from another folder
 	uses the file of the kit installed in the project when there is one."""
 	project, kit_dir = project or PROJECT, kit_dir or KIT_DIR
-	if P.config_file(os.path.join(project, KIT_FOLDER)):
-		kit_dir = os.path.join(project, KIT_FOLDER)
-	return [P.config_file(d) or os.path.join(d, P.CONFIG_NAMES[0]) for d in (os.path.join(project, P.default_project_dir()), kit_dir)]
+	installed, earlier = os.path.join(project, KIT_FOLDER), os.path.join(project, P.default_project_dir())
+	used = P.config_file(installed) or (P.config_file(kit_dir) if kit_dir != installed else None)
+	return [P.config_file(earlier) or os.path.join(earlier, P.CONFIG_NAMES[0]), used or os.path.join(kit_dir, P.CONFIG_NAMES[0])]
 
 
 def load_config():
@@ -139,7 +139,7 @@ def config_stamp():
 def config_changed():
 	"""True when the configuration files hold other settings than this process loaded. A file that cannot be read now (it is being written or
 	has a syntax error) is no change."""
-	now = {}
+	now, found = {}, False
 	for path in config_paths():
 		try:
 			block = P.json5_load(path)
@@ -149,7 +149,8 @@ def config_changed():
 			return False
 		if isinstance(block, dict):
 			now.update(block)
-	return bool(now) and now != CONFIG
+			found = True	# an empty one too: every setting was taken out
+	return found and now != CONFIG
 
 
 # 10.0.0: texts a project may reword (config "messages": {KEY: "text with {fields}"}); a bad template falls back to the default
@@ -158,7 +159,7 @@ MESSAGES = {
 	"blocked_master_only": "this command is master-only",	# {marker}; " (allowed with ...)" is added when private_marker is set
 	"blocked_rules": "see the project's " + "/".join(P.instruction_files()) + " 'Master session' rules.",
 	"stop_hook": "q-add before asking (the last message asks the user a question without a Q<n> number: master.py q-add --title T "
-	             "\"question\", then name it by number)",
+	             "\"question\", then name it by number); give two or more real one-click choices as (a) (b) or none; a confirmation or status update takes --no-answer-needed",
 	"inbox_act": "-> act on them (handover 'Running'/'Open user items'), then: master.py ack {n}",
 	"older_session_close": "{kit}/session-procs.py {pid}",	# {kit} = this folder relative to the project, {pid}
 	"elected": "'no master lock: you are elected (youngest), run {kit}/master.py claim <your name>'",

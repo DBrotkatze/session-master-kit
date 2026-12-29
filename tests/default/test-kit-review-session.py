@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Faults of the session modules: leases, queue of the test machines, file claims, server records, locks and clocks.
 Every process, clock and failure is simulated; a temporary project holds all files. Usage: python3 -I test-kit-review-session.py"""
+import itertools
 import atexit, contextlib, io, json, os, shutil, sys, tempfile, threading, time, unittest
 from types import SimpleNamespace
 from unittest import mock
@@ -14,7 +15,8 @@ atexit.register(shutil.rmtree, TMP, ignore_errors=True)
 for _name in [n for n in os.environ if n.startswith(("SESSION_MASTER_", "CLAUDE_", "MASTER_"))]:
 	del os.environ[_name]
 os.environ.update(SESSION_MASTER_STATE_ROOT=os.path.join(TMP, "cache"), SESSION_MASTER_PROJECT_DIR=TMP, SESSION_MASTER_SERVER="off",
-                  SESSION_MASTER_DIR=os.path.join(TMP, "state"), MASTER_NO_CAFFEINE="1", MASTER_NO_STATS="1")
+                  SESSION_MASTER_DIR=os.path.join(TMP, "state"), MASTER_NO_CAFFEINE="1", MASTER_NO_STATS="1",
+                  MASTER_LEDGER_FILE=os.path.join(TMP, "ledger.jsonl"))	# its database stays in the state folder, not in this checkout
 M = tkit.load("master")
 from smk.session import (home, keepawake, leases, file_locks, processes, shared_queue as Q, server_client, server_guard,  # noqa: E402
                          self_compact, script_runs, disk_guard, shell_commands)
@@ -194,7 +196,8 @@ class Server(unittest.TestCase):
 
 	def test_writes_of_one_second_keep_their_order(self):
 		state = tempfile.mkdtemp(dir=TMP)
-		with mock.patch.object(time, "strftime", return_value="20260101-000000"):
+		later = itertools.count(10**9 + 1)	# both halves of the name are fixed: a real second boundary between the two writes changes nothing
+		with mock.patch.object(time, "strftime", return_value="20260101-000000"), mock.patch.object(time, "time_ns", lambda: next(later)):
 			for rid in ("f", "0"):
 				server_client.queue(state, {"id": rid})
 		folder = server_client.waiting_dir(state)

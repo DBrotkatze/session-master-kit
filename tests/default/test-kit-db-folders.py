@@ -182,13 +182,17 @@ class JobsAndHelpers(Case):
 	@unittest.skipUnless(POSIX, "Unix sockets")
 	def test_socket_below_a_long_job(self):
 		"""Python's multiprocessing can listen on a socket below the folder of a job with a long name."""
-		with tempfile.TemporaryDirectory(dir="/tmp") as top:
-			place = folders.project_temp(top)
-			temp = os.path.join(place, folders.job_temp_name(place, "job-" + "x" * 60))
-			os.mkdir(temp)
-			code = "from multiprocessing.connection import Listener\nListener(family='AF_UNIX').close()\n"
-			r = subprocess.run([sys.executable, "-I", "-c", code], env=dict(os.environ, TMPDIR=temp), capture_output=True, text=True, timeout=60)
-			self.assertEqual((r.returncode, r.stderr), (0, ""))
+		made = tempfile.mkdtemp(dir="/tmp")	# short, so outside the box of this test: named in the guard's box while it is used
+		with mock.patch.dict(os.environ, KIT_TEST_SANDBOX=os.environ["KIT_TEST_SANDBOX"] + os.pathsep + made):
+			try:
+				place = folders.project_temp(made)
+				temp = os.path.join(place, folders.job_temp_name(place, "job-" + "x" * 60))
+				os.mkdir(temp)
+				code = "from multiprocessing.connection import Listener\nListener(family='AF_UNIX').close()\n"
+				r = subprocess.run([sys.executable, "-I", "-c", code], env=dict(os.environ, TMPDIR=temp), capture_output=True, text=True, timeout=60)
+				self.assertEqual((r.returncode, r.stderr), (0, ""))
+			finally:
+				shutil.rmtree(made)
 
 	def test_helper_runs_outside_every_repository(self):
 		"""Also for a caller whose TMPDIR lies in a project, as an agent's does."""

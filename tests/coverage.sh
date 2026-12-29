@@ -1,7 +1,7 @@
 #!/bin/bash
 # Line coverage of the kit modules over the kit test suite, including the subprocesses the tests start.
 # Uses `coverage` (Coverage.py) when it is found: $SMK_COVERAGE (the binary, or a venv folder holding bin/coverage or
-# Scripts/coverage.exe), else `coverage` on PATH. Without it the script prints "coverage not installed" and exits 0.
+# Scripts/coverage.exe), else `coverage` on PATH. Without it the script prints "SKIP: coverage not installed" and exits 0.
 # SMK_COVERAGE_MISSING=1 adds the uncovered line numbers to the report.
 # Usage: tests/coverage.sh [--jobs N] [--min PERCENT] [--modules m1,m2,...] [-- TEST-COMMAND...]   (default test command: tests/run-packs.py --integration)
 #        tests/coverage.sh --collect DIR [--jobs N] [-- TEST-COMMAND...]   run the tests under coverage, keep one data file in DIR, no report
@@ -45,7 +45,7 @@ find_cov() {
 }
 COV="$(find_cov)"
 if [ -z "$COV" ]; then
-	echo "coverage not installed (set SMK_COVERAGE to the coverage binary or its venv folder, or put coverage on PATH)"
+	echo "SKIP: coverage not installed (set SMK_COVERAGE to the coverage binary or its venv folder, or put coverage on PATH)"
 	[ -z "$COLLECT$REPORT" ] || exit 2	# --collect stands in for a test pack: never pass without running it
 	exit 0
 fi
@@ -54,7 +54,7 @@ PY="$(dirname "$COV")/python3"
 [ -x "$PY" ] || PY="$(command -v python3)"
 SITE="$("$PY" -B -c 'import coverage,os; print(os.path.dirname(os.path.dirname(coverage.__file__)))' 2>/dev/null)"
 if [ -z "$SITE" ]; then
-	echo "coverage not installed for $PY (import coverage failed)"
+	echo "SKIP: coverage not installed for $PY (import coverage failed)"
 	[ -z "$COLLECT$REPORT" ] || exit 2
 	exit 0
 fi

@@ -39,15 +39,29 @@ def _median(rows, column):
 	return statistics.median(r[column] for r in rows)
 
 
+class Snapshot(dict):
+	"""A history which does not change while it is in use: each speed ratio is worked out once."""
+
+	def __init__(self, history):
+		super().__init__(history)
+		self.ratios = {}
+
+
 def speed_ratio(history, machine, other):
 	"""Median run time on MACHINE over that on OTHER, from the commands that ran on both; None when none did."""
+	known = getattr(history, "ratios", None)
+	if known is not None and (machine, other) in known:
+		return known[machine, other]
 	ratios = []
 	for key, rows in history.items():
 		head, _, name = key.rpartition("|")
 		there = history.get(head + "|" + other) if name == machine else None
 		if rows and there and _median(there, 0) > 0:
 			ratios.append(_median(rows, 0) / _median(there, 0))
-	return statistics.median(ratios) if ratios else None
+	found = statistics.median(ratios) if ratios else None
+	if known is not None:
+		known[machine, other] = found
+	return found
 
 
 def weights(history, job):

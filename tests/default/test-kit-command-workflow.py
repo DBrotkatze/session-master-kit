@@ -91,14 +91,17 @@ class CommandWorkflow(unittest.TestCase):
 		self.assertEqual(self.get("sqlite/consolidations")["entries"], [])
 		self.cli("t-done", 1, "Merged", *kept, *source, "--consolidated", "docs/extra.md")
 		self.cli("t-reopen", 1)
-		self.cli("t-done", 1, "--", *kept, *source)
+		code, output = F.cli("t-done", 1, "--", *kept, *source)
+		self.assertEqual(code, 2, output)
+		self.assertIn("'--kept' stands in the text", output)
+		self.cli("t-done", 1, "--", "`--kept` docs/guide.md")
 		first, second = [e for e in lf.facts(ledger) if e["event"] == "done"]
 		self.assertEqual(first["doc_consolidation"], {"master": "workflow", "kept": kept[1],
 		                                             "sources": [source[1], "docs/extra.md"]})
 		self.assertEqual((first["id"], first["text"]), (1, "Merged"))
 		self.assertTrue(first["ts"])
 		self.assertNotIn("doc_consolidation", second)
-		self.assertEqual(second["text"], " ".join(kept + source))
+		self.assertEqual(second["text"], "`--kept` docs/guide.md")
 		self.assertEqual(self.get("sqlite/consolidations")["entries"], [
 			dict(first["doc_consolidation"], task=1, ts=first["ts"], project_id=first["project_id"], result="Merged")])
 

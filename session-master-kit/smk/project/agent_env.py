@@ -1,7 +1,10 @@
 """Which environment variables a started agent, helper CLI, check or test run gets: all but those whose name looks like a secret.
 
 It keeps keys out of the environment and the logs. It is no barrier: a process that may read the user's shell profile still finds them."""
+import json
+import os
 import re
+from urllib.parse import quote, quote_plus
 
 # whole words between underscores, any case; PATH and KEYBOARD are other words
 WORDS = frozenset(("KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "PASS", "CREDENTIAL", "CREDENTIALS", "PAT",
@@ -37,3 +40,14 @@ def allowed(config, projects=None, key=None):
 def note(names):
 	"""The log line about the NAMES left out; never a value."""
 	return "session-master: variables left out because they look like secrets: %s\n" % ", ".join(names)
+
+
+def secret_values():
+	"""The values (8 characters or more) of the variables of this process that secret() names, also URL-encoded and
+	JSON-escaped, longest first. They stay in memory: never written, logged or hashed."""
+	forms = set()
+	for name, v in os.environ.items():
+		if len(v) >= 8 and secret(name, v):
+			v = v.encode("utf-8", "replace").decode("utf-8")
+			forms.update((v, quote(v, safe=""), quote(v), quote_plus(v), json.dumps(v)[1:-1], json.dumps(v, ensure_ascii=False)[1:-1]))
+	return sorted(forms, key=len, reverse=True)

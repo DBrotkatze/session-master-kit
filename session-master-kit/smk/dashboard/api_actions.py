@@ -18,6 +18,7 @@ from smk.dashboard import hook_apply
 from smk.dashboard import tool_notice
 from smk.dashboard import backup_notice
 from smk.dashboard import kit_update
+from smk.dashboard import metrics_sqlite
 from smk.dashboard import provider_limits
 from smk.dashboard import question_search
 from smk.dashboard import restart
@@ -471,6 +472,28 @@ def post_search_setup(ctx, body, handler=None):
 	except OSError:
 		raise api_core.ApiError(503, "unavailable", "Could not send the request to the master inbox.")
 	return 201, {"inbox_post": number, "message": f"Installation request sent to the master inbox (#{number})."}
+
+
+def post_sqlite_leftovers(ctx, body, handler=None):
+	"""Ask the master, once until the post is handled, to resolve the databases marked as leftover. Nothing is deleted here."""
+	api_core._require_server(ctx, handler, body)
+	try:
+		sent = api_panels.leftover_request(strict=True)
+	except (shared.PC.state_files().LockTimeout, KitError, OSError):
+		raise api_core.ApiError(503, "unavailable", "Could not read the master inbox. Try again.")
+	if sent:
+		raise api_core.ApiError(409, "conflict", f"The master was asked already (inbox #{sent}).")
+	found = [db for db in metrics_sqlite._collect_sqlite_stats().get("dbs") or [] if db.get("leftover") is True]
+	if not found:
+		raise api_core.ApiError(409, "conflict", "No leftover database now. Refresh the SQLite panel.")
+	rows = "\n".join(f"- {db['path']} ({db['total_bytes']} bytes)" for db in found)
+	text = (f"{api_panels.LEFTOVER_REQUEST} The kit does not use these files. Check who made each one, then remove or move it, "
+	        f"and mark this post handled.\n{rows}")
+	try:
+		number = shared.M.post("dashboard", text, quiet=True)
+	except OSError:
+		raise api_core.ApiError(503, "unavailable", "Could not send the request to the master inbox.")
+	return 201, {"inbox_post": number, "message": f"Request sent to the master inbox (#{number}). No file was changed."}
 
 
 def post_kit_upgrade(ctx, body, handler=None):

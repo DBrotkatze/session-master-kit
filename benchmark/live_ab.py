@@ -172,7 +172,7 @@ def install_kit(project, kit_docs=True, token_hooks=True):
     dropped = merge_hooks(os.path.join(project, ".claude", "settings.json"), project, token_hooks)
     if kit_docs:
         os.makedirs(os.path.join(project, "docs"), exist_ok=True)
-        shutil.copy(os.path.join(KIT_TEMPLATES, "hard-rules.md"), os.path.join(project, "docs", "hard-rules.md"))
+        shutil.copy(os.path.join(KIT_TEMPLATES, "starter", "docs", "hard-rules.md"), os.path.join(project, "docs", "hard-rules.md"))
         shutil.copy(os.path.join(KIT_TEMPLATES, "handover-template.md"), os.path.join(project, "docs", "handover.md"))
         with open(os.path.join(project, "CLAUDE.md"), "a", encoding="utf-8") as f:
             f.write("\n@docs/handover.md\n@docs/hard-rules.md\n")

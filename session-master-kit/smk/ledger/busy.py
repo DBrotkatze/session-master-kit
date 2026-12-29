@@ -1,9 +1,9 @@
 """A ledger database that another connection keeps locked: a transaction that rolls back, and a write refused in one line. What tells a
 locked or unreadable database from a damaged one."""
 from contextlib import closing, contextmanager
+import json
 import os
 import sqlite3
-from types import SimpleNamespace
 
 from smk.base.errors import KitError
 
@@ -29,34 +29,57 @@ def is_damaged(db):
 
 
 @contextmanager
-def transaction(con, lock="IMMEDIATE"):
-	"""BEGIN LOCK ... COMMIT; any error, also of the COMMIT, rolls back."""
+def transaction(con, lock="IMMEDIATE", undo=None):
+	"""BEGIN LOCK ... COMMIT; any error, also of the COMMIT, rolls back. UNDO(error) takes back what the caller wrote beside the database:
+	before the ROLLBACK, while LOCK still keeps readers out, and never once the COMMIT went through."""
 	con.execute("BEGIN " + lock)
 	try:
 		yield con
 		con.execute("COMMIT")
-	except BaseException:
-		if con.in_transaction:
-			con.execute("ROLLBACK")
+	except BaseException as ex:
+		try:
+			if undo and (con.in_transaction or isinstance(ex, sqlite3.Error)):	# neither: an interrupt just after the COMMIT
+				undo(ex)
+		finally:
+			if con.in_transaction:
+				con.execute("ROLLBACK")
 		raise
 
 
-@contextmanager
-def refusal(path, db, seconds, outcome="nothing was saved, run the command again"):
-	"""Around one write of the ledger PATH, under the ledger lock: an error of the database DB (busy for SECONDS, full disk, damage)
-	becomes a KitError.
-	OUTCOME ends the message. A caller that has appended a line sets `size`, the length of PATH before it; PATH is then cut back to it."""
-	write = SimpleNamespace(size=None)
+def _left(path, size):
+	"""What a write that could not be cut back means for the change: the ledger PATH holds its whole line behind SIZE, or a part of it."""
 	try:
-		yield write
+		with open(path, "rb") as f:
+			f.seek(size)
+			whole = isinstance(json.loads(f.read()), dict)
+	except ValueError:	# a part of the line: the next writer moves it aside
+		whole = False
+	except OSError:
+		return "it cannot be read now: look whether the change was saved before you repeat the command."
+	if whole:
+		return "the change is in that file and the next write takes it into the database; do not repeat the command."
+	return "only a part of the change is there, which counts for nothing: nothing was saved, run the command again."
+
+
+def cut_back(path, size, db, ex):
+	"""The write of a line into the ledger PATH failed with EX: PATH gets its length SIZE from before it again. KitError when it cannot."""
+	try:
+		if os.path.getsize(path) > size:
+			os.truncate(path, size)
+	except FileNotFoundError:
+		pass	# a new ledger whose first line never got a file
+	except OSError as failed:
+		raise KitError("Ledger database: %s %s and %s could not be cut back (%s): %s"
+		               % (db, "stayed busy" if is_busy(ex) else "failed (%s)" % ex, path, failed, _left(path, size))) from ex
+
+
+@contextmanager
+def refusal(db, seconds, outcome="nothing was saved, run the command again"):
+	"""Around one write of the ledger, under the ledger lock: an error of the database DB (busy for SECONDS, full disk, damage) becomes a
+	KitError. OUTCOME ends the message."""
+	try:
+		yield
 	except sqlite3.DatabaseError as ex:
-		if write.size is not None:
-			try:
-				os.truncate(path, write.size)
-			except OSError as failed:
-				raise KitError("Ledger database: %s %s and %s could not be cut back (%s): the change is in that file and "
-				               "the next write takes it into the database; do not repeat the command."
-				               % (db, "stayed busy" if is_busy(ex) else "failed (%s)" % ex, path, failed)) from ex
 		if is_busy(ex):
 			raise KitError("Ledger database: %s stayed busy for %g s; %s." % (db, seconds, outcome)) from ex
 		if is_damage(ex):

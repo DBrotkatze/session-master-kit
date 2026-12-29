@@ -386,6 +386,7 @@ class WorkSweep(unittest.TestCase):
 		mocks = ExitStack()
 		self.addCleanup(mocks.close)
 		mocks.enter_context(patch.dict(M.TOOLING, {"agent_cache_dir": str(self.root)}))
+		mocks.enter_context(patch.dict(M.CONFIG, work_sweep={"enabled": True}))
 		mocks.enter_context(patch.object(M, "t_load", return_value=("", [], ["### T1 | closed"])))
 		self.status = Path(status("sweep-follow-up", ""))
 		self.add()

@@ -41,7 +41,7 @@ Usage:
                                                    to 8 targets without a job); fails open on any error
 FILE = item file name (with or without .json) or full path.
 """
-import datetime, glob, json, os, shlex, shutil, subprocess, sys, time
+import datetime, glob, json, os, re, shlex, shutil, subprocess, sys, time
 
 try:
 	sys.stdout.reconfigure(encoding="utf-8", errors="replace")	# cp1252 consoles
@@ -137,13 +137,11 @@ def load():
 
 def _merge_into_disk(led):
 	"""Return the ledger as it is on disk now with the fields this process changed since load() applied; another command that saved
-	in between keeps its changes. A new item is taken whole."""
-	try:
-		with open(LEDGER, encoding="utf-8") as f:
-			disk = json.load(f)
-		if not isinstance(disk, dict):
-			return led
-	except (OSError, ValueError):
+	in between keeps its changes. A new item is taken whole when no other command saved it first. OSError when the file cannot be read."""
+	status, disk, why = PC.state_files().load_json(LEDGER, dict)
+	if status == "unreadable":
+		raise OSError("%s could not be read (%s); nothing was saved" % (LEDGER, why))
+	if status != "ok":
 		return led
 	base = _STATE.get("base") or {}
 	for k, e in led.items():
@@ -228,6 +226,7 @@ def scan(led):
 		led[f] = {"target": str(target), "file": str(dig(d, CFG["target_file_field"])) if CFG.get("target_file_field") else "",
 		          "saved": str(dig(d, CFG.get("saved_field", "saved"))), "counts": c, "status": st, "job": "", "checked": "",
 		          "result": "", "note": "", "announced": False, "added": now()}
+		_STATE.setdefault("base", {})[f] = dict(led[f])	# another command may find the same item: only what changes after this is ours
 		added.append(f)
 	return added
 
@@ -248,6 +247,42 @@ def template_for(target):
 	if isinstance(v, dict):
 		return v.get(target) or v.get("*")
 	return v
+
+
+def _names_in(text, files):
+	"""[(place, -length, item)] of the FILES that stand in TEXT as whole names, each at its first place."""
+	found = ((re.search(r"(?:^|[\s/\\])(" + re.escape(f) + r")(?=[\s:]|$)", text), f) for f in files)
+	return [(m.start(1), -len(f), f) for m, f in found if m]
+
+
+def _failed_text(line):
+	"""What stands behind FAIL in the output LINE `FAIL [folder/]name ...` of a check, "" for another line."""
+	words = line.split(None, 1)
+	return words[1].strip() if len(words) == 2 and words[0] == "FAIL" else ""
+
+
+def _failed_files(line, files):
+	"""Each of FILES that the output LINE `FAIL [folder/]name ...` of a check can mean (names and folders may hold spaces and commas). A name
+	stands at the start of the line or behind its folder, and what follows it never counts; of two names that both fit there, both are meant."""
+	rest = _failed_text(line)
+	if not rest:
+		return set()
+
+	def at(place):
+		return {f for f in files if rest.startswith(f, place) and rest[place + len(f):][:1].strip() in ("", ":")}
+
+	for folder in dict.fromkeys((FDIR, os.path.abspath(FDIR), os.path.realpath(FDIR))):	# the name as the check got it
+		prefix = os.path.join(folder, "")
+		if rest.startswith(prefix) and at(len(prefix)):
+			return at(len(prefix))
+	word = rest.split(None, 1)[0]
+	found = at(0) | at(max(word.rfind("/"), word.rfind("\\")) + 1)
+	if found:
+		return found
+	named = sorted(_names_in(rest, files))	# another folder with spaces: the first name in the line
+	if not named or re.search(r"\.json(?=[\s:,;])", rest[:named[0][0]]):	# another item stands first: this one is only mentioned
+		return set()
+	return {f for place, _, f in named if place == named[0][0]}
 
 
 def verify(led, targets):
@@ -279,10 +314,12 @@ def verify(led, targets):
 			rc_all = 1
 			continue
 		bad = set()
-		for l in r.stdout.splitlines():
-			w = l.split()
-			if len(w) >= 2 and w[0] == "FAIL":
-				bad.add(os.path.basename(w[1]))
+		for line in r.stdout.splitlines():
+			names = _failed_files(line, files)
+			if names:
+				bad.update(names)
+			elif r.returncode:	# whose failure that is cannot be told: no item in it passes
+				bad.update(f for _, _, f in _names_in(_failed_text(line), files))
 		fail_all = r.returncode != 0 and not bad
 		for f in files:
 			e = led[f]
@@ -291,7 +328,7 @@ def verify(led, targets):
 			e["checked"] = now()
 			e["result"] = ("exit %d" % r.returncode) if fail_all else ("fail" if failed else "ok")
 			print("%-6s %s %s" % (e["status"], f, e["result"]))
-		if r.returncode:
+		if r.returncode or bad:
 			rc_all = 1
 	return rc_all
 

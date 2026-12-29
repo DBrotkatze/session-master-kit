@@ -7,6 +7,7 @@ from .scan import TRIPLE_QUOTES
 class GroovyReader(LineReader):
     """Identify Groovy declarations in source order."""
     NAME, LABEL = 'groovy', 'Groovy'
+    BRACES = True
     SYNTAX = TRIPLE_QUOTES
     EXTENSIONS = ('.groovy',)
     MODIFIERS = ('final', 'static', 'private', 'protected', 'public', 'abstract')

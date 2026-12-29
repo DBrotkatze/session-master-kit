@@ -47,7 +47,8 @@ def _row(line):
 			good = row["v"] == 2 and isinstance(row["put"], dict) and row["put"]
 			if good and "part" in row:
 				total, at = row["part"]
-				good = len(at) == len(row["put"]) and all(type(i) is int and 0 <= i < total for i in at)
+				good = type(total) is int and len(at) == len(row["put"]) and all(type(i) is int and 0 <= i < total for i in at) \
+				       and all(a < b for a, b in zip(at, at[1:]))
 	except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
 		return None
 	return row if good else None
@@ -94,13 +95,18 @@ def _together(rows):
 			items[i] = item
 	partly = []
 	for n, (head, items) in pieces.items():
+		known = [item for item in items if item]
 		if n in whole:
-			if any(item and json.loads(whole[n])["put"].get(item[0]) != item[1] for item in items):
+			row = json.loads(whole[n])
+			put = list(row["put"].items())
+			if dict(head, put=0) != dict(row, put=0) or len(items) != len(put) or any(item and item != own for item, own in zip(items, put)):
 				raise KitError("The copies disagree about revision %d" % n)
 			continue
+		if len(dict(known)) != len(known):
+			raise KitError("The copies disagree about revision %d: one key has two places" % n)
 		if None in items:
 			partly.append(n)
-		whole[n] = revisions.encode(dict(head, put=dict(item for item in items if item)))[:-1]
+		whole[n] = revisions.encode(dict(head, put=dict(known)))[:-1]
 	return whole, sorted(partly)
 
 

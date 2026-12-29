@@ -80,11 +80,11 @@ def check_bookmarks(rows, bookmarks, project_of):
 def _question_releases(old, closing):
 	"""Find open tasks whose wait includes questions and becomes fully satisfied by this ledger write."""
 	before, after, announced = {}, {}, set()
-	replay.ledger_replay("t", old, dependencies=before, announced=announced)
+	replay.ledger_replay("t", old, dependencies=before, announced=announced, checks_only=True)
 	if not before:
 		return {}
 	events = old + closing
-	replay.ledger_replay("t", events, dependencies=after)
+	replay.ledger_replay("t", events, dependencies=after, checks_only=True)
 	releases = {n: dict(wait, announce=n not in announced) for n, wait in after.items()
 	            if n in before and before[n]["remaining"] and not wait["remaining"] and wait["answered"]}
 	if releases:

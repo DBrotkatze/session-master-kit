@@ -12,7 +12,8 @@ PHONE = (	# the viewport arguments, also over several lines; a bare number elsew
 	re.compile(r"\b(?:open|panel|tour|set_?[Vv]iewport\w*|viewport)\s*\(\s*[2-5]\d\d\b"),
 	re.compile(r"[\[(]\s*(?:320|360|375|390|393|412|414|430)\s*,\s*[5-9]\d\d\s*[\])]"),	# a width and height pair
 	re.compile(r"[\[,]\s*(?:375|390|393)\s*(?=,\s*\d{3,4}\s*\])"),	# a list of widths
-	re.compile(r"\bfor\s+(?:const\s+|let\s+)?\w*[Ww]idths?\s+(?:in|of)\s*[\[(][^\])\n]*?\b(?:320|360|375|390|393|412|414|430)\b"),	# a loop over widths
+	re.compile(r"\bfor\b\s*\(?\s*(?:(?:const|let|var)\s+)?(?:w|\w*[Ww]idths?)\s+(?:in|of)\s*[\[(][^\])]*?\b(?:320|360|375|390|393|412|414|430)\b"),	# a loop over widths, Python or JavaScript
+	re.compile(r"(?:\b(?:open|panel|tour)|[Vv]iewport\w*)\W{0,4}\{[^{}]{0,200}?\bwidth\b\W{1,4}[1-5]\d\d\b"),	# a viewport object
 	re.compile(r"--window-size=[1-5]\d\d\b"),
 	re.compile(r"DeviceMetricsOverride[^;)]{0,200}?\bwidth\W{1,4}[1-5]\d\d\b"),
 )
@@ -36,9 +37,12 @@ class NoPhoneWidth(unittest.TestCase):
 		for text in ("send('Emulation.setDeviceMetricsOverride', {\n  height: 900,\n  width: 500 })",
 		             "self.js({'method': 'Emulation.setDeviceMetricsOverride',\n         'params': {'width': 480,\n         'height': 900}})"):
 			self.assertTrue(phone_widths(text), text)
+		for text in ('page.set_viewport_size({"width": 390, "height": 844})', "await page.setViewportSize({ width: 390, height: 844 });",
+		             "for (const w of [1440, 430]) await shot(w);", "for (let width of [1280, 430]) {", "for width in (\n    1280,\n    430):"):
+			self.assertTrue(phone_widths(text), text)
 		for line in ("await open(1280, 720);", "[800, 720]", "NOW - 360", "-2.375", "'--window-size=1280,900'",
 		             "clip: { width: 360, height: 40 }", "timeout=375", "time.sleep(390)", "raise SystemExit(393)",
-		             "for width in (1280, 800):", "tour(1280, 900, theme)", "for code in (1, 390):", "detour(390, 1)",
+		             "for width in (1280, 800):", "for (const w of [1440, 1280])", "setViewportSize({ width: 1280, height: 390 })", "tour(1280, 900, theme)", "for code in (1, 390):", "detour(390, 1)",
 		             "send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900 });\nclip({ width: 360 })"):
 			self.assertEqual(phone_widths(line), [], line)
 

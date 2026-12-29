@@ -15,7 +15,9 @@ import json
 import os
 import stat
 import sys
+import threading
 import time
+import weakref
 
 PC = globals().get("PC")	# platform_compat, injected by platform_compat.state_files()
 
@@ -191,8 +193,27 @@ def lock_timeout(path, began, guard=None, lease=None, *, log_master=False):
 	return error
 
 
+_HELD = threading.local()	# .files: weak references to the lock files of this thread, the newest last
+
+
+def entered(f):
+	"""Note that this thread has locked the open file F; its locked section lasts until F is closed."""
+	_HELD.files = [ref for ref in getattr(_HELD, "files", ()) if in_section(ref)] + [weakref.ref(f)]
+
+
+def in_section(ref):
+	"""True while the locked section REF (from section()) has not ended; None is no section."""
+	f = ref and ref()
+	return f is not None and not f.closed
+
+
+def section():
+	"""The innermost locked section this thread is in, or None."""
+	return next((ref for ref in reversed(getattr(_HELD, "files", ())) if in_section(ref)), None)
+
+
 class locked:
-	"""Context manager: exclusive lock on `PATH + SUFFIX`, polled for at most WAIT seconds; raises LockTimeout, or OSError when the lock file cannot be opened.
+	"""Context manager: exclusive lock on `PATH + SUFFIX`, waited for at most WAIT seconds; raises LockTimeout, or OSError when the lock file cannot be opened.
 	RECORD false leaves the owner record in the lock file as it is."""
 
 	def __init__(self, path, wait=COMMAND_WAIT, suffix=".lock", *, record=True):
@@ -206,15 +227,12 @@ class locked:
 		try:
 			identity = lock_identity() if self.record else None	# it may start `ps`, and only the record needs it
 			began = time.monotonic()
-			end, n = began + self.wait, 0
-			while not PC.lock_try(f):
-				if time.monotonic() >= end:
-					raise lock_timeout(self.path, began, f, log_master=self.wait > 0)
-				time.sleep(PC.backoff(n, 0.005, 0.1))
-				n += 1
+			if not PC.lock_ex(f, began + self.wait - time.monotonic()):
+				raise lock_timeout(self.path, began, f, log_master=self.wait > 0)
 			self.began, self.acquired = began, time.monotonic()
 			if self.record:
 				record_lock(f, identity)
+			entered(f)
 		except BaseException:
 			f.close()
 			raise

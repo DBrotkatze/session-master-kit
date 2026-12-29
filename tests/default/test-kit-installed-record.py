@@ -286,6 +286,30 @@ class Record(unittest.TestCase):
 		self.assertIn("your changed left.py is saved as ", self.install(src=newer))
 		self.assertEqual([f.read_text() for f in self.state().glob("replaced-*/left.py")], ["mine\n"])
 
+	def test_upgrade_saves_an_edit_that_kept_size_and_time(self):
+		"""A changed file whose size and time are those of the install is saved too before the new version replaces it."""
+		newer = Path(self.p.tmp) / "newer" / "session-master-kit"
+		tkit.copy_kit(str(newer))
+		(newer / NAME).write_bytes(self.original + b"# next release\n")
+		path = self.dest / NAME
+		before = path.stat()
+		mine = self.original[:-4] + b"#me\n"
+		path.write_bytes(mine)
+		os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+		self.assertIn("your changed %s is saved as " % NAME, self.install(src=newer))
+		self.assertEqual([f.read_bytes() for f in self.state().glob("replaced-*/" + NAME)], [mine])
+
+	def test_migrate_from_the_folder_of_the_provider(self):
+		"""`migrate --from` with the folder that also holds the provider's configuration: one file, moved once, and nothing left to do."""
+		old = Path(self.p.proj) / ".claude" / "session-master-config.json"
+		old.parent.mkdir(exist_ok=True)
+		old.write_text('{"copies": {"ignore": ["big"]}}')
+		for _ in range(2):
+			rc, out = self.master("migrate", "--from", ".claude")
+			self.assertEqual(rc, 0, out)
+			self.assertFalse(old.exists())
+			self.assertEqual(json.loads((self.dest / "session-master-config.json").read_text())["copies"], {"ignore": ["big"]})
+
 	def test_upgrade_saves_an_added_file_that_it_overwrites(self):
 		"""A file of the user's own that the new version ships under the same name."""
 		newer = Path(self.p.tmp) / "newer" / "session-master-kit"

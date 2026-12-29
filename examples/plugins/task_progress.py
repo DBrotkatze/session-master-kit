@@ -527,6 +527,8 @@ def run_changes(state, entry, put, ended=True, entries=None):
 	run = entry.get("run_id")
 	if not run or not entry.get("agent") or not _tasks_of(entry):
 		return
+	if ended and not any((progress.row(state.values, tid) or {}).get("owner_run") == run for tid in _tasks_of(entry)):
+		return	# an exit changes only progress that this run still owns
 	master = host.submod("ledger").M
 	titles = _load_ledger_titles(master.REPO, master)
 	agents = [e for e in (entries or []) if e.get("kind") == "agent" and e.get("run_id") != run] + [entry]
@@ -741,18 +743,20 @@ def _handoff_lines(agents, titles, project_dir, master=None):
 			return project_key(dict(entry, project_id=kit.entry_key(entry)), kit._norm_status(dict(entry, status=value, archived=True)))
 		return project_key(entry, os.path.normpath(os.path.join(project_dir, value)))
 
+	from smk.agents.state import continued_by_name
 	taken = set()
 	for successor in agents:
 		prior = successor.get("continues")
 		if not isinstance(prior, list) or not prior:
 			continue
-		facts = _facts(successor, project_dir)
-		if facts["active"] or (facts["state"] == "DONE" and facts["source"] == "status"):
-			own = file_key(successor, successor.get("status"))
-			for predecessor in prior:
-				key = file_key(successor, predecessor)
-				if key and key != own:
-					taken.add(key)
+		if _facts(successor, project_dir)["state"] == "FAILED":
+			continue
+		own = file_key(successor, successor.get("status"))
+		for predecessor in prior:
+			key = file_key(successor, predecessor)
+			if key and key != own:
+				taken.add(key)
+	names = {e.get("agent") for e in agents}
 
 	recorded = None
 	lines = []
@@ -772,7 +776,9 @@ def _handoff_lines(agents, titles, project_dir, master=None):
 		steps = []
 		if not run or not recorded or run not in recorded:
 			steps.append("agent-done %s --tokens N" % job)
-		if file_key(e, e.get("status")) not in taken:
+		if file_key(e, e.get("status")) not in taken and not any(
+				o.get("project_id", "home") == e.get("project_id", "home") and continued_by_name(e, o, names)
+				and _facts(o, project_dir)["state"] != "FAILED" for o in agents):
 			steps.append("brief %s --continue" % job)
 		if steps:
 			note = ", %s open" % ", ".join("T%d" % t for t in open_ids) if open_ids else ""
@@ -3697,7 +3703,7 @@ def register(api):
 		return (
 			f"Task progress & ETA: update your linked task estimate/status as you work via "
 			f"`python3 -I session-master-kit/master.py t-est <N> --state in_progress --pct <0-100> "
-			f"--remaining <dur> --by {job} --note \"<milestone>\"` (safe for sub-agents; writes to plugin DB only)."
+			f"--remaining <dur> --by {job} --note \"<milestone>\"` (safe for sub-agents; it changes the shared ledger)."
 		)
 
 	api.command(

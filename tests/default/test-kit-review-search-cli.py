@@ -200,13 +200,17 @@ class Helper(Base):
 		got, real = [], PCm.replace_atomic
 
 		def replace(src, dst):
-			if not got:  # the second contender acts between the first one's check and its rename
+			if not got:  # one contender acts between the first one's check and its rename, one right after the rename
 				got.append(None)
 				got[0] = H.try_lock(self.top, 60)
+				real(src, dst)
+				got.append(H.try_lock(self.top, 60))
+				return
 			real(src, dst)
 		self.patch(PCm, "replace_atomic", replace)
 		got_first = H.try_lock(self.top, 60)
-		self.assertEqual(len([t for t in (got_first, got[0]) if t]), 1)
+		self.assertEqual(len(got), 2, "nobody acted in between")
+		self.assertEqual(len([t for t in (got_first, *got) if t]), 1)
 
 	def test_an_http_error_keeps_no_server_text(self):
 		def fail(*a, **k):

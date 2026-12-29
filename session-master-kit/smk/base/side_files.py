@@ -259,7 +259,7 @@ def settle(file, identity, suffixes):
 		if before:
 			for suffix in (*suffixes, ".origin.json"):
 				if os.path.exists(path(file, suffix)):
-					PC.replace_atomic(path(file, suffix), path(file, suffix) + "." + before)
+					PC.replace_atomic(path(file, suffix), path(file, suffix) + "." + before[:16])	# short: many Windows paths end at 260 characters
 		found = []
 		for other in glob.glob(os.path.join(glob.escape(os.path.dirname(os.path.dirname(note))), "*", glob.escape(os.path.basename(note)) + "*")):
 			rec = PC.state_files().read_json(other, {}, dict)

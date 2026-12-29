@@ -15,7 +15,9 @@ Readers index declarations, calls and structured entries. Python uses AST with d
   code-search.py local ADAPTER TEXT [-k 10]           project-defined records
   code-search.py outline CLASS|FILE [REGEX]           members of a class (or the entries of a data file): line, signature (instead of reading the file)
   code-search.py callers NAME... [-n 30] [--module P] methods that call or refer to (`X::NAME`) NAME (by name)
+                                                      `Owner.NAME`: calls of that class first, uncertain ones and other classes below
   code-search.py callees SYMBOL [-n 40]               names called from a method / class (`Owner.method` or `method`)
+  code-search.py tree NAME [--down] [--depth 3]        callers of the callers (--down: what it calls) over several levels, in few lines
   code-search.py uses TYPE... [-n 30]                  `TYPE.TYPE` / `new TYPE(` / `TYPE.member` uses + data-file refs; uses of a field
   code-search.py hier CLASS                           superclass chain, interfaces, direct subclasses/implementors
   code-search.py stats
@@ -54,7 +56,8 @@ from smk.base.errors import KitError
 from smk import readers as READERS
 from smk.base import platform_compat as PC
 from smk.project import folders
-from smk.search import catalog, copy_index, ignored, moved, paths, places, queries, scan_pool
+from smk.search import calls, catalog, copy_index, file_words, ignored, method_tree, moved, paths, places, queries, scan_pool
+from smk.search.calls import limited
 try:
     import smk_kit_loader as _KL
 except ImportError:
@@ -65,7 +68,7 @@ KIT_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file
 STOP = set("a an and are as at be by do does for from how i in is it of on or the to what when where which who why with my we our "
            "you your can should this that there into use using need get".split())
 FRESH_SECONDS = 15  # queries run a quiet incremental index first when the last index is older than this (--no-index skips)
-SCHEMA = 3
+SCHEMA = 4
 PATTERN_KEYS = ("include_patterns", "exclude_patterns")
 DEFAULT_EXCLUDE_DIRS = [".git", ".hg", ".svn", ".idea", ".vscode", ".gradle", "node_modules", "bower_components", "vendor", "third_party",
                         "build", "dist", "out", "target", "bin", "obj", "__pycache__", ".venv", "venv", "env", ".tox", ".mypy_cache", ".cache",
@@ -171,7 +174,7 @@ def parser_sig():
     """Hash extraction sources so changed readers invalidate the index."""
     folder = os.path.dirname(os.path.abspath(__file__))
     package = os.path.join(KIT_DIR, "smk", "readers")
-    sources = [os.path.abspath(__file__), os.path.join(folder, "data_index.py")]
+    sources = [os.path.abspath(__file__), os.path.join(folder, "data_index.py"), os.path.join(folder, "file_words.py")]
     sources.extend(os.path.join(package, name) for name in sorted(os.listdir(package)) if name.endswith(".py"))
     return catalog.parser_signature(*sources)
 
@@ -307,6 +310,7 @@ def drop(c, rel):
     c.execute("delete from dfts where rowid in (select id from dent where path=?)", (rel,))
     c.execute("delete from dent where path=?", (rel,))
     data_module().drop_source_lines(c, rel)
+    file_words.drop(c, rel)
 
 
 def store_file(c, rel, result):
@@ -327,17 +331,29 @@ def store_file(c, rel, result):
     c.executemany("insert into cls values(?,?,?,?,?)",
                   ((ids[h.key], result.definitions[h.key].name, rel, h.parent, ",".join(h.interfaces))
                    for h in result.hierarchy))
-    c.executemany("insert into ref values(?,?,?,?,?)",
-                  ((r.kind, r.name, ids.get(r.caller), rel, r.line) for r in result.references))
+    sites = READERS.base.pack_sites(result.sites)
+    c.executemany("insert into ref(kind,name,caller,path,line,sites) values(?,?,?,?,?,?)",
+                  ((r.kind, r.name, ids.get(r.caller), rel, r.line, sites.pop(READERS.base.site_key(r), None)) for r in result.references))
     return len(result.definitions)
+
+
+def _like(text):
+    """TEXT as a literal part of a LIKE pattern (with `escape '\\'`)."""
+    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
 def store_data(c, rel, src):
     """Store the references found in a data file by the configured `ref_regex`; returns their count."""
-    rx = re.compile(CFG.get("data_files", {}).get("ref_regex", ""))
-    n = 0
+    pattern = CFG.get("data_files", {}).get("ref_regex", "")
+    rx = re.compile(pattern[0] if isinstance(pattern, list) else pattern)  # one pattern may be written as a list
+    n, line, last = 0, 1, 0
     for m in rx.finditer(src):
-        c.execute("insert into ref values('xml',?,NULL,?,?)", (m.group(1), rel, src.count("\n", 0, m.start()) + 1))
+        at = m.start()
+        # LF, CR LF and CR alone end a line; counted from the match before, not from the start of the file
+        line += src.count("\n", last, at) + src.count("\r", last, at) - src.count("\r\n", last, at)
+        line -= last > 0 and src[last - 1:last + 1] == "\r\n" and at > last
+        last = at
+        c.execute("insert into ref(kind,name,path,line) values('xml',?,?,?)", (m.group(1), rel, line))
         n += 1
     return n
 
@@ -399,7 +415,7 @@ def cmd_index(a, quiet=False, paths=None, timeout=30):
     root = COPY.folder if COPY else os.path.abspath(a.root or main_repo(find_project()))	# 9.4.0: a worktree agent refreshes the shared main index
     if COPY and not a.config:
         a.config = _copy_config_file()
-    if PROJECTS and not COPY and os.path.realpath(root) != find_project():
+    if PROJECTS and not COPY and os.path.normcase(os.path.realpath(root)) != os.path.normcase(find_project()):	# the registry folder is lower case on Windows
         raise KitError("index root must match the selected project")
     force_root = getattr(a, "force_root", False)
     if not force_root and _registry().is_home_or_parent(root):
@@ -451,7 +467,7 @@ def _index_files(c, a, root, force_root, quiet, paths, limit):
     catalog.ensure_file_stamps(c)
     rebuild = foreign or not same_root or version != SCHEMA or parser_changed or content_settings(old_cfg) != content_settings(CFG)
     if rebuild:
-        for t in ("files", "sym", "cls", "ref", "fts", "dent", "dfts", "source_span", "source_fts"):
+        for t in ("files", "sym", "cls", "ref", "fts", "dent", "dfts", "source_span", "source_fts", "file_words"):
             c.execute("delete from " + t)
     c.execute("insert or replace into meta values('root', ?)", (root,))
     c.execute("insert or replace into meta values('config', ?)", (sig,))
@@ -547,6 +563,7 @@ def _index_files(c, a, root, force_root, quiet, paths, limit):
                     ns += store_entries(c, rel, result.data)
         c.execute("insert or replace into files values(?,?,?,?)", (rel, stat.st_mtime, kind, stamp))
         if stamp:
+            file_words.record(c, rel, stamp, src, getattr(reader, "SYNTAX", None))
             snapshot.record(rel, stats.get(rel), found, stamp)
         nf += 1
     removed = known_all - cur
@@ -612,8 +629,9 @@ def data_q(c, text, k):
     for fqq in (fq.replace(" OR ", " AND "), fq):
         if not fqq or len(out) >= k:
             continue
-        out = rows(c, "select d.*, bm25(dfts, 10.0, 3.0, 2.0, 1.0) sc from dfts join dent d on d.id=dfts.rowid where dfts match ? "
-                      "order by sc limit ?", (fqq, k))
+        seen = {r["id"] for r in out}  # the all-words hits stay first
+        out = out + [r for r in rows(c, "select d.*, bm25(dfts, 10.0, 3.0, 2.0, 1.0) sc from dfts join dent d on d.id=dfts.rowid where dfts match ? "
+                     "order by sc limit ?", (fqq, k)) if r["id"] not in seen][:k - len(out)]
     return out
 
 
@@ -698,8 +716,8 @@ def cmd_outline(a, c=None):
                          (a.cls, a.cls, a.cls)).fetchone()):
         p = a.cls[2:] if a.cls.startswith("./") else a.cls  # a file: its entries or symbols with their lines
         # Match the few file paths first; the rows then come from the path index instead of a scan of every row
-        by_path = "path in (select path from files where path=? or path like ?)"
-        ds = rows(c, "select * from dent where " + by_path + " order by path, line, id", (p, "%/" + p))
+        by_path = "path in (select path from files where path=? or path like ? escape '\\')"
+        ds = rows(c, "select * from dent where " + by_path + " order by path, line, id", (p, "%/" + _like(p)))
         if ds:
             rx = re.compile(a.regex, re.I) if a.regex else None
             shown = [r for r in ds if rx is None or rx.search(r["name"] + " " + r["sig"])][:limit or 400]
@@ -707,7 +725,7 @@ def cmd_outline(a, c=None):
             for r in shown:
                 print(f"{r['line']:>5}: {r['ctype']}  {r['sig'][:130]}" + (f"   [{r['path']}]" if many else ""))
             return len(shown)
-        ss = rows(c, "select * from sym where " + by_path + " order by line, id", (p, "%/" + p))
+        ss = rows(c, "select * from sym where " + by_path + " order by line, id", (p, "%/" + _like(p)))
         if ss:  # a source file: its symbols
             rx = re.compile(a.regex, re.I) if a.regex else None
             shown = [r for r in ss if rx is None or rx.search(r["name"] + " " + r["sig"])][:limit or 400]
@@ -796,19 +814,29 @@ def cmd_refs(a, c=None):
     if root is None:
         print("no indexed files")
         return 0
-    positions = {}
-    for path, line, _, _ in definition_hits(c, a.name):
-        positions.setdefault(path, {}).setdefault(line, set()).add("defined")
-    paths = (path for path, in c.execute("select path from files order by path"))
+    names = a.name if isinstance(a.name, list) else [a.name]
+    wanted = []
+    for name in names:
+        positions = {}
+        for path, line, _, _ in definition_hits(c, name):
+            positions.setdefault(path, {}).setdefault(line, set()).add("defined")
+        wanted.append((name, positions))
+    paths = file_words.candidates(c, root, names, set().union(*(positions for _, positions in wanted)))
     limit = data_module().source_limit(CFG)
-    groups = data_module().find_source_refs(root, paths, a.name, positions, limit)
-    holder = places.Enclosing(c, root, limit)
+    texts = {}
+    results = data_module().find_source_refs(root, paths, wanted, limit, texts=texts)   # one pass for all names
+    holder = places.Enclosing(c, root, limit, texts)
 
     def place(path, line, text):
         """One output line: location and enclosing method, the source line with --source."""
         name = holder(path, line)
         return f"{path}:{line}" + (f"  {name}" if name else "") + (f"  | {text.strip()[:240]}" if getattr(a, "source", False) else "")
-    return data_module().print_source_refs(groups, a.n, place)
+    total = 0
+    for name, groups in zip(names, results):
+        if len(names) > 1:
+            print(f"== {name} ==")
+        total += data_module().print_source_refs(groups, a.n, place)
+    return total
 
 
 def cmd_local(a, c):
@@ -875,47 +903,17 @@ def add_source_commands(parsers):
     p.add_argument("name", nargs="+")
     p.add_argument("-n", type=positive_number, help="maximum results per group")
     p.add_argument("--source", "-s", action="store_true", help="add the source line to each place")
-    p.set_defaults(f=several(cmd_refs, "name"))
-
-
-def limited(lines, n):
-    """Print the first N lines and a note with the number of lines left out."""
-    for l in lines[:n]:
-        print(l)
-    if len(lines) > n:
-        print(f"... {len(lines)-n} more (raise -n)")
+    p.set_defaults(f=cmd_refs)
 
 
 def cmd_callers(a, c=None):
     """`callers NAME`: print the methods that call NAME (by name) with the file and line of the call."""
-    c = c or ready(a)
-    rs = rows(c, "select r.line cl, r.path, r.kind rk, s.owner, s.name, s.kind from ref r left join sym s on s.id=r.caller "
-                 "where r.name=? and (r.kind in ('call','new','mref') or (r.kind='callx' and exists (select 1 from sym d where d.name=r.name "
-                 "and d.kind in ('function','method','ctor','class')))) order by r.path, r.line", (a.name,))
-    if a.module:
-        rs = [r for r in rs if r["path"].startswith(a.module)]
-    out = []
-    for r in rs:
-        who = f"{r['owner']}.{r['name']}" if r["owner"] else (r["name"] or "-")
-        out.append(f"{r['path']}:{r['cl']}  in {who}" + {"new": "  (new)", "mref": "  (::)"}.get(r["rk"], ""))
-    print(f"{len(out)} call sites of {a.name}() (by name; receiver type not resolved)")
-    limited(out, a.n)
-    return len(out)
+    return calls.callers(a, c or ready(a))
 
 
 def cmd_callees(a, c=None):
     """`callees SYMBOL`: print the names called from a method or class."""
-    c = c or ready(a)
-    ow, nm = split_name(a.sym)
-    sql = "select s.id, s.owner, s.name, s.path, s.line from sym s where s.name=? and s.kind in ('method','ctor','class','function')" + (" and s.owner=?" if ow else "")
-    ss = rows(c, sql, (nm, ow) if ow else (nm,))
-    for s in ss[:5]:
-        names = [r[0] for r in c.execute("select name from ref r where caller=? and (kind='call' or (kind='callx' and exists (select 1 from sym d where d.name=r.name "
-            "and d.kind in ('function','method','ctor','class')))) group by name order by min(line)", (s["id"],))]
-        print(f"{s['path']}:{s['line']}  {s['owner']}.{s['name']}  calls: " + ", ".join(names[:a.n]) + (" ..." if len(names) > a.n else ""))
-    if not ss:
-        print("no such method")
-    return min(len(ss), 5)
+    return calls.callees(a, c or ready(a))
 
 
 def cmd_uses(a, c=None):
@@ -951,9 +949,9 @@ def cmd_hier(a, c=None):
     """`hier CLASS`: print the superclass chain, the interfaces and the direct subclasses and implementors."""
     c = c or ready(a)
     cl = rows(c, "select * from cls where name=?", (a.cls,))
-    below = "select name, path from cls where super=? or (',' || ifaces || ',') like ? order by name"
+    below = "select name, path from cls where super=? or (',' || ifaces || ',') like ? escape '\\' order by name"
     if not cl:
-        sub = rows(c, below, (a.cls, f"%,{a.cls},%"))
+        sub = rows(c, below, (a.cls, f"%,{_like(a.cls)},%"))
         if not sub:
             print("no such class")
             return 0
@@ -971,7 +969,7 @@ def cmd_hier(a, c=None):
         chain.append(nm + (f" ({r[0]['path']})" if r else " (external)"))
         nm = r[0]["super"] if r else None
     print("super chain: " + " > ".join(chain))
-    sub = rows(c, below, (a.cls, f"%,{a.cls},%"))
+    sub = rows(c, below, (a.cls, f"%,{_like(a.cls)},%"))
     limited([f"{s['name']}  {s['path']}" for s in sub], a.n)
     print(f"{len(sub)} direct subclasses/implementors")
     return 1 + len(sub)
@@ -988,7 +986,7 @@ def cmd_stats(a, c=None):
 
 
 def _record_sqlite_metric(op, ms, ok=True, result_count=None, index_metrics=None):
-    """Record timing and counts only; never persist search text or returned source content.
+    """Record timing, counts and the agent job only; never persist search text or returned source content.
 
     Nothing is written when SMK_SEARCH_NO_METRICS is set (the background rounds of index-watch.py)."""
     if os.environ.get("SMK_SEARCH_NO_METRICS"):
@@ -1004,6 +1002,8 @@ def _record_sqlite_metric(op, ms, ok=True, result_count=None, index_metrics=None
         rec = {"ts": round(time.time(), 3), "db": rel, "tool": "code-search", "op": str(op), "ms": round(float(ms), 3), "ok": bool(ok)}
         if PROJECTS:
             rec["project_id"] = PROJECTS.current()
+        if os.environ.get("SMK_AGENT_JOB"):
+            rec["agent"] = os.environ["SMK_AGENT_JOB"][:120]
         if os.environ.get("SESSION_MASTER_SEARCH_VIA"):
             rec["via"] = os.environ["SESSION_MASTER_SEARCH_VIA"][:16]
         if index_metrics is not None:
@@ -1130,6 +1130,7 @@ def parse_args(argv=None):
     p = sp.add_parser("outline"); p.add_argument("cls"); p.add_argument("regex", nargs="?"); p.set_defaults(f=cmd_outline)
     p = sp.add_parser("callers"); p.add_argument("name", nargs="+"); p.add_argument("-n", type=int, default=30); p.add_argument("--module"); p.set_defaults(f=several(cmd_callers, "name"))
     p = sp.add_parser("callees"); p.add_argument("sym"); p.add_argument("-n", type=int, default=40); p.set_defaults(f=cmd_callees)
+    method_tree.add(sp)
     p = sp.add_parser("uses"); p.add_argument("type", nargs="+"); p.add_argument("-n", type=int, default=30); p.set_defaults(f=several(cmd_uses, "type"))
     p = sp.add_parser("hier"); p.add_argument("cls"); p.add_argument("-n", type=int, default=30); p.set_defaults(f=cmd_hier)
     p = sp.add_parser("stats"); p.set_defaults(f=cmd_stats)

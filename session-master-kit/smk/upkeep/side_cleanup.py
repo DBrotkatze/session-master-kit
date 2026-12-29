@@ -67,9 +67,10 @@ def _holds_state(folder, state):
 def move_kit_state(kit, state=None):
 	"""Move the running files of KIT from KIT/.state (kits before 15.1.0) to kit_loader.kit_state() -> the old paths. Compiled code and the
 	recorded interpreter are made again; a name that exists there already is kept with the time added; an open file waits, and so do the
-	record and the lock of a running dashboard, which uses them until it restarts. A KIT/.state that is the state folder of the project (STATE) stays."""
+	record and the lock of a running dashboard, which uses them until it restarts. A KIT/.state that is the state folder of the project (STATE),
+	or that leads to another folder, stays."""
 	old, new, gone = os.path.join(kit, ".state"), _KL.kit_state(kit), []
-	if os.path.islink(old) or not os.path.isdir(old) or _holds_state(old, state):
+	if os.path.islink(old) or os.path.isjunction(old) or not os.path.isdir(old) or _holds_state(old, state):
 		return gone
 	keep = ("dashboard.lock", "dashboard-") if _dashboard_runs(old) else ()
 	os.makedirs(new, exist_ok=True)

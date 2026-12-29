@@ -54,6 +54,10 @@ class Evidence(unittest.TestCase):
 		cases = (("bare", "STATUS: DONE\n", None, "Hard rules read"),
 		         ("nofile", None, REPORT, "status file"),
 		         ("late", "a\nb\nc\nd\ne\nf\ng\n" + READ + "STATUS: DONE\n", None, "Hard rules read"),
+		         ("dotted", READ.replace("docs/", ".docs/") + "STATUS: DONE\n", None, "Hard rules read"),
+		         ("headings", READ + "STATUS: DONE\n", "JUDGEMENT CALLS:\nCHECKS: one\nQUESTIONS: none\n", "no text below JUDGEMENT CALLS"),
+		         ("cost", READ + "STATUS: DONE\n", "JUDGEMENT CALLS: none\nQUESTIONS:\nCOST: 30\n", "no text below QUESTIONS"),
+		         ("empty", READ + "STATUS: DONE\n", "", "JUDGEMENT CALLS"),
 		         ("quoted", "the line Hard rules read: is missing\nSTATUS: DONE\n", None, "Hard rules read"),
 		         ("nojudge", READ + "STATUS: DONE\n", "DONE: x\nQUESTIONS: none\n", "JUDGEMENT CALLS"),
 		         ("noquest", READ + "STATUS: DONE\n", "DONE: x\nJUDGEMENT CALLS: none\n", "QUESTIONS"))
@@ -67,7 +71,9 @@ class Evidence(unittest.TestCase):
 
 	def test_allowed(self):
 		cases = (("top", READ + "STATUS: DONE\n", BRIEF, REPORT, ()),
+		         ("marked", "- **Hard rules read:** docs/hard-rules.md\nSTATUS: DONE\n", BRIEF, None, ()),
 		         ("titled", "# Job\n\n- **Hard rules read:** docs/hard-rules.md\nSTATUS: DONE\n", BRIEF, None, ()),
+		         ("prose", READ + "STATUS: DONE\n", BRIEF, "JUDGEMENT CALLS:\nRULES of the project allow it\nQUESTIONS: none\n", ()),
 		         ("infile", READ + REPORT + "STATUS: DONE\n", BRIEF, "short\n", ()),
 		         ("failed", "STATUS: FAILED no disk\n", BRIEF, None, ()),
 		         ("nobrief", "STATUS: DONE\n", None, None, ()),

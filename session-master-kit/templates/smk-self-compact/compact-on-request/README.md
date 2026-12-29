@@ -4,13 +4,17 @@ Claude Code mod: when an answer of the main session ends with the exact last lin
 
 After the compaction it sends one short prompt ("go on with the open next step"), because a compacted session otherwise waits for the user. A compaction the user or the token limit started gets no such prompt. The unit tests cover only the direct call, not the queued `/compact`.
 
+## Safety net
+
+A quiet master session compacts itself before its one-hour prompt cache runs out: 50 minutes without a model request (10 minutes before the cache ends: 60 minus the set minutes), no turn running, 150,000 tokens or more (settings "Safety-net compaction", Context window panel). It asks `master.py self-compaction --safety-net --session ID`, which answers only the session holding the master claim. No prompt follows; a PreCompact refusal is tried once more before minute 58; after the hour it only notes that the cache ran out. The history kind is `safety-net`. A timer of the mod runs while the session is idle, in a terminal and under an SDK host.
+
 In a terminal it uses the mod interface's own call; in a session run by an SDK host (editor extension, `-p`) that call is refused, so it queues `/compact` instead. Claude Code records it as `manual`.
 
 The kit installer puts it in `.claude/skills/compact-on-request/` of a project next to the Claude handover skill and updates that copy (Claude Code skips it in an untrusted folder). The kit counts Claude Code as supported where this copy is there (`plugin.json` with its name, `hooks/hooks.json`, `hooks/register.ts`); it cannot tell that a folder is untrusted, so there the switch reads as supported and the marker does nothing. Test: `claude plugin test <this folder>`.
 
 ## Other providers
 
-The kit makes the call for Codex, OpenCode and Copilot CLI (`../smk-self-compact/`, INSTRUCTIONS.md); the others have none.
+The kit makes the call for Codex, OpenCode and Copilot CLI (`../`, INSTRUCTIONS.md); the others have none.
 A waiting request is dropped when the turn is stopped or another compaction comes first.
 
 | Provider | Can a program start a compact? | How |

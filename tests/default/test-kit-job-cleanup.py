@@ -178,5 +178,110 @@ os.utime(os.path.dirname(grown), (old, old))
 second = json.loads(run("disk-use", "--json")[1])["home"]["agents/plain"]
 ok(second > first + 2000000, "disk-use sees a grown file", "%s %s" % (first, second))
 
+# 6. nothing is deleted at once: the folder waits, and the clean-up looks again before it deletes
+WAITING = os.path.join(P, ".smk", "waiting")
+
+
+def waiting(name):
+	"""The files called NAME in the waiting place."""
+	return [os.path.join(d, name) for d, _dirs, files in os.walk(WAITING) if name in files]
+
+
+def purge(hours):
+	code = ("import sys, runpy, time\nsys.path.insert(0, %r)\nrunpy.run_path(%r, run_name='loaded')\nfrom smk.upkeep import job_done\n"
+	        "print('\\n'.join(job_done.purge_waiting(time.time() + %d * 3600)))" % (KIT, M, hours))
+	return subprocess.run([sys.executable, "-I", "-c", code], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=ENV, cwd=P,
+	                      timeout=120).stdout.decode("utf-8", "replace")
+
+
+copy, temp = job("waits")
+write(os.path.join(copy, "..", "tmp-marker"))
+write(os.path.join(temp, "waits-scratch"))
+rc, out = done("waits")
+ok(rc == 0 and waiting("waits-scratch") and "24 hours" in out, "the temporary folder waits and the line says where", out)
+ok(any(f == "waits.lock" for _d, _s, files in os.walk(T) for f in files), "the lock file of a copy stays", out)
+before = len(waiting("one.txt"))
+out = purge(1)
+ok(waiting("waits-scratch") and len(waiting("one.txt")) == before, "nothing is deleted before 24 hours", out)
+out = purge(25)
+ok(not waiting("waits-scratch") and "waiting folder deleted" in out, "an unchanged folder is deleted after 24 hours", out)
+
+# the regular clean-up does it
+copy, temp = job("swept")
+write(os.path.join(temp, "swept-scratch"))
+done("swept")
+for found in waiting("swept-scratch"):
+	record = os.path.dirname(found) + ".json"
+	with open(record) as f:
+		note = json.load(f)
+	write(record, json.dumps(dict(note, moved=note["moved"] - 90000)))
+rc, out = run("sweep-work")
+ok(rc == 0 and not waiting("swept-scratch") and "waiting folder deleted" in out, "sweep-work deletes what has waited long enough", out)
+
+# only a folder with a valid record of the kit goes, and only what the kit wrote is a record
+copy, temp = job("damaged")
+write(os.path.join(temp, "damaged-scratch"))
+done("damaged")
+record = next(os.path.dirname(found) + ".json" for found in waiting("damaged-scratch"))
+with open(record) as f:
+	note = json.load(f)
+for lost in ("job", "path", "kind", "moved"):
+	write(record, json.dumps({k: v for k, v in note.items() if k != lost}))
+	out = purge(25)
+	ok(waiting("damaged-scratch") and os.path.isfile(record) and "waiting folder kept" in out and lost in out, "a record without %s deletes nothing" % lost, out)
+for name, value in (("moved", False), ("moved", True), ("moved", 0), ("moved", 1), ("moved", float("nan")), ("job", ""), ("path", ""), ("path", "x")):
+	write(record, json.dumps(dict(note, **{name: value})))
+	out = purge(0)
+	ok(waiting("damaged-scratch") and os.path.isfile(record) and "no valid record: " + name in out, "a record with %s = %r deletes nothing" % (name, value), out)
+# a record whose fields contradict each other deletes nothing, whatever its kind says
+write(os.path.join(os.path.dirname(record), os.path.basename(record)[:-5], "work.py"), "changed")
+copy_row = {"kind": "copy", "name": "damaged", "files": {}}
+for label, value in (("temp with the fields of a copy", dict(note, name="damaged", files={})), ("temp at the path of a copy", dict(note, path=copy)),
+                     ("temp at no temporary place", dict(note, path=os.path.join(T, "x"))), ("copy of an unknown name", dict(note, **dict(copy_row, name="other"))),
+                     ("copy at another job's path", dict(note, **dict(copy_row, path=os.path.join(AGENTS, "plain", "copy"))))):
+	write(record, json.dumps(value))
+	out = purge(25)
+	ok(waiting("damaged-scratch") and os.path.isfile(record) and "no valid record" in out, "a record of a %s deletes nothing" % label, out)
+write(record, json.dumps(note))
+strange, early = (os.path.join(WAITING, name) for name in ("unrelated.json", "77-0123abcd.json"))
+write(strange, '{"source": "metadata"}')
+write(early, json.dumps({"kind": "temp", "job": "soon", "path": os.path.join(T, "x", "tmp"), "moved": time.time()}))	# written before its folder gets the name
+out = purge(1)
+ok(os.path.isfile(early), "a record whose folder is not there yet stays", out)
+out = purge(25)
+ok(not os.path.exists(early) and os.path.isfile(strange), "a file of another name stays, a record without a folder goes later", out)
+os.remove(strange)
+if os.name != "nt":
+	aside, other = WAITING + "-aside", os.path.join(T, "other")
+	os.rename(WAITING, aside)
+	write(os.path.join(other, "77-0123abcd.json"), json.dumps({"kind": "temp", "job": "x", "path": os.path.join(T, "x", "tmp"), "moved": time.time() - 90000}))
+	write(os.path.join(other, "77-0123abcd", "mine"))
+	os.symlink(other, WAITING)
+	out = purge(25)
+	ok(os.path.isfile(os.path.join(other, "77-0123abcd", "mine")), "a waiting place that is a link is left alone", out)
+	os.remove(WAITING)
+	os.rename(aside, WAITING)
+
+if os.name != "nt":
+	for part in ("copy", "temp"):
+		name = "open-" + part
+		copy, temp = job(name)
+		handle = os.open(copy if part == "copy" else temp, os.O_RDONLY)
+		rc, out = done(name)
+		# a writer that had the folder open writes into it after every check of agent-done
+		try:
+			with os.fdopen(os.open(name + ".patch", os.O_WRONLY | os.O_CREAT, 0o644, dir_fd=handle), "w") as f:
+				f.write("x")
+		except OSError:
+			pass	# the folder is deleted already: the check below fails
+		os.close(handle)
+		out += purge(25)
+		ok(waiting(name + ".patch") and "waiting folder kept" in out, "a late patch in the %s folder stays" % part, out)
+	copy, temp = job("report-link")
+	write(os.path.join(temp, "data"))
+	os.symlink("data", os.path.join(temp, "final_report.md"))
+	rc, out = done("report-link")
+	ok(os.path.isfile(os.path.join(temp, "final_report.md")) and "temporary folder kept" in out, "a link named like a report keeps the folder", out)
+
 print("job-cleanup: %s" % ("PASS" if not tkit.failures() else "FAIL %d" % tkit.failures()))
 sys.exit(1 if tkit.failures() else 0)

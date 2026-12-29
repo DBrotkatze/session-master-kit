@@ -200,7 +200,8 @@ def cmd_release_check(name, a):
 	report(bool(version and heading), "CHANGELOG.md heading for VERSION")
 
 	def git(*argv):
-		return subprocess.run(["git", *PC.GIT_SAFE, *argv], cwd=str(root), capture_output=True, timeout=30)
+		from smk.session import git_commit
+		return git_commit.git(argv, str(root), 30)
 
 	try:
 		for diff_args in ((), ("--cached",)):

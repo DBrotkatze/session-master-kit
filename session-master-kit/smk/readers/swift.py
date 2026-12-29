@@ -7,6 +7,7 @@ from .scan import TRIPLE_QUOTES
 class SwiftReader(LineReader):
     """Identify Swift declarations in source order."""
     NAME, LABEL = 'swift', 'Swift'
+    BRACES = True
     SYNTAX = TRIPLE_QUOTES
     EXTENSIONS = ('.swift',)
     MODIFIERS = ('open', 'private', 'public', 'final', 'static', 'override', 'internal', 'fileprivate', 'mutating')

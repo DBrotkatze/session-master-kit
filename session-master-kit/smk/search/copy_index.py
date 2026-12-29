@@ -20,6 +20,7 @@ from urllib.request import pathname2url
 
 from smk.base import platform_compat
 from smk.base.errors import KitError
+from smk.readers.base import module_receiver
 from smk.search import catalog
 
 COPY_ENV = "SESSION_MASTER_SEARCH_COPY"
@@ -34,12 +35,15 @@ SEED = {
 		"insert into sym select f.id,s.new,f.module,f.line,f.kind,f.name,f.owner,f.sig,f.doc from m.sym f join seedmap s on s.old=f.path",
 		"insert into fts(rowid,name,owner,sig,doc) select f.rowid,f.name,f.owner,f.sig,f.doc from main.sym y join m.fts f on f.rowid=y.id",
 		"insert into cls select f.sym,f.name,s.new,f.super,f.ifaces from m.cls f join seedmap s on s.old=f.path",
-		"insert into ref select f.kind,f.name,f.caller,s.new,f.line from m.ref f join seedmap s on s.old=f.path",
+		# a receiver given from the top folder begins with "@/" (see readers.base.module_receiver): the top of the copy is the folder P
+		"insert into ref(kind,name,caller,path,line,sites) select f.kind,f.name,f.caller,s.new,f.line,replace(f.sites,:lead,'@/') "
+		"from m.ref f join seedmap s on s.old=f.path",
 		"insert into dent select f.id,s.new,f.module,f.line,f.dkind,f.ctype,f.name,f.owner,f.sig from m.dent f join seedmap s on s.old=f.path",
 		"insert into dfts(rowid,name,owner,sig,text) select f.rowid,f.name,f.owner,f.sig,f.text from main.dent d join m.dfts f on f.rowid=d.id",
 		"insert into source_span select s.new,p.first,p.last from m.source_span p join seedmap s on s.old=p.path",
 		"insert into source_fts(rowid,text,path,line) select f.rowid,f.text,p.path,f.line from main.source_span p "
-		"join m.source_fts f on f.rowid between p.first and p.last",
+		"cross join m.source_fts f on f.rowid between p.first and p.last",	# in this order: only the lines of the taken files are read
+		"insert into file_words select s.new,f.stamp,f.bits from m.file_words f join seedmap s on s.old=f.path",
 	),
 	"docs": (
 		"insert into files(path,mtime,size,stamp) select s.new,f.mtime,f.size,f.stamp from m.files f join seedmap s on s.old=f.path",
@@ -270,7 +274,7 @@ def seed(copy, kind, main_db, copy_db, fits):
 		c.execute("create temp table seedmap(old text primary key, new text)")
 		c.executemany("insert into seedmap values(?,?)", pairs)
 		for sql in SEED[kind]:
-			c.execute(sql)
+			c.execute(sql, {"lead": module_receiver(copy.lead, top=True)})
 		for key in KEEP[kind]:
 			if key in meta:
 				c.execute("insert or replace into meta values(?,?)", (key, meta[key]))

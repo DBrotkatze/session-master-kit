@@ -451,6 +451,7 @@ class QuestionMerge(unittest.TestCase):
 
 	def test_script_buttons(self):
 		Path(F.PROJ, "local.sh").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+		Path(F.PROJ, "local.sh").chmod(0o755)
 		a, b = self.add("No buttons"), self.add("Actions")
 		self.ok("q-action", b, "--action", "Inspect", "local.sh")
 		self.assertTrue(self.get(b)["scripts_active"])
@@ -491,7 +492,7 @@ class QuestionMerge(unittest.TestCase):
 		path = Path(F.ENV["MASTER_LEDGER_FILE"])
 		before = path.read_bytes()
 		# The text line has reached disk, but the index transaction has not committed.
-		with patch.object(database, "_apply", side_effect=SystemExit("interrupted")):
+		with patch.object(database, "_apply", side_effect=SystemExit("interrupted")), patch.object(database.busy, "cut_back"):
 			with self.assertRaisesRegex(SystemExit, "interrupted"):
 				self.ledger.q_split(a, "Recovered draft")
 		self.assertEqual(len(path.read_bytes()[len(before):].splitlines()), 1)
@@ -734,6 +735,28 @@ class QuestionMerge(unittest.TestCase):
 			embedding_queue._run(stop, wake)
 		self.assertIn(b, [row["id"] for row in self.get(a)["similar"]])
 
+	def test_a_slower_run_takes_nothing_back(self):
+		"""A run which read the ledger before another one keeps the later time and the later question of the other one."""
+		from smk.ledger import similar
+		a = self.add("Buoy light colour", "Which buoy light colour?")
+		self.drain()
+		path = Path(F.STATE, "question-similar.json")
+		update = similar._update
+
+		def later(change):
+			data = json.loads(path.read_text(encoding="utf-8"))
+			data[str(a)].update(last=last + 500, revision=99)
+			data[str(a + 1)] = dict(data[str(a)], title="Added meanwhile", items=[])
+			path.write_text(json.dumps(data), encoding="utf-8")
+			return update(change)
+		last = json.loads(path.read_text(encoding="utf-8"))[str(a)]["last"]
+		with patch.object(similar, "_update", later):
+			similar.refresh({a})
+		data = json.loads(path.read_text(encoding="utf-8"))
+		self.assertEqual(data[str(a)]["last"], last + 500)
+		self.assertEqual(data.pop(str(a + 1))["title"], "Added meanwhile")
+		path.write_text(json.dumps(data), encoding="utf-8")
+
 	def test_similar_numbers_stay_noted_when_the_lists_fail(self):
 		from smk.ledger import similar
 		self.drain()
@@ -819,7 +842,66 @@ class QuestionMerge(unittest.TestCase):
 		self.assertEqual(shown(9001), [])
 		with patch.object(similar, "refresh") as refresh:
 			similar.drain()
-		refresh.assert_called_once_with({9001, 9002, 9003})
+		refresh.assert_called_once_with(set())	# it finds the older lists itself
+
+	def test_similar_damaged_row_is_made_again(self):
+		from smk.ledger import similar
+		ids = self.older_quartet("gneiss")
+		similar._update(lambda data: data.update({str(ids[0]): None}))
+		self.assertIn(f"Q{ids[1]}", self.ok("q-similar", ids[0], ids[1], "one stone"))
+
+	def test_similar_mark_stays_over_two_word_refreshes(self):
+		from smk.ledger import similar
+		ids = self.older_quartet("schist")
+		similar.drain()
+		similar.refresh(ids[:2])
+		similar.refresh(ids[:2])
+		self.assertTrue(all(similar.load()[str(n)].get("embed") for n in ids), similar.load())
+
+	def test_similar_late_refresh_keeps_newer_scores(self):
+		"""A refresh which read the older lists and writes after another caller has made and scored them."""
+		from smk.ledger import similar
+		ids = self.older_quartet("dolomite")
+		update = similar._update
+
+		def late(change):
+			with patch.object(similar, "_update", update):
+				similar.refresh(ids, meaning=lambda a, b: 1.0)
+			update(change)
+		with patch.object(similar, "_update", late):
+			similar.refresh(ids[:2])
+		self.assertTrue(all(similar.load()[str(n)]["semantic"] for n in ids[2:]), similar.load())
+
+	def test_similar_stale_events_do_not_replace_a_newer_list(self):
+		"""Two callers make the list of one question: the one which read the ledger before the last change reads it again."""
+		from smk.ledger import similar
+		ids = self.older_quartet("gabbro")
+		similar.refresh(ids)
+		events = similar.store.ledger_events(False)
+		self.ok("q-edit", ids[0], "--title", "Revised gabbro")
+		similar.refresh({ids[0]})
+		newer = similar.load()[str(ids[0])]
+		similar.refresh({ids[0]}, events=events)
+		row = similar.load()[str(ids[0])]
+		self.assertEqual((row["title"], row["revision"]), ("Revised gabbro", newer["revision"]))
+
+	def test_similar_older_lists_are_scored_again_after_a_miss(self):
+		from smk.dashboard import embedding_queue, question_search
+		from smk.ledger import similar
+		ids = self.older_quartet("diorite")
+		for name, pause, expected in (("soon", 1, 1), ("later", 100, 2)):
+			with self.subTest(name):
+				self.older_lists(*ids)
+				clock, calls = [1000.0], []
+
+				def vectors(_key, texts, _deadline):
+					calls.append(clock[0])
+					return None if len(calls) == 1 else ("model", [[1.0, 0.0] for _ in texts])
+				with patch.object(question_search, "local_vectors", side_effect=vectors), \
+				     patch.object(embedding_queue.time, "monotonic", side_effect=lambda: clock[0]):
+					self.embedding_ticks(ticks=5, real=True, clock=(clock, pause))
+				self.assertEqual(len(calls), expected)
+				self.assertEqual(all(similar.load()[str(n)]["semantic"] for n in ids), expected == 2)
 
 	def older_lists(self, *numbers):
 		"""Put the lists into the form of version 15.10.0: entries [question, score], no "last"."""
@@ -840,7 +922,7 @@ class QuestionMerge(unittest.TestCase):
 		self.older_lists(*ids)
 		return ids
 
-	def embedding_ticks(self, fail=False, ticks=3):
+	def embedding_ticks(self, fail=False, ticks=3, real=False, clock=None):
 		"""Run the dashboard's worker for TICKS ticks, the first batch failing when FAIL; return the numbers given to the embeddings."""
 		from threading import Event
 		from smk.dashboard import embedding_queue, embedding_sources, question_search
@@ -848,6 +930,8 @@ class QuestionMerge(unittest.TestCase):
 
 		def wait(delay):
 			waits.append(delay)
+			if clock:
+				clock[0][0] += clock[1]
 			if len(waits) == ticks:
 				stop.set()
 
@@ -862,7 +946,7 @@ class QuestionMerge(unittest.TestCase):
 		     patch.object(question_search, "embedding_plan", return_value=("test", True, False)), \
 		     patch.object(embedding_sources, "question_texts", side_effect=lambda ids=None, **_kw: ["one"]), \
 		     patch.object(embedding_sources, "warm_batch", side_effect=warm), \
-		     patch.object(embedding_sources, "similar_questions", side_effect=embed):
+		     patch.object(embedding_sources, "similar_questions", side_effect=embedding_sources.similar_questions if real else embed):
 			embedding_queue._run(stop, wake)
 		return given
 

@@ -87,8 +87,8 @@ def moot(post, facts=None):
 			return facts.told(m["job"])
 		m = _DONE.match(text)
 		if m:
-			jobs = [j for j in m["jobs"].split(", ") if not j.startswith("+")]
-			return bool(jobs) and all(facts.told(j) for j in jobs)
+			jobs = m["jobs"].split(", ")	# a shortened list ends with "+N": nobody knows whether those jobs were told
+			return all(not j.startswith("+") and facts.told(j) for j in jobs)
 		m = _WATCHDOG.match(text)
 		if m:
 			left = _LEFTOVER.search(m["why"])

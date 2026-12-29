@@ -82,12 +82,21 @@ class FastCopiesTests(unittest.TestCase):
 			if str(path).startswith(str(self.state)):
 				return os.stat_result((result.st_mode, result.st_ino, result.st_dev + 1) + tuple(result)[3:])
 			return result
+		self.set_master(CONFIG={'copies': {'dir': str(self.state / 'copies')}})
 		with mock.patch.object(C.os, 'stat', stat):
 			answer = C.fast_copies(self.clone(True))
-		self.assertEqual(answer['state'], 'off')
-		self.assertIn('another volume', answer['reason'])
-		self.assertEqual(self.calls, [])
-		self.assertEqual(list(self.state.iterdir()), [])
+			self.assertEqual(answer['state'], 'off')
+			self.assertIn('another volume', answer['reason'])
+			self.assertEqual(self.calls, [])
+			self.assertEqual(list(self.state.iterdir()), [])
+			# without a setting the copies lie in the work folders of the project, not in the state folder
+			agents = self.root / 'agents'
+			agents.mkdir()
+			self.set_master(CONFIG={}, _work_root=lambda: str(agents))
+			self.assertEqual(C.fast_copies(self.clone(True)), {'state': 'on', 'reason': ''})
+			self.assertEqual({os.path.dirname(p) for p in self.calls[0]}, {str(agents)})
+			self.assertEqual(C.fast_copies(self.clone(True), target=str(self.state))['state'], 'off')
+		self.assertEqual(list(agents.iterdir()), [])
 
 	def test_windows(self):
 		"""Windows makes full copies."""

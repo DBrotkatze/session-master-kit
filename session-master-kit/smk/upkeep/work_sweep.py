@@ -18,9 +18,9 @@ folder holds a kept copy; a registered process (not an agent) runs in it; or it 
 is younger than the grace time.
 
 Config (project config file):
-  "work_sweep": {"enabled": true, "interval_hours": 24, "grace_hours": 24, "per_round": 25}
+  "work_sweep": {"enabled": false, "interval_hours": 24, "grace_hours": 24, "per_round": 25}
   per_round is the most folders one round of the task loop removes; the others wait for the next round.
-  enabled=false switches off the removal at agent-done and the periodic sweep (the command still works when called by hand).
+  The removal at agent-done and the periodic sweep are off unless enabled=true (the command always works when called by hand).
 Python standard library only."""
 from contextlib import ExitStack, contextmanager
 import json
@@ -28,6 +28,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import sys
 import time
 from smk.project import folders
@@ -38,7 +39,7 @@ from smk.upkeep import agent_completion, artifacts
 
 M = globals().get("M")	# injected by master._submod()
 
-DEFAULTS = {"enabled": True, "interval_hours": 24.0, "grace_hours": 24.0, "per_round": 25}
+DEFAULTS = {"enabled": False, "interval_hours": 24.0, "grace_hours": 24.0, "per_round": 25}
 WALK_LIMIT = 300000	# entries scanned per folder for size and newest change
 TOLERANCE_S = 300	# changes up to this long after the end of the agent belong to its final writes
 
@@ -96,21 +97,26 @@ def _inside(path, root):
 
 
 def _scan(path):
-	"""Return (bytes, newest change epoch) of the files under PATH (symlinks are not followed, not counted)."""
-	size, newest, n = 0, 0.0, 0
-	for dp, dn, fn in os.walk(path):
-		for name in fn + dn:
+	"""Return (bytes, newest change epoch, complete) of the files under PATH (symlinks are not followed, not counted).
+	complete is False when the walk was cut at WALK_LIMIT or something could not be read: a newer change may then be unseen."""
+	size, newest, n, failed = 0, 0.0, 0, []
+	for dp, dn, fn in os.walk(path, onerror=lambda ex: failed.append(ex) if not isinstance(ex, FileNotFoundError) else None):
+		files = len(fn)
+		for i, name in enumerate(fn + dn):
+			if n >= WALK_LIMIT:
+				return size, newest, False
 			n += 1
 			try:
 				st = os.lstat(os.path.join(dp, name))
-			except OSError:
+			except FileNotFoundError:
+				continue
+			except OSError as ex:
+				failed.append(ex)
 				continue
 			newest = max(newest, st.st_mtime)
-			if name in fn:
+			if i < files and not stat.S_ISLNK(st.st_mode):
 				size += st.st_size
-			if n >= WALK_LIMIT:
-				return size, newest
-	return size, newest
+	return size, newest, not failed
 
 
 def _mb(nbytes):
@@ -443,8 +449,9 @@ def decide(ctx, kind, job, path, entries=None):
 
 def _walk_reason(ctx, entries, path):
 	"""Walk PATH: remember its size and return the grace time reason to keep, or None."""
-	ctx.sizes[path], newest = _scan(path)
-	return _grace_reason(ctx, entries, newest)
+	ctx.sizes[path], newest, complete = _scan(path)
+	why = _grace_reason(ctx, entries, newest)
+	return why or (None if complete else "not fully scanned (too many entries or unreadable ones): a recent change may be unseen")
 
 
 def _copies_roots(ctx):
@@ -558,7 +565,11 @@ def _remove_if_finished(job, path, root=None):
 			M.lock_ex(lock)
 			latest = M.read_procs()
 			now = _related(latest, job, path)
-			copies = M.PC.state_files().load_json(current.copies_mod.registry_path(), dict)[1] or {}
+			state, copies, error = M.PC.state_files().load_json(current.copies_mod.registry_path(), dict)
+			if state not in ("ok", "missing"):	# an unreadable registry is not "no copies"
+				yield "work dir kept during recheck (copies registry %s): %s" % (error or state, path)
+				return
+			copies = copies or {}
 			with M.proc_table_snapshot():
 				same = now == entries and all(_agent_state(e) == "DONE" for e in now)
 			if root is not None:
@@ -748,6 +759,9 @@ def loop_step(now=None):
 		_write_state(st)
 		n, size, failed, lines = apply(ctx, items, limit=per_round)
 		results = [line if line.startswith("work dir kept (results save failed:") else line.partition("\n")[2] for line in lines]
+		if due:
+			from smk.upkeep import job_done
+			results += job_done.purge_waiting(now)
 		return "\n".join(filter(None, [summary_line(n, size, failed), *results])) or None
 	except Exception:
 		return None
@@ -849,4 +863,8 @@ def cli(args, out=print):
 		out(line)
 	elif not dry:
 		out("work sweep: nothing to remove")
+	if not dry:
+		from smk.upkeep import job_done
+		for line in job_done.purge_waiting():
+			out(line)
 	return 0

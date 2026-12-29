@@ -429,6 +429,22 @@ def _keywords_step(now):
 		print("keywords: not checked (%s)" % (" ".join(str(ex).split()) or type(ex).__name__), file=sys.stderr)
 
 
+_TUNE_FAILED = [0.0]	# time of the last failed recompute of this process: the ledger is not parsed again every round
+TUNE_RETRY_S = 3600
+
+
+def _tuning_step(now):
+	"""The task loop's part of the recommended limits and cache lifetimes: without it only a prompt computes them, so a quiet day is
+	left out. Same switch and age check as the prompt hook (context_tuning.retune_if_stale); a failure never stops the round."""
+	if 0 <= now - _TUNE_FAILED[0] < TUNE_RETRY_S:
+		return
+	try:
+		M._submod("context_tuning").retune_if_stale(M.STATE, M.CONFIG, M.P, now=now)
+	except (Exception, SystemExit) as ex:
+		_TUNE_FAILED[0] = now
+		print("recommendations: not computed (%s)" % (" ".join(str(ex).split()) or type(ex).__name__), file=sys.stderr)
+
+
 def _close_idle_step(now):
 	"""Once a day close the questions which are finished; return a line naming them, or None. A failure never stops the round."""
 	try:
@@ -458,6 +474,7 @@ def loop_step(now=None):
 		pass
 	_facts_step(now)
 	_keywords_step(now)
+	_tuning_step(now)
 	closed = _close_idle_step(now)
 	conf = settings()
 	if not conf["enabled"]:

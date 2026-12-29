@@ -525,10 +525,10 @@ def _ack_done_notices(numbers, opn, done):
 				host.up("ack_matching")("task-loop", f"T{n}")
 
 
-def t_done(n, text, date=None, outcome=None, superseded_by=None, duplicate_of=None, auto_size=False, models=None, complexity="", quality=None, confidence="", confidence_note="", *, checks=None, left=None, kept=None, consolidated=(), quiet=None, _release=None, _resumes=()):
+def t_done(n, text, date=None, outcome=None, superseded_by=None, duplicate_of=None, auto_size=False, models=None, complexity="", quality=None, confidence="", confidence_note="", *, checks=None, left=None, kept=None, consolidated=(), quiet=None, condition=None, _release=None, _resumes=()):
 	"""outcome (10.2.0): done|failed|superseded|cancelled|duplicate (stored only when given; --superseded-by / --duplicate-of imply it).
 	checks, left: what was checked and what stays open, stored and written into the outcome file (outcomes.py).
-	auto_size (10.5.0): when True, sums the hook's write log since the task started (files/plus/minus) and records a size event."""
+	auto_size (10.5.0): when True, sums the hook's write log since the task started (files/plus/minus) and records a size event. condition: called under the ledger lock, raises to refuse."""
 	numbers = [n] if isinstance(n, int) else list(dict.fromkeys(n))
 	if not numbers:
 		raise KitError("t-done needs at least one task number", code=2)
@@ -587,7 +587,7 @@ def t_done(n, text, date=None, outcome=None, superseded_by=None, duplicate_of=No
 		if _release is not None:
 			evs_to_add.append(dict(_release, id=n))
 	evs_to_add.extend(_resumes)
-	append.ledger_append(evs_to_add, operation="release" if _release is not None else None)
+	append.ledger_append(evs_to_add, operation="release" if _release is not None else None, condition=condition)
 	views.write_view("t", "q")
 	for n, e in zip(numbers, selected):
 		print(f"T{n} done {d} and moved to Done")

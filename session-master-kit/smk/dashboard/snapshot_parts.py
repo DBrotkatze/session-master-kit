@@ -337,8 +337,12 @@ def _self_compaction(prov_name):
 	"""The saved switch "self_compaction" and whether the master's provider can do it (else why not)."""
 	prov = shared.P.get_provider(shared.P.canonical_provider(prov_name)) or shared.P.get_provider(shared.P.DEFAULT_PROVIDER)
 	problem = prov.self_compaction_problem()
-	return {"enabled": shared.P.self_compaction_on(shared.P.saved_settings(shared.M.STATE, shared.M.CONFIG)),
-	        "supported": not problem, "reason": problem}
+	settings = shared.P.saved_settings(shared.M.STATE, shared.M.CONFIG)
+	hard = shared.P.role_limit(prov.NAME, "master", shared.M.CONFIG, settings)["tokens"]
+	wanted, minutes, tokens = shared.P.safety_net(settings, hard)
+	return {"enabled": shared.P.self_compaction_on(settings), "supported": not problem, "reason": problem,
+	        "safety_net": {"enabled": wanted, "minutes": minutes, "tokens": tokens, "hard": hard,
+	                          "supported": prov.SELF_COMPACT == "mod" and not problem}}
 
 
 MCP_WARN_TOKENS = 3000	# default of main_context.mcp_warn_tokens

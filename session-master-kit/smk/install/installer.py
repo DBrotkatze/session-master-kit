@@ -9,6 +9,7 @@ import re
 import shutil
 import sqlite3
 import stat
+import subprocess
 import sys
 import textwrap
 import time
@@ -147,7 +148,7 @@ _NOT_PAYLOAD = ("__pycache__", ".DS_Store")
 # program that starts in the middle of an update finds an entry file together with the modules and the package of its own version.
 ENTRY_FILES = frozenset((
 	"master.py", "agent-brief-hook.py", "codex-patch-hook.py", "context-cap-hook.py", "main-context-hook.py", "reread-guard-hook.py",
-	"write-gate-hook.py", "statusline.py", "dashboard.py", "kit_cli.py", "installer.py", "code-search.py", "doc-search.py",
+	"write-gate-hook.py", "statusline.py", "dashboard.py", "kit_cli.py", "installer.py", "code-search.py", "doc-search.py", "log-search.py",
 	"index-watch.py", "feedback-ledger.py", "todo-open.py", "build-stale.py", "quotes-check.py", "session-procs.py",
 	"session-stats.py", "provider_quota.py", "context_tuning.py", "helper_llm.py", "model_quality.py", "shared-queue.py",
 	"hook.sh", "hook.cmd", "hook_client.py"))
@@ -294,7 +295,7 @@ def _provider_handover_skill(provider, label, notes=False, tasks="docs/open-task
 		"   Use `python3 -I session-master-kit/master.py CMD` or define `m() { python3 -I session-master-kit/master.py \"$@\"; }` in the same shell call. A command string like `$M inbox` fails in zsh.",
 		"3. Verify ownership. On UNKNOWN keep the lock and retry with host process access. Contact older live sessions via `post` and check their processes even if the UI looks idle. Monitor work with `proc-wait` in the background.",
 		"4. Verify `inbox`, `status-all`, `t-list`, `q-list` (author turns) and `q-list --master` (your replies). The plugin can mask errors. Retry missing or failed reads separately without reclaiming. After `t-progress`, use `t-list` if exact coverage matters. The plugin adds procs, disk and a bounded file scan. Omitting `--with-stats` can start detached stats.",
-		"   Read posts before `ack N`. Check `file-locks` before shared edits. Read `q-show N` before `q-reply N RESPONSE` (add `--project NAME` for Master decides). Follow up with `q-reopen N QUESTION`. Keep required chat and picture approvals. Use `q-handled N` after acting on an answer.",
+		"   Read posts before `ack N`. Check `file-locks` before shared edits. Read `q-show N` before `q-reply N RESPONSE` (add `--project NAME` for Master decides). Follow up with `q-reopen N QUESTION`. Offer two or more real one-click choices or none; a confirmation or status update takes `--no-answer-needed`. Keep required chat and picture approvals. Use `q-handled N` after acting on an answer.",
 		step5 + ' Use `t-amend N "extra instructions"` for related open or paused tasks only before work starts. Use `t-add` for new work or if the related task is running or done.',
 		"6. Start the highest-priority runnable work, including linked improvements, without prompting. Continue independent work while awaiting input or approval. Respect stops and safety limits. Continue until no authorized work can advance. Use `heavy run -- COMMAND` for long tests and `heavy run --quiet -- COMMAND` for benchmarks. Log findings and decisions. Rewrite `docs/handover.md` after major changes.",
 		"7. When handing off, post a concise status with completed work, checks, blockers, and the next action. The receiving session must claim master and reconcile its inbox before proceeding.", "",
@@ -517,18 +518,60 @@ def _version_tuple(text):
 
 def _target_states(target, dest):
 	"""State folders of the project TARGET to look in: its configured or default folder (never the calling session's SESSION_MASTER_DIR) and the running files of DEST (also where kits before 15.1.0 kept them). Writes nothing."""
-	cfg = M.P.load_config(target, dest)
-	if M.P.env_state_dir():	# that folder belongs to the calling session
-		main = os.path.normpath(os.path.join(target, os.path.expanduser(str(cfg["state_dir"])))) if cfg.get("state_dir") else None
-	else:
-		main = M.P.state_dir(target, cfg)
+	from smk.project import folders
+	main = folders.state_dir(target, M.P.load_config(target, dest), use_environment=False)
 	return [d for d in dict.fromkeys([main, _KL.kit_state(dest), os.path.join(dest, ".state")]) if d]
 
 
-def running_processes(target):
-	"""Print what the running dashboard and task loop of TARGET do with the new code (they are never stopped or started)."""
+def _restart_watcher(target, dest, states, dry):
+	"""Replace a running index watcher of TARGET, which keeps the old code by itself; say so, with the way by hand, when that fails."""
+	def record(st):
+		"""The saved record of the watcher of the state folder ST."""
+		return PC.state_files().read_json(os.path.join(st, "rag-index-watch.json"), {}, dict)
+
+	def live(rec):
+		"""True while the process of the record REC runs."""
+		return type(rec.get("pid")) is int and PC.pid_alive(rec["pid"])
+
+	state, rec = next(((st, rec) for st in states for rec in [record(st)] if live(rec)), ("", {}))
+	if not rec:
+		return
+	pid = rec["pid"]
+	if dry:
+		print("index watcher (pid %d): is restarted by the install" % pid)
+		return
+	script = os.path.join(dest, "index-watch.py")
+	env = dict(os.environ, SESSION_MASTER_DIR=state, SESSION_MASTER_PROJECT_DIR=target)
+	every = rec.get("every") if isinstance(rec.get("every"), int) else 10
+	try:
+		r = subprocess.run([sys.executable, "-I", script, "start", "--every", str(every), "--replace-generation", str(rec.get("generation"))],
+		                   cwd=target, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60,
+		                   **PC.text_kwargs())
+		out = " ".join(r.stdout.split())
+	except (OSError, subprocess.SubprocessError) as ex:
+		out = PC.subprocess_error(ex)
+	if re.search(r"started pid \d+", out):
+		print("index watcher: restarted with the new code")
+		return
+	now = record(state)
+	if now.get("stopped") and not live(now):
+		print("index watcher: was stopped by hand meanwhile and stays stopped")
+		return
+	def way(what):
+		return "By hand, with SESSION_MASTER_DIR=%s and SESSION_MASTER_PROJECT_DIR=THE_PROJECT_WHICH_STARTED_IT: python3 -I %s %s at the home project" \
+		       % (PC.quote_arg(state), PC.quote_arg(script), what)
+	if live(now):
+		print("index watcher (pid %d): keeps the old code, it could not be restarted (%s). %s" % (now["pid"], out[-200:], way("stop, then start")))
+	else:
+		print("index watcher (pid %d): was stopped, but the new one did not start (%s). %s" % (pid, out[-200:], way("start")))
+
+
+def running_processes(target, dry=True):
+	"""Restart the index watcher of TARGET (not with DRY) and print what the running dashboard and task loop do with the new code
+	(those two are never stopped or started)."""
 	dest = os.path.join(target, M.KIT_FOLDER)
 	states = _target_states(target, dest)
+	_restart_watcher(target, dest, states, dry)
 	master = PC.quote_arg(os.path.join(dest, "master.py"))
 	cli = PC.quote_arg(os.path.join(dest, "kit_cli.py"))
 	try:
@@ -732,29 +775,29 @@ def _copy_kit(dest, dry=False, prune=False, retire=None):
 	counts = {"new": 0, "updated": 0, "same": 0}
 	staged = []
 	payload, installed = set(kit_payload()), set(kit_payload(dest))
-	for rel in sorted(payload, key=lambda r: (copy_rank(r), r)):
-		src, dst = os.path.join(M.KIT_DIR, rel), os.path.join(dest, rel)
-		alias = PC.case_alias(dest, rel) if rel not in installed else None
-		if alias:
-			if alias not in installed or alias in payload:
-				raise OSError("cannot install %s over %s" % (rel, alias))
-			print("%scase-only rename: %s -> %s" % ("would apply " if dry else "", alias, rel))
-			if not dry:
-				PC.rename_case(dest, alias, rel)
-		if os.path.exists(dst) and _same_file(src, dst):
-			counts["same"] += 1
-			continue
-		kind = "updated" if os.path.exists(dst) else "new"
-		counts[kind] += 1
-		print("%s %s/%s" % ("would copy" if dry else kind, M.KIT_FOLDER, rel.replace(os.sep, "/")))
-		if not dry:
-			with open(src, "rb") as f:
-				data = f.read()
-			if copy_rank(rel) < 2:	# the package and its loader only add files: copied at once
-				_atomic_write(dst, data, PC.mode_bits(os.stat(src)))
-			else:	# modules, entry files and VERSION that replace files are all written first and swapped back to back
-				staged.append((rel, dst, _stage(dst, data, PC.mode_bits(os.stat(src)))))
 	try:
+		for rel in sorted(payload, key=lambda r: (copy_rank(r), r)):
+			src, dst = os.path.join(M.KIT_DIR, rel), os.path.join(dest, rel)
+			alias = PC.case_alias(dest, rel) if rel not in installed else None
+			if alias:
+				if alias not in installed or alias in payload:
+					raise OSError("cannot install %s over %s" % (rel, alias))
+				print("%scase-only rename: %s -> %s" % ("would apply " if dry else "", alias, rel))
+				if not dry:
+					PC.rename_case(dest, alias, rel)
+			if os.path.exists(dst) and _same_file(src, dst):
+				counts["same"] += 1
+				continue
+			kind = "updated" if os.path.exists(dst) else "new"
+			counts[kind] += 1
+			print("%s %s/%s" % ("would copy" if dry else kind, M.KIT_FOLDER, rel.replace(os.sep, "/")))
+			if not dry:
+				with open(src, "rb") as f:
+					data = f.read()
+				if copy_rank(rel) < 2:	# the package and its loader only add files: copied at once
+					_atomic_write(dst, data, PC.mode_bits(os.stat(src)))
+				else:	# modules, entry files and VERSION that replace files are all written first and swapped back to back
+					staged.append((rel, dst, _stage(dst, data, PC.mode_bits(os.stat(src)))))
 		for rel, dst, tmp in staged:
 			PC.replace_atomic(tmp, dst)
 	finally:
@@ -929,25 +972,27 @@ def _ledger_of(db):
 
 
 def _seed_plugins(project, dry=False):
-	"""On a first install into a project that was not used before: switch on the plugin master_orchestrate by copying it into plugins/.
-	A file that is there stays. A failure here never fails the install."""
-	try:
-		if _used_before(project):
-			return
-		path = os.path.join(project.dest, "plugins", "master_orchestrate.py")
-		if os.path.lexists(path):
-			return
-		if dry:
-			print("Plugins: would switch on master_orchestrate (the master delegates): " + path)
-			return
-		with open(os.path.join(M.KIT_DIR, "tools", "plugins", "master_orchestrate.py"), "rb") as source:
-			code = source.read()
-		os.makedirs(os.path.dirname(path), exist_ok=True)
-		with open(path, "xb") as out:
-			out.write(code)
-		print("Plugins: master_orchestrate is on (the master delegates); PLUGINS.md 4.4.1 says how to switch it off")
-	except Exception as ex:
-		print("WARNING: the plugin master_orchestrate was not switched on (%s: %s)" % (type(ex).__name__, ex))
+	"""On a first install into a project that was not used before: switch on the plugins master_orchestrate and project_checks by copying
+	them into plugins/ (the settings of project_checks come from _seed_list_places). A file that is there stays. A failure here never
+	fails the install."""
+	for name, what, section in (("master_orchestrate", "the master delegates", "4.4.1"), ("project_checks", "checks of common rules", "4.4.2")):
+		try:
+			if _used_before(project):
+				return
+			path = os.path.join(project.dest, "plugins", name + ".py")
+			if os.path.lexists(path):
+				continue
+			if dry:
+				print("Plugins: would switch on %s (%s): %s" % (name, what, path))
+				continue
+			with open(os.path.join(M.KIT_DIR, "tools", "plugins", name + ".py"), "rb") as source:
+				code = source.read()
+			os.makedirs(os.path.dirname(path), exist_ok=True)
+			with open(path, "xb") as out:
+				out.write(code)
+			print("Plugins: %s is on (%s); PLUGINS.md %s says how to switch it off" % (name, what, section))
+		except Exception as ex:
+			print("WARNING: the plugin %s was not switched on (%s: %s)" % (name, type(ex).__name__, ex))
 
 
 def _seed_list_places(project, dry=False):
@@ -962,6 +1007,9 @@ def _seed_list_places(project, dry=False):
 			return
 		questions, tasks = "docs/tasks/open-questions.md", "docs/tasks/open-tasks.md"
 		settings = {"docs_first": True,	# the check of the rule "agents read the docs first" is on for a new project
+		            "git_guard": True,	# agents only read
+		            "plugins": {"project_checks": {name: True for name in ("links", "loose_files", "large_files", "line_ends",
+		                                                                  "rule_checks", "demo_install")}},
 		            "tooling": {"questions_file": questions, "tasks_file": tasks},
 		            "protected_files": ["docs/handover.md", questions, tasks, "docs/tasks/ledger.jsonl"],
 		            "doc_search": {"exclude": ["docs/agent-status/", questions, tasks]}}
@@ -1357,16 +1405,21 @@ def install_kit(target, dry=False, prune=False, self_test=True, *, report_hooks=
 					print(M.P.shared_state_warning(target, folder, other), file=sys.stderr)
 			except OSError as ex:	# the next `claim` records it
 				print("WARNING: the owner of the state folder was not recorded (%s)" % ex, file=sys.stderr)
-		code = _with_marker(dest, lambda marker: _install_checked(target, dest, prune, self_test, marker, hosts))
+		def change(marker):
+			"""The install and its record: no other install comes between them."""
+			code = _install_checked(target, dest, prune, self_test, marker, hosts)
+			if code == 0:
+				try:
+					from smk.install import kit_files
+					kit_files.record(dest, kit_payload())
+				except Exception as ex:	# the install stands; without a record changed kit files are not named
+					print("WARNING: the installed files were not recorded (%s: %s)" % (type(ex).__name__, ex), file=sys.stderr)
+			return code
+		code = _with_marker(dest, change)
 		if code == 1 and not had_temp:	# the project is as before again, so without the folder this run made
 			_remove_empty_temp(os.path.join(target, folders.TEMP))
 		if code:
 			return code
-		try:
-			from smk.install import kit_files
-			kit_files.record(dest, kit_payload())
-		except Exception as ex:	# the install stands; without a record changed kit files are not named
-			print("WARNING: the installed files were not recorded (%s: %s)" % (type(ex).__name__, ex), file=sys.stderr)
 		if folder:
 			M._submod("machine_runs").register_project(target, folder)
 	upgrade = _project_upgrade(target, dest)
@@ -1403,7 +1456,7 @@ def install_kit(target, dry=False, prune=False, self_test=True, *, report_hooks=
 		      % (old[0], M.KIT_FOLDER))
 	install_manual(target, dry)
 	plugin_differences(target, dry)
-	running_processes(target)
+	running_processes(target, dry)
 	install_provider_handover_skills(target, dry=dry)
 	_upgrade_notes(target, previous, dry)
 	if not report_hooks:
@@ -1530,8 +1583,10 @@ def migrate(src=None, update_settings=False, dry=False):
 	# old folder are rewritten to the kit folder
 	new_cfg_path = M.P.config_file(M.KIT_DIR) or os.path.join(M.KIT_DIR, M.P.CONFIG_NAMES[0])
 	merged = {}
-	sources = [p for p in (M.P.config_file(os.path.join(M.PROJECT, M.P.default_project_dir())), M.P.config_file(old), new_cfg_path)
-	           if p and os.path.lexists(p)]
+	first, second = M.P.config_file(os.path.join(M.PROJECT, M.P.default_project_dir())), M.P.config_file(old)
+	if first and second and os.path.realpath(first) == os.path.realpath(second):	# --from names the provider's folder
+		second = None
+	sources = [p for p in (first, second, new_cfg_path) if p and os.path.lexists(p)]
 	for p in sources:
 		try:
 			if not os.path.isfile(p):

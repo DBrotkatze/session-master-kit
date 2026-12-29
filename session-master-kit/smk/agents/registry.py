@@ -239,7 +239,7 @@ def agent_add(owner, name, what, status, agent_id=None, me=None, by=None, quiet=
 			entry["added"] = prev[0].get("added", entry["added"])
 			# A task link updates the same run. Keep the launch evidence used by model resolution and liveness checks.
 			for key in ("manual_devices", "agent_run", "launcher_pid", "launcher_lstart", "worker_pid", "worker_lstart", "worker_exit",
-			            "worker_rc", "worker_seconds", "worker_tokens", "pending_history", "external", "detached", "mail_run", "log", "followup_from", "followups", "requested_model", "observed_model", "launch_effort", "observed_effort"):
+			            "worker_rc", "worker_seconds", "worker_tokens", "pending_history", "first_request", "external", "detached", "mail_run", "log", "followup_from", "followups", "requested_model", "observed_model", "launch_effort", "observed_effort"):
 				if key in prev[0]:
 					entry[key] = prev[0][key]
 			if entry.get("external") or entry.get("agent_run") or run_id:
@@ -432,7 +432,10 @@ def token_ledger_append(name, row, tasks=None, dedupe=True, *, run_id=None, guar
 
 	def update():
 		"""Publish run metadata, usage and associated changes under the ledger lock."""
-		state = revisions.load(LEDGER, fresh=True)
+		if prepared and revisions.load(LEDGER) is prepared[0]:
+			state, projected = revisions._private(prepared[0]), prepared[2]
+		else:	# not prepared, or another writer was first
+			state, projected = revisions.load(LEDGER, fresh=True), None
 		ref = "R:" + run_id if run_id else None
 		if not ref and dedupe:
 			ref = next((k for k, r in reversed(list(records.run_rows(state))) if r.get("agent") == name
@@ -484,7 +487,7 @@ def token_ledger_append(name, row, tasks=None, dedupe=True, *, run_id=None, guar
 				if usage.get("charged", True):
 					usage["unallocated"] = [*usage.get("unallocated", ()), field]
 		if charge and run.get("tasks"):
-			_stage_charges(state, run, usage, put, size, saved, dict(stamp, session=actor))
+			records.stage_charges(state, run, usage, put, size, saved, dict(stamp, session=actor), projected)
 		if any(k in usage for k in ("tokens", "seconds")) and usage != state.values.get(usage_key):
 			put[usage_key] = usage
 		if start and entry and entry.get("reasons"):
@@ -500,52 +503,17 @@ def token_ledger_append(name, row, tasks=None, dedupe=True, *, run_id=None, guar
 			                  put=put, base=state, **stamp)
 		return old
 
+	prepared = None
+	if charge and not store._LEDGER_LOCK_HELD[0] and LEDGER == ledger.ledger_path():
+		try:
+			prepared = store.shared_facts()	# read before the lock; nobody may change it
+		except Exception:
+			pass	# the read under the lock reports the problem
 	os.makedirs(os.path.dirname(master_lock.GUARD), exist_ok=True)
 	with (contextlib.nullcontext() if guarded else open(master_lock.GUARD, "a+")) as g:
 		if g is not None:
 			locking.lock_ex(g)
 		return store._with_ledger_lock(update)
-
-
-def _stage_charges(state, run, usage, put, size, saved, stamp):
-	"""Allocate only previously uncharged measurements and retain independent size corrections."""
-	from smk.ledger import records, format
-	tasks, run_id = run["tasks"], run.get("run_id")
-	missing = [n for n in tasks if f"T{n}" not in state.values]
-	if missing:
-		print(f"WARNING: no such task {missing}. Usage remains unallocated.", file=sys.stderr)
-		return
-	owners = [state.values[f"T{n}"].get("project_id", "home") for n in tasks]
-	evs = records.facts(state)
-	fields = [k for k in ("tokens", "seconds") if k in usage and
-	          (usage.get("charged") is False or k in usage.get("unallocated", ()))]
-	duplicates = format.tasks_with_agent_tokens(tasks, run["agent"], evs, run_id) if "tokens" in fields else []
-	if duplicates:
-		if saved is not None:
-			saved["duplicate_tasks"] = duplicates
-		fields = []
-	if fields:
-		usage.pop("charged", None)
-		usage.pop("unallocated", None)
-		for key, value in dict(stamp, order=[state.n + 1, 0], date=stamp["ts"][:10]).items():
-			usage.setdefault(key, value)
-		if any(p != run["project_id"] for p in owners):
-			usage["owners"] = owners
-		if saved is not None:
-			charges = list(records.allocations(run, usage))
-			for ev in charges:
-				for k in ("tokens", "seconds"):
-					if k not in fields:
-						ev.pop(k, None)
-			saved.update(tokens=charges, events=evs)
-	if size and not any(e.get("event") == "size" and e.get("run_id") == run_id and run_id and
-	                    all(e.get(k, 0) == size.get(k, 0) for k in ("files", "plus", "minus", "assets")) for e in evs):
-		ev = dict(stamp, kind="t", id=tasks[0], event="size", agent=run["agent"], run_id=run_id,
-		          project_id=owners[0], date=stamp["ts"][:10], **size)
-		put.update(records.command(state, [ev])["put"])
-		if saved is not None:
-			saved["size"] = ev
-
 
 
 def active_agent(e, state=None):

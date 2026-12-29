@@ -48,13 +48,13 @@ def adopt(master):
 							e["pid"], e["lstart"] = processes.session_pid(), processes.proc_start_time(processes.session_pid())
 						live.append(e)
 					continue
-				if processes.proc_alive(e):
+				if e.get("ended") and not processes.proc_alive(e) or processes.proc_ended(e):
+					e["ended"] = e.get("ended") or timefmt.format_local()
+				else:
 					if e["owner"] != master:
 						e.setdefault("adopted_from", []).append(e["owner"])
 						e["owner"] = master
 					live.append(e)
-				else:
-					e["ended"] = e.get("ended") or timefmt.format_local()
 		running.write_procs(procs)
 	return live
 
@@ -92,13 +92,14 @@ def procs_list(show_all=False):
 				continue
 			sp = status_files.status_abspath(e)
 			hint = " -> owner session gone: start a FRESH agent from its status file" if st == "ORPHANED" else status_files.handoff_hint(e) if st == "HANDOFF" else ""
-			if st == "RUNNING" and sp and os.path.exists(sp) and time.time() - os.path.getmtime(sp) > 3600:
+			stamp = PC.safe_mtime(sp) if sp else 0.0	# 0.0: no file, also one moved away just now
+			if st == "RUNNING" and stamp and time.time() - stamp > 3600:
 				hint = " -> QUIET > 1 h: ask the owner session"
 			if e.get("archived"):
 				hint += f" [archived {e['archived']}]"
 			mt = ""
-			if sp and os.path.exists(sp):
-				mt = f", status file updated {int((time.time() - os.path.getmtime(sp)) / 60)} min ago"
+			if stamp:
+				mt = f", status file updated {int((time.time() - stamp) / 60)} min ago"
 			session = f" (session pid {e['pid']})" if e.get("pid") else ""
 			print(f"{tag}agent {e['agent']} {st}{_agent_tags(e, st, cache)} owner {e['owner']}{session}{mt}: {e['what']}{hint}")
 			if e.get("status"):
@@ -138,15 +139,6 @@ def status_all(full=False):
 	agents = [e for e in procs if e.get("kind") == "agent" and not e.get("archived")]
 	closed = {_submod("ledger").t_num(t) for t in _submod("ledger").t_load()[2]}
 	resolved = [(e, registry.execution.resolve(e, home.REPO, home.STATE, probe=processes.owner_state, locate=status_files.status_abspath)) for e in agents]
-	succeeded = set()
-	for e, facts in resolved:
-		prior = e.get("continues")
-		project = e.get("project_id", "home")
-		if not isinstance(prior, list) or not prior or not isinstance(project, str) or not project:
-			continue
-		project = status_files.entry_key(e)
-		if facts["active"] or (facts["state"] == "DONE" and facts["source"] == "status"):
-			succeeded.update((project, path) for path in status_files.continued(e) - {status_files._norm_status(e)})
 	rows = []
 	active_paths = set()
 	for e, facts in resolved:
@@ -157,8 +149,8 @@ def status_all(full=False):
 		if st == "RUNNING" and not re.match(r"^STATUS: (DONE|FAILED|PARTIAL|HANDOFF|BLOCKED)\b", facts["line"]) and time.time() - status_files._status_mtime(e) > 3600:
 			st = "QUIET"
 		active_paths.add(path)
-		handoff_pending = st == "HANDOFF" and ((status_files.entry_key(e), path) not in succeeded
-		                  and not registry._linked_tasks_closed(e.get("tasks"), closed))
+		handoff_pending = st == "HANDOFF" and not (status_files.open_successors(e, procs)
+		                  or registry._linked_tasks_closed(e.get("tasks"), closed))
 		if not full and st == "HANDOFF" and not handoff_pending:
 			continue
 		hint = status_files.handoff_hint(e) if handoff_pending else ""
@@ -178,10 +170,11 @@ def status_all(full=False):
 	for e, st, line, hint in rows:
 		tags = _agent_tags(e, "RUNNING" if st == "QUIET" else st, cache)
 		sp = status_files.status_abspath(e)
-		if sp and os.path.exists(sp):
+		stamp = PC.safe_mtime(sp) if sp else 0.0
+		if stamp:
 			if st == "DONE" and e.get("done") and not status_files._looks_finished(sp):
 				st = "DONE NO STATUS LINE"
-			row = f"{e['agent']} {st}{tags} ({e['owner']}), status {timefmt.ago(os.path.getmtime(sp))} old | {(line or status_files.status_last(sp))[:140]}{hint}"
+			row = f"{e['agent']} {st}{tags} ({e['owner']}), status {timefmt.ago(stamp)} old | {(line or status_files.status_last(sp))[:140]}{hint}"
 			print(PC.terminal_text(row))
 			if full:
 				print(PC.terminal_text(f"    status file: {sp}"))
@@ -323,6 +316,7 @@ def proc_wait(pids):
 		signal.signal(signal.SIGTERM, _stopped)
 	except Exception:
 		pass
+	ends = PC.EndWatch()
 	while True:
 		unregistered.sync_status_done()
 		cutoff = time.time() - 6 * 3600	# an agent closed through its status file is announced once, also when another command noticed the end first
@@ -347,15 +341,15 @@ def proc_wait(pids):
 		procs = running.read_procs()
 		watch = [e for e in procs if (not pids or e["pid"] in pids) and not e.get("ended") and not e.get("archived")
 		         and not (e.get("handoff_seen") and e["handoff_seen"] == status_files._status_mtime(e))]	# each handoff is announced once
-		ended = [e for e in watch if (registry.agent_state(e) not in registry.execution.RESERVED if e.get("kind") == "agent" else not processes.proc_alive(e))]
+		ended = [e for e in watch if (registry.agent_state(e) not in registry.execution.RESERVED if e.get("kind") == "agent" else processes.proc_ended(e))]
 		if pids and not watch:
-			ended = [{"pid": p, "what": "(unregistered)", "owner": "?"} for p in pids if not processes.alive(p)]
-		if ended or (not watch and not (pids and any(processes.alive(p) for p in pids))):	# a live unregistered pid is waited for
+			ended = [{"pid": p, "what": "(unregistered)", "owner": "?"} for p in pids if processes.proc_ended({"pid": p})]
+		if ended or not (watch or pids):	# a live unregistered pid is waited for
 			with open(master_lock.GUARD, "a+") as g:
 				locking.lock_ex(g)
 				cur = running.read_procs()
 				for e in cur:
-					if e.get("kind") != "agent" and not e.get("ended") and not processes.proc_alive(e):
+					if e.get("kind") != "agent" and not e.get("ended") and processes.proc_ended(e):
 						e["ended"] = timefmt.format_local()
 					elif e.get("kind") == "agent" and e in ended and registry.agent_state(e) == "HANDOFF":
 						e["handoff_seen"] = status_files._status_mtime(e)
@@ -382,7 +376,8 @@ def proc_wait(pids):
 			if not watch:
 				print("nothing to watch (register processes/agents first, then start proc-wait again: re-arm)")
 			return
-		time.sleep(30)
+		# An agent is over when its launcher has recorded the end, just after the end of its worker.
+		ends.wait([*pids, *(e.get(field) for e in watch for field in ("pid", "worker_pid", "launcher_pid"))], 30)
 
 
 def agent_live_signs(e, window, commands=None):
@@ -509,7 +504,7 @@ def agents_stalled(minutes=None):
 		if since is None:
 			continue
 		sp = status_files.status_abspath(e)
-		mt = os.path.getmtime(sp) if sp and os.path.exists(sp) else None
+		mt = (PC.safe_mtime(sp) or None) if sp else None
 		last = mt if mt is not None else since	# the last report: status line (else registration) or (below) progress note
 		until = 0
 		child, age = None, 0
@@ -600,12 +595,17 @@ def leftover_programs(now=None):
 	roots = {pid for pid, start in live if start and pid in by_pid and processes.same_start(start, by_pid[pid].get("start"))}
 	mine.update(r["pid"] for _depth, r in PC.descendant_rows(rows, roots))
 	out, keys = [], [(agent, wd, ended, PC.path_key(wd)) for agent, wd, ended in finished]
+	parents = {key.rpartition("/")[0] for _, _, _, key in keys}	# a command which names a folder names its parent
+	if len(parents) > 32:	# many unrelated places: the test would cost more than it saves
+		parents = {""}
 	for r in rows:
 		cmd = r.get("cmd") or ""
 		if r.get("pid") in mine:
 			continue
 		text = PC.posix_path(cmd)
 		lower = text.lower()
+		if not any(parent in text or parent in lower for parent in parents):
+			continue
 		for agent, wd, ended, key in keys:
 			# thousands of finished folders for each process: names_path() is asked only when the folder's key is in the command line
 			if (key in text or key in lower) and PC.names_path(cmd, wd):

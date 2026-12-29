@@ -175,12 +175,12 @@ class Reopen(unittest.TestCase):
 		F.build()
 		F.cli("q-add", "--title", "Warned", "--default", "a", "Go? (a) yes (b) no", check=True)
 		number = re.search(r"Q(\d+)", F.cli("q-list", check=True)[1].split("Warned")[0].splitlines()[-1]).group(1)
-		out = F.cli("q-write", number, "--replace", "Another text (a) yes", check=True)[1]
+		out = F.cli("q-write", number, "--replace", "Another text (a) yes (b) no", check=True)[1]
 		self.assertNotIn("WARNING", out)	# it waits for the author: an edit
 		F.cli("q-answer", number, "a", check=True)
 		F.cli("q-reply", number, "Done", check=True)
 		F.cli("q-done", number, "finished", check=True)
-		out = F.cli("q-write", number, "Again? (a) yes", check=True)[1]
+		out = F.cli("q-write", number, "Again? (a) yes (b) no", check=True)[1]
 		warning = "WARNING: Q%s is closed: this message reopens it and asks the author again." % number
 		self.assertIn(warning, out)
 		self.assertLess(out.index("WARNING"), out.index("reopen (it is closed)"))
@@ -188,7 +188,7 @@ class Reopen(unittest.TestCase):
 		lf.append(F.ENV["MASTER_LEDGER_FILE"], {"kind": "q", "id": int(number), "event": "followup", "text": "One more"},
 		          {"kind": "q", "id": int(number), "event": "reply", "text": "Done."})
 		F.cli("q-show", number, check=True)	# the follow-up must have been shown before the next message
-		out = F.cli("q-write", number, "And again? (a) yes", check=True)[1]
+		out = F.cli("q-write", number, "And again? (a) yes (b) no", check=True)[1]
 		self.assertIn("WARNING: Q%s is answered: this message reopens it and asks the author again." % number, out)
 
 
@@ -205,8 +205,8 @@ class Page(unittest.TestCase):
 		self.assertIn('@click="openQuestion(q.id)" x-text="questionAction(q)"></button>', PAGE)
 		self.assertIn("questionUnreadReply(q) { return this.questionHasReply(q) && !q.read; },", APP)
 		self.assertIn("questionWantsAnswer(q) { return q.turn === 'author' && !(q.author_wrote && this.questionUnreadReply(q)); },", APP)
-		self.assertIn("questionAction(q) { return this.questionWantsAnswer(q) ? 'Answer' : this.questionHasReply(q) ? 'Answered' : this.questionState(q); },", APP)
-		self.assertIn("questionActionClass(q) { return this.questionWaits(q) ? 'btn-yellow' : this.questionWantsAnswer(q) ? 'btn-primary' : !this.questionHasReply(q) ? 'btn-outline-secondary' : q.read ? 'btn-primary' : 'btn-success'; },", APP)
+		self.assertIn("questionAction(q) { return this.questionInforms(q) ? 'For information' : this.questionWantsAnswer(q) ? 'Answer' : this.questionHasReply(q) ? 'Answered' : this.questionState(q); },", APP)
+		self.assertIn("questionActionClass(q) { return this.questionWaits(q) ? 'btn-yellow' : this.questionInforms(q) ? (q.read ? 'btn-outline-secondary' : 'btn-success') : this.questionWantsAnswer(q) ? 'btn-primary' : !this.questionHasReply(q) ? 'btn-outline-secondary' : q.read ? 'btn-primary' : 'btn-success'; },", APP)
 
 	def test_04_model_and_token_tags_are_neutral(self):
 		"""Model and token tags in the task list use the neutral color."""

@@ -250,8 +250,12 @@ class Served(unittest.TestCase):
 			"""Why an agent in the home folder cannot do this, or ""."""
 			return before_tool._tool_restriction(before_tool.P.normalize_hook_payload(json.loads(self.tool_call(path, str(self.home))))[1], "a") or ""
 
+		def mounted(path, owner, **kw):
+			"""os.stat() with the folder of OWNER mounted at MOUNT, however this system compares the path (Windows: case and slashes)."""
+			return stat(os.path.normcase(str(path)).replace(os.path.normcase(mount), str(self.folders[owner])), **kw)
+
 		for owner in ("one", "home"):
-			with mock.patch.object(registry.os, "stat", side_effect=lambda path, **kw: stat(str(path).replace(mount, str(self.folders[owner])), **kw)):
+			with mock.patch.object(registry.os, "stat", side_effect=lambda path, **kw: mounted(path, owner, **kw)):
 				for name in ("ledger.jsonl", "ledger.jsonl.history/1.jsonl", "handover.md"):
 					path = os.path.join(mount, "docs", name)
 					self.assertIn("BLOCKED", refusal(path), name)
@@ -326,7 +330,9 @@ class Served(unittest.TestCase):
 
 	def test_text_that_is_not_valid(self):
 		"""Half a character in a path or command is replaced by the host, so the check would see another path: such a call is blocked."""
-		for call in ("%s/\ud800/../x.py" % self.folders["two"], ["touch \ud800 '%s/x.py'" % self.folders["two"]]):
+		own = self.folders["one"]	# nothing else refuses a path there
+		for call in ("%s/\ud800/../x.py" % self.folders["two"], ["touch \ud800 '%s/x.py'" % self.folders["two"]], "%s/\ud800/../x.py" % own,
+		             "%s/x\udc80.py" % own, ["touch '%s/x\udc80.py'" % own]):
 			for answer in (self.hook("one", call), self.direct("one", call)):
 				self.assertEqual(answer[0], 2, answer)
 				self.assertIn("not valid", answer[1])
@@ -353,7 +359,7 @@ class Served(unittest.TestCase):
 				for project in ("one", "home"):
 					served, direct = self.hook(project, path), self.direct(project, path)
 					self.assertEqual((served[0], served), (2, direct), (field, pattern))
-					self.assertRegex(served[1], "^BLOCKED: .* .the configured projects cannot be used.\n$")
+					self.assertRegex(served[1], "^BLOCKED: .* .the configured projects cannot be used.%s$" % os.linesep)	# stderr is text
 				self.assertNotEqual(self.direct(None, path, lead=True)[0], 2)
 				self.assertEqual(self.direct(None, path)[0], 2)	# a native sub-agent
 		for text, reason in (('{"projects": {', "configuration file cannot be read: "), ("", "configuration file cannot be read: "), (None, "unknown project: one"),
@@ -604,7 +610,8 @@ class Served(unittest.TestCase):
 		self.assertLessEqual(set(read), {"AFTER_DEMO_BUSY", "CLAUDE_RAG_DIR", "CODEX_HOME", "HOME", "MAIN_CONTEXT_HARD", "MASTER_LEDGER_FILE",
 		                                 "MASTER_QUESTIONS_FILE", "REREAD_GUARD_LARGE_LINES", "REREAD_GUARD_THRESHOLD", "SESSION_MASTER_DIR",
 		                                 "SESSION_MASTER_LOCK_WAIT",	# set by the dashboard for its commands only
-		                                 "SESSION_MASTER_PROJECT_ID", "SESSION_MASTER_RAG_DIR", "SESSION_MASTER_STATE_ROOT", "WRITE_GATE_FLAG"})
+		                                 "SESSION_MASTER_PROJECT_ID", "SESSION_MASTER_RAG_DIR", "SESSION_MASTER_STATE_ROOT", "WRITE_GATE_FLAG",
+		                                 "KIT_TEST_SANDBOX"})	# the mark of the tests' guard (kit_loader): only tests set it
 
 	@FORK
 	def test_variable_of_the_server_only(self):

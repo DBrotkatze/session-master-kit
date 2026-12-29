@@ -7,9 +7,10 @@ import time
 from urllib.parse import parse_qs, unquote
 
 from smk.base import timefmt
+from smk.base.errors import KitError
 from smk.dashboard import api_core
 from smk.dashboard import hook_notice
-from smk.dashboard import backup_notice, tool_notice
+from smk.dashboard import backup_notice, review_allowance, tool_notice
 from smk.dashboard import questions
 from smk.dashboard import question_search
 from smk.dashboard import render
@@ -44,6 +45,7 @@ def _panel_context(snap, _args):
 	ctx["hook_warnings"] = hook_notice.warnings(master)
 	ctx["tool_hints"] = tool_notice.hints()
 	ctx["exclude_warning"] = backup_notice.warning()
+	ctx["review_allowance"] = review_allowance.warning()
 	return {"master": master, "context": ctx}
 
 
@@ -404,6 +406,22 @@ def _sqlite_in_memory(db):
 	return unquote(target) == ":memory:" or parse_qs(query).get("mode") == ["memory"]
 
 
+LEFTOVER_REQUEST = "Please resolve the leftover SQLite databases."	# start of the inbox post of the SQLite panel
+
+
+def leftover_request(strict=False):
+	"""Number of the unhandled inbox post which asks the master to resolve leftover databases, else None. An inbox that cannot be read gives
+	None too; with STRICT it raises, as that says nothing about the request."""
+	try:
+		posts, cursor = shared.M.read_inbox(wait=0)
+	except (shared.PC.state_files().LockTimeout, KitError, OSError):
+		if strict:
+			raise
+		return None
+	return next((p.get("inbox_id") for p in posts[cursor:] if p.get("from") == "dashboard" and not p.get("handled")
+	             and str(p.get("text", "")).startswith(LEFTOVER_REQUEST)), None)
+
+
 def _panel_sqlite(snap, _args):
 	"""SQLite summary; per-database tables, indexes and recent queries are served by GET /sqlite/databases/{name}."""
 	from smk.dashboard import embedding_queue
@@ -419,6 +437,8 @@ def _panel_sqlite(snap, _args):
 	sq["dbs"] = [{k: v for k, v in db.items() if k not in ("tables", "indexes", "recent_queries")} for db in sq.get("dbs") or []]
 	for db in sq["dbs"]:
 		db["in_memory"] = _sqlite_in_memory(db)
+	if any(db.get("leftover") is True for db in sq["dbs"]):
+		sq["leftover_request"] = leftover_request()
 	return sq
 
 
@@ -430,25 +450,31 @@ def _usage(snap, args):
 		raise api_core.ApiError(400, "bad_request", "range must be one of " + ", ".join(k for k, _l, _d in api_core.USAGE_RANGES))
 	hourly_all = snap.get("token_usage_30d_by_provider") or {}
 	order = ["all"] + api_core.registered_providers()
-	available = [p for p in order if p in hourly_all] + sorted(p for p in hourly_all if p not in order)
+	available = [p for p in order if p in hourly_all] + sorted(p for p in hourly_all if p not in order and not p.startswith("master:"))
 	provider = args[1] if len(args) > 1 else "all"
+	master = args[2:3] == ["master"]	# the master sessions only
 	if provider == "*":	# every provider at once: the page switches between them without a request
-		found = {p: _usage(snap, [rng, p]) for p in available}
+		found = {p: _usage(snap, [rng, p] + args[2:3]) for p in available}
 		for usage in found.values():	# by column: the names of the values are not repeated in every bucket
 			usage["series"] = {k: [row[k] for row in usage["series"]] for k in (usage["series"] or [{}])[0]}
 		return {"range": rng, "providers": available, "by_provider": found}
 	if provider not in hourly_all:
 		raise api_core.ApiError(404, "not_found", "no token usage for provider " + provider)
-	hourly = hourly_all[provider] or []
-	quarter = (snap.get("token_usage_24h_15min_by_provider") or {}).get(provider)
-	weekly = (snap.get("token_usage_7d_by_provider") or {}).get(provider) if days == 7 else None
+	key = ("master:" if master else "") + provider
+	hourly = hourly_all.get(key) or []
+	quarter = (snap.get("token_usage_24h_15min_by_provider") or {}).get(key)
+	weekly = (snap.get("token_usage_7d_by_provider") or {}).get(key) if days == 7 else None
 	buckets = quarter if days == 1 and quarter else render._rollup_token_buckets(weekly or hourly, days, exact=bool(weekly))
 	keys = ("input", "cache_creation", "output", "cache_read", "fresh", "requests")
 	series = [dict({k: int(b.get(k) or 0) for k in keys}, label=b.get("hour") or "", epoch=b.get("epoch")) for b in buckets]
 	totals = {k: sum(row[k] for row in series) for k in keys}
-	return {"range": rng, "provider": provider, "providers": available,
-	        "bucket": "15m" if days == 1 and quarter else ("1h" if days == 1 else "1d"),
-	        "series": series, "totals": totals, "heatmap": _heatmap(hourly, days)}
+	result = {"range": rng, "provider": provider, "providers": available,
+	          "bucket": "15m" if days == 1 and quarter else ("1h" if days == 1 else "1d"),
+	          "series": series, "totals": totals, "heatmap": _heatmap(hourly, days)}
+	if master:
+		since = time.time() - days * 86400
+		result["unknown_runs"] = sum(stamp >= since for stamp in (snap.get("token_usage_unknown") or {}).get(provider) or ())
+	return result
 
 
 def _heatmap(hourly, days):

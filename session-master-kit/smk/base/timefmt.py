@@ -1,5 +1,9 @@
 """Timestamps in local state, UTC session statistics and offset-aware ledger events."""
+import re
 import time
+
+_MINUTE = "%Y-%m-%dT%H:%M"
+_PLAIN_MINUTE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T(?:[01][0-9]|2[0-3]):[0-9]{2}")
 
 
 def _parse(value, utc, fmt):
@@ -8,7 +12,9 @@ def _parse(value, utc, fmt):
 	if not isinstance(value, str) or not value:
 		return None
 	try:
-		if fmt:
+		if fmt == _MINUTE and _PLAIN_MINUTE.fullmatch(value):
+			dt = datetime.fromisoformat(value)	# the same result as strptime, several times faster
+		elif fmt:
 			dt = datetime.strptime(value, fmt)
 		else:
 			text = value.strip()

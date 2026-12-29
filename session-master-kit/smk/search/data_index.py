@@ -25,7 +25,7 @@ import stat
 import sys
 
 from smk import readers as READERS
-from smk.search import walked
+from smk.search import file_words, walked
 
 registry = READERS.Registry()
 DEFAULT_EXTS = READERS.DATA_EXTENSIONS
@@ -97,7 +97,7 @@ SOURCE_SCHEMA = """
 create table if not exists source_span(path text primary key, first int, last int);
 create index if not exists source_last on source_span(last);
 create virtual table if not exists source_fts using fts5(text, path unindexed, line unindexed, tokenize='unicode61');
-"""
+""" + file_words.SCHEMA
 
 
 class SearchConfigError(ValueError):
@@ -299,32 +299,45 @@ def line_hits(db, name):
     return matches
 
 
-def find_source_refs(root, paths, name, positions, max_bytes, extra=None):
-    """Find literal occurrences in indexed text, grouped once per path/line/category."""
-    groups = {group: {} for group in REF_GROUPS}
-    literal = re.compile(r"(?<![\w-])" + re.escape(name) + r"(?![\w-])")
+KEPT_TEXT = 32_000_000	# characters
+
+
+def find_source_refs(root, paths, wanted, max_bytes, extra=None, texts=None):
+    """Find literal occurrences in indexed text, grouped once per path/line/category: one result for each (name, positions) of
+    WANTED. Each file is read and split once, however many names are asked. TEXTS takes {path: text} of the files with a place, up to
+    KEPT_TEXT, for a caller that looks at them again."""
+    room = KEPT_TEXT if texts is not None else 0
+    found = [({group: {} for group in REF_GROUPS}, name, positions,
+              re.compile(r"(?<![\w-])" + re.escape(name) + r"(?![\w-])")) for name, positions in wanted]
     for path in paths:
         source = read_source(root, path, max_bytes)
         if source is None:
             continue
         reader = registry.source(path)
-        marks = positions.get(path, {})
-        if name not in source and not marks:
-            continue
-        if extra:
-            for key, group in extra(path, source, name).items():
-                marks.setdefault(key, set()).add(group)
-        for number, line in enumerate(READERS.base.split_lines(source), 1):
-            location = path, number
-            markers = marks.get(number, set())
-            for occurrence in literal.finditer(line):
-                group = reader.classify(line, occurrence)
-                if "defined" in markers and group in ("set", "used"):
-                    group = "defined"
-                groups[group][location] = line
-            for group in markers:
-                groups[group][location] = line
-    return groups
+        lines = None
+        for groups, name, positions, literal in found:
+            marks = positions.get(path, {})
+            if name not in source and not marks:
+                continue
+            if extra:
+                for key, group in extra(path, source, name).items():
+                    marks.setdefault(key, set()).add(group)
+            if lines is None:
+                lines = READERS.base.split_lines(source)
+            for number, line in enumerate(lines, 1):
+                location = path, number
+                markers = marks.get(number, set())
+                for occurrence in literal.finditer(line):
+                    group = reader.classify(line, occurrence)
+                    if "defined" in markers and group in ("set", "used"):
+                        group = "defined"
+                    groups[group][location] = line
+                for group in markers:
+                    groups[group][location] = line
+        if lines is not None and len(source) <= room:
+            texts[path] = source
+            room -= len(source)
+    return [groups for groups, *_ in found]
 
 
 def print_source_refs(groups, limit, place):

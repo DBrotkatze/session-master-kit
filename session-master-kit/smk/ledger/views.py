@@ -304,17 +304,18 @@ def _write_one(kind, path, key, opn, closed, author, views):
 
 def _write_views(kinds, report=None, *, _read=None):
 	"""Refresh each view once, in request order, from one locked ledger read. Returns True when the list of every project is written."""
-	def _entries(events):
-		"""Yield (kind, open, closed, author messages) of each view, in request order."""
+	def _entries(events, asked=None):
+		"""Yield (kind, open, closed, author messages) of each view, in request order. ASKED: the replayed questions and the author
+		messages of EVENTS, when they are there already."""
 		order = dict.fromkeys(kinds)
 		if "q" in order and "t" not in order and any(ev.get("kind") == "t" and ev.get("on") for ev in events):
 			order["t"] = None	# tasks wait for questions: their Status follows
-		author = {}
+		author = asked[1] if asked else {}
 
 		@lru_cache(maxsize=1)
 		def questions():
 			"""Task waits may need the open questions before the question file is written."""
-			return replay.ledger_replay("q", events, author=author)
+			return asked[0] if asked else replay.ledger_replay("q", events, author=author)
 
 		for kind in order:
 			if kind == "q":
@@ -323,12 +324,16 @@ def _write_views(kinds, report=None, *, _read=None):
 				yield (kind, *replay._replay(kind, events, question_view=questions if "q" in order else None), None)
 
 	def _prepare():
-		"""Work the views out before the lock is taken: (ledger state, entries), or None when the locked write must do it."""
-		if _read or store._LEDGER_LOCK_HELD[0]:
+		"""Work the views out before the lock is taken: (ledger state, entries), or None when the locked write must do it. For an answer
+		only (its events, what _entries takes as ASKED): its tasks depend on the clock and on running jobs, so they wait for the lock."""
+		if store._LEDGER_LOCK_HELD[0]:
 			return None
 		try:
-			state = revisions.load(places.ledger_path())
-			return state, list(_entries(store.ledger_events(False)))
+			if _read:
+				events, author = _read.events(), {}
+				return events, (replay.ledger_replay("q", events, author=author), author)
+			state, events, _ = store.shared_facts()
+			return state, list(_entries(list(events)))
 		except Exception:
 			return None	# the locked write reports the problem
 
@@ -337,7 +342,8 @@ def _write_views(kinds, report=None, *, _read=None):
 		places.ledger_mode()
 		settle_side_files()
 		events = _read.events() if _read else store.ledger_events()
-		current = ready is not None and revisions.load(places.ledger_path()) is ready[0]
+		current = ready is not None and (events if _read else revisions.load(places.ledger_path())) is ready[0]
+		prepared = ready[1] if current else None	# another writer was first: all of it is worked out again
 		hashes = _views_file()
 		views = host.up("_read_json")(hashes, {})
 
@@ -347,7 +353,7 @@ def _write_views(kinds, report=None, *, _read=None):
 
 		written, complete = False, True
 		try:
-			for kind, opn, closed, author in ready[1] if current else _entries(events):
+			for kind, opn, closed, author in _entries(events, prepared) if _read or not current else prepared:
 				record = _own_lists(kind)
 				keys = list(record.registry.rows) if record and record.registry else ["home"]
 				parts = _split(kind, opn, closed, author, events, keys) if record else {"home": (opn, closed, author)}

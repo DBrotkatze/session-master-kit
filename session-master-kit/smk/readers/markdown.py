@@ -3,24 +3,41 @@ import re
 from .base import Chunk, Options, Reader, Result, Source
 
 
+_ITEM = re.compile(r"\s*(?:[-*+]|\d{1,9}[.)])\s+(?=\S)")
+
+
 def _chunks(source, size):
     """Split at headings outside fenced code."""
     lines = source.text.split("\n")
     stack = []  # (level, title)
     cur_start, cur_head, buf = 1, source.path.rsplit("/", 1)[-1], []
-    in_code = False
+    fence = ""  # the opening run of backticks or tildes of the block being read
+    column = 0  # where the text of the list item around begins
+    blank = True
     out = []
 
     def flush(end):
         """Close the section being collected at line END and add its chunks to the output."""
-        txt = "\n".join(buf).strip("\n")
+        whole = "\n".join(buf)
+        txt = whole.strip("\n")
         if txt.strip():
-            out.extend(_pieces(size, cur_start, end, cur_head, txt))
+            lead = len(whole) - len(whole.lstrip("\n"))
+            out.extend(_pieces(size, cur_start + lead, end, cur_head, txt))
 
     for i, ln in enumerate(lines, 1):
-        if ln.lstrip().startswith("```"):
-            in_code = not in_code
-        m = None if in_code else re.match(r"^(#{1,6})\s+(.*\S)\s*$", ln)
+        mark = re.match(r"\s*(`{3,}|~{3,})(.*)$", ln)
+        if not fence and ln.strip():
+            item = _ITEM.match(ln)
+            column = len(item[0].expandtabs(4)) if item else 0 if blank and not ln[0].isspace() else column
+        blank = not ln.strip()
+        if mark and not fence:
+            indent = len(ln[:mark.start(1)].expandtabs(4))
+            # ```x``` in a line opens nothing, and four columns inside the text around are literal text
+            if not (mark[1][0] == "`" and "`" in mark[2]) and indent < column + 4:
+                fence = mark[1]
+        elif mark and mark[1].startswith(fence) and not mark[2].strip():
+            fence = ""
+        m = None if fence else re.match(r"^(#{1,6})\s+(.*\S)\s*$", ln)
         if m:
             flush(i - 1)
             lvl = len(m.group(1))

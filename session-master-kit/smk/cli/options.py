@@ -3,20 +3,65 @@ import os
 import re
 import sys
 
+from smk.base.choices import BEFORE
 from smk.base.errors import KitError
 from smk.base.flat import submod as _submod
 
 
-_Q_OPT = re.compile(r"\(([a-e])\)[ \t]*(.+?)(?=\([a-e]\)\s|$)", re.M)
+_Q_OPT = re.compile(BEFORE + r"\(([a-e])\)[ \t]*(.+?)(?=" + BEFORE + r"\([a-e]\)\s|$)", re.M)
+
+
+def _labelled(text):
+	"""{letter: whole option text} of every "(x) ..." label of TEXT, also a single one."""
+	out = {}
+	for m in _Q_OPT.finditer(text or ""):
+		if m.group(1) not in out:
+			out[m.group(1)] = m.group(2).strip().rstrip(";,.")
+	return out
 
 
 def q_options(text):
 	"""{letter: option text} from "(a) ... (b) ..." in a question (first line of each option, max 70 chars)."""
+	out = _labelled(text)
+	return {letter: words[:70] for letter, words in out.items()} if len(out) >= 2 else {}
+
+
+# Every label which the dashboard turns into an answer button: any letter, small or capital, also with its words on the next line.
+_CHOICE = re.compile(BEFORE + r"\(([a-z])\)\s*((?!\([a-z]\)).+?)(?=" + BEFORE + r"\([a-z]\)|$)", re.M | re.I)
+_CODE = re.compile(r"(?ms)^[ \t]*(`{3,}|~{3,}).*?(?:^[ \t]*\1[ \t]*$|\Z)|(`+)(?:(?!\n[ \t]*\n).)+?\2")
+# An apostrophe inside a word opens and closes no quotation. Marks which differ at start and end also quote over several lines of a paragraph.
+_QUOTED = re.compile(r'"[^"\n]*"|\u201c(?:(?!\n[ \t]*\n)[^\u201d])*\u201d|\u00ab(?:(?!\n[ \t]*\n)[^\u00bb])*\u00bb|(?<!\w)[\u2018\'](?!\s)[^\n]*?(?<!\s)[\u2019\'](?!\w)')
+# An option which only invites free text is no answer: the text field is always there.
+_FREE_TEXT = re.compile(r"(?i)^(something|anything) else\b|^other( (answer|option|choice))?\s*($|[:,(\u2013\u2014-])"
+                        r"|\b(write|type|enter|put|say|describe|explain|note)\b[^.;]{0,60}?\b(here|below|(in|into) the (text |answer )?(field|box))\b"
+                        r"|\b(in (my|your) own words|free[- ]text)\b|^(i('ll| will) )?(write|type|tell you|tell me)\b[^.;]*\b(what|my own|your own)\b")
+
+
+def _own_words(text):
+	"""TEXT without what it only cites: code, quoted words and quoted lines."""
+	text = _QUOTED.sub("x", _CODE.sub("x", text or ""))
+	return "\n".join(line for line in text.split("\n") if not line.lstrip().startswith(">"))
+
+
+def labelled_options(text):
+	"""{letter: whole option text} of the answers of TEXT that can be clicked, outside code and quotations."""
 	out = {}
-	for m in _Q_OPT.finditer(text or ""):
-		if m.group(1) not in out:
-			out[m.group(1)] = m.group(2).strip().rstrip(";,.")[:70]
-	return out if len(out) >= 2 else {}
+	for m in _CHOICE.finditer(_own_words(text)):
+		words = m[2].strip().rstrip(";,.!?")
+		if words.split(";")[0].strip(" ?!.,"):	# the button ends at a ";" and drops marks: words which it would not show are no answer
+			out.setdefault(m[1].lower(), words)
+	return out
+
+
+def answer_choices(text, default=None):
+	"""The number of real one-click answers a question with TEXT and DEFAULT offers: its labelled options but the free-text ones;
+	without a real one, the default."""
+	return sum(not _FREE_TEXT.search(words) for words in labelled_options(text).values()) or (1 if default else 0)
+
+
+def asks_question(text):
+	"""True when a line of TEXT (so also its last sentence) ends with a question mark, outside code and quotations."""
+	return any(line.rstrip(" \t*_)]").endswith(("?", "\uff1f")) for line in _own_words(text).split("\n"))
 
 
 def q_default(e):

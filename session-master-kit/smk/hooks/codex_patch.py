@@ -28,7 +28,7 @@ def main():
 		master.attach_facade(master)
 		hook = master.hook
 	except Exception:
-		print("BLOCKED: the safety check 'codex-patch' cannot load.", file=sys.stderr)
+		print("BLOCKED: the safety check 'codex-patch' cannot load. Try again; if it stays, run the installer of the kit again.", file=sys.stderr)
 		return 2
 	from smk.hooks import edit_paths
 	from smk.session import home

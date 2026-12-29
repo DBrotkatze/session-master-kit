@@ -6,6 +6,7 @@ import re
 import sys
 import time
 
+from smk.agents.state import continued_by_name
 from smk.base import once
 from smk.base import reuse
 from smk.base import timefmt
@@ -270,21 +271,24 @@ def _in_status_folder(p):
 	return os.path.normpath(os.path.dirname(p)) == os.path.normpath(_status_rel())
 
 
-def _in_project(key, p, archive):
+def _in_project(key, p, archive, dirs):
 	"""(file, its live place) that the relative status path P means in project KEY: live, with ARCHIVE else in the archive of its status folder,
-	else None."""
+	else None. DIRS() = {project key: status folder}."""
 	if key == "home":
-		paths, folder = [os.path.join(home.REPO, p)], status_dir()
+		first, folder = os.path.join(home.REPO, p), status_dir()
 	else:
-		paths, folder = [os.path.join(home.PROJECTS.folder(key), p)], dict(status_dirs()).get(key)
-	paths = [(path, path) for path in paths]
-	if folder and _in_status_folder(p):
-		name = os.path.basename(p)
-		live = os.path.join(folder, name)
-		paths.append((live, live))
-		if archive:
-			paths += [(path, live) for path in _archive_places(live)]
-	return next((found for found in paths if once.isfile(found[0])), None)
+		first, folder = os.path.join(home.PROJECTS.folder(key), p), dirs().get(key)
+
+	def places():
+		"""The places in their order; the months of the archive are listed only when the live ones miss."""
+		yield first, first
+		if folder and _in_status_folder(p):
+			live = os.path.join(folder, os.path.basename(p))
+			if live != first:
+				yield live, live
+			if archive:
+				yield from ((path, live) for path in _archive_places(live))
+	return next((found for found in places() if once.isfile(found[0])), None)
 
 
 def _archive_places(live):
@@ -309,9 +313,9 @@ def _archived(p):
 	return next(filter(once.isfile, _archive_places(p)), None)
 
 
-def _default_path(key, p):
+def _default_path(key, p, dirs):
 	"""Where the relative status path P would lie in project KEY."""
-	folder = dict(status_dirs()).get(key) if key != "home" and _in_status_folder(p) else None
+	folder = dirs().get(key) if key != "home" and _in_status_folder(p) else None
 	return os.path.join(folder, os.path.basename(p)) if folder else os.path.join(home.PROJECTS.folder(key) if key in _added() else home.REPO, p)
 
 
@@ -322,25 +326,45 @@ def _found(e, archive):
 	p, base, owner = e["status"], _base_key(e), _owner(e)
 	if base is None and once.isfile(os.path.join(home.REPO, p)):
 		base = "home"
+	known = []
+
+	def dirs():
+		"""The status folders, built at most once for this lookup."""
+		if not known:
+			known.append(dict(status_dirs()))
+		return known[0]
 	keys = [base] if base else [k for k in dict.fromkeys((owner, "home")) if k in home.PROJECTS.rows]
 	for key in keys:
-		found = _in_project(key, p, archive)
+		found = _in_project(key, p, archive, dirs)
 		if found:
 			return [(key, *found)], found[1]
 	if not base and owner is None:
-		return [(key, *found) for key in _added() for found in [_in_project(key, p, archive)] if found], _default_path("home", p)
-	return [], _default_path(keys[0], p)
+		return [(key, *found) for key in _added() for found in [_in_project(key, p, archive, dirs)] if found], _default_path("home", p, dirs)
+	return [], _default_path(keys[0], p, dirs)
 
 
 def successors(entry, rows):
-	"""Find explicit, same-project successors by the predecessor's status path, live or archived."""
+	"""Find same-project successors, live or archived: those that name the predecessor's status path in `continues`, and later agents of
+	a shared task whose job name continues its name. A job that works on the same status file is no successor."""
 	path = entry.get("status")
-	if not path:
-		return []
-	key = PC.path_key(_norm_status(entry))
+	key = PC.path_key(_norm_status(entry)) if path else None
+	names = {other.get("agent") for other in rows}
 	return [other for other in rows if other.get("kind") == "agent" and other.get("agent") != entry.get("agent")
-	        and (path in (other.get("continues") or []) or key in map(PC.path_key, continued(other)))
-	        and entry_key(other) == entry_key(entry)]
+	        and (path and (path in (other.get("continues") or []) or other.get("continues") and key in map(PC.path_key, continued(other)))
+	             or continued_by_name(entry, other, names))
+	        and entry_key(other) == entry_key(entry) and (not path or _norm_status(other) != _norm_status(entry))]
+
+
+def open_successors(entry, rows):
+	"""The successors that take the job over: registered ones, unless the attempt failed or was cancelled, also when it is archived by now."""
+	from smk.agents import registry
+	from smk.session import processes
+
+	def state(other):
+		if not other.get("archived"):
+			return registry.agent_state(other)
+		return registry.execution.resolve(dict(other, archived=False), home.REPO, home.STATE, probe=processes.owner_state, locate=lambda _: status_abspath(other))["state"]
+	return [other for other in successors(entry, rows) if state(other) not in ("FAILED", "CANCELLED")]
 
 
 def status_abspath(p, strict=False):
@@ -517,7 +541,10 @@ def _status_mtime(e):
 
 
 def handoff_hint(e):
-	"""The next step for the registry entry E of an agent in the state HANDOFF."""
+	"""The next step for the registry entry E of an agent in the state HANDOFF: none when its successor is registered."""
+	found = open_successors(e, running.read_procs())
+	if found:
+		return f" -> continued by {found[-1].get('agent')}"
 	return f" -> start its successor: master.py brief {e['agent']} --continue"
 
 
@@ -773,7 +800,7 @@ def collect_status(job, root, status, *, key="home", force=False, dry=False):
 		PC.replace_atomic(tmp, path)
 
 	if not dry:
-		PC.state_files().write_file(dst, data, replace=unchanged if old is not None else None if force else exclusive)
+		PC.state_files().write_file(dst, data, replace=unchanged if old is not None else exclusive)
 		once.forget_files()	# a status file is new in its folder
 	return True
 

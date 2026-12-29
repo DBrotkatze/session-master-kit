@@ -78,8 +78,10 @@ def rows(state=None):
 
 def started_ids(state=None):
 	"""A reset or reopen must never make prior work editable."""
-	return {r["task_id"] for r in rows(state) if r.get("ever_started") or r["state"] != "idle"
-	        or (r.get("progress_pct") or 0) > 0 or (r.get("accumulated_seconds") or 0) > 0}
+	values = (state or load()).values
+	found = ((key, values.get(key)) for key in values if key.endswith("/progress") and re.fullmatch(r"T\d+/progress", key))
+	return {int(key[1:-9]) for key, r in found if r is not None and (r.get("ever_started") or r["state"] != "idle"
+	        or (r.get("progress_pct") or 0) > 0 or (r.get("accumulated_seconds") or 0) > 0)}
 
 
 def _put(revision, importance):

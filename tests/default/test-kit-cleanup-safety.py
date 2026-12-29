@@ -28,7 +28,7 @@ ST = os.path.join(T, "state")
 STATUS = os.path.join(P, "docs", "agent-status")
 for d in (STATUS, os.path.join(P, ".claude"), ROOT):
 	os.makedirs(d, exist_ok=True)
-json.dump({"tooling": {"agent_cache_dir": ROOT}}, open(os.path.join(P, ".claude", "session-master-config.json"), "w"))
+json.dump({"tooling": {"agent_cache_dir": ROOT}, "work_sweep": {"enabled": True}}, open(os.path.join(P, ".claude", "session-master-config.json"), "w"))
 D = os.path.join(P, "docs")
 ENV = dict(os.environ, CLAUDE_PROJECT_DIR=P, CLAUDE_MASTER_DIR=ST, SESSION_MASTER_DIR=ST, CLAUDE_SESSION_PID=str(os.getpid()),
            MASTER_NO_CAFFEINE="1", MASTER_NO_STATS="1", MASTER_TEST_LOAD="1", MASTER_NO_BUILD_CHECK="1", AFTER_DEMO_BUSY="[]",

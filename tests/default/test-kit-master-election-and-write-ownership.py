@@ -62,8 +62,14 @@ class OwnerTest(unittest.TestCase):
 				failures[0] -= 1
 				return None
 			return rows.get(pid)
+
+		def read_again(pid):
+			"""The same row as a retry reads it, from the process itself."""
+			row = ps(pid)
+			return row and {"pid": pid, "ppid": row[0], "cmd": row[1]}
 		os.environ["SESSION_MASTER_PID"] = "300"
-		with patch.object(M, "ps", side_effect=ps), patch.object(M.PC, "pid_alive", return_value=True), patch("time.sleep"):
+		with patch.object(M, "ps", side_effect=ps), patch.object(M.PC, "process_row", side_effect=read_again), \
+		     patch.object(M.PC, "pid_alive", return_value=True), patch("time.sleep"):
 			self.assertEqual(M.session_pid_and_provider(300), (100, "claude"))
 			self.assertIsNone(M.master_blocks(M.session_pid(300)))
 			failures[0] = 99

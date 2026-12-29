@@ -406,29 +406,60 @@ def fmt(row):
 	return "\n".join(lines)
 
 
+def _transcript_folders():
+	"""The absolute transcript folders of this project, one per provider which has one."""
+	return [os.path.abspath(d) for d in (p.transcript_dir(CWD) for p in P.iter_providers()) if d]
+
+
 def _ledger_file(path):
-	"""Use the same file name for change detection and ledger updates."""
+	"""Use the same file name for change detection and ledger updates: relative to the transcript folder PATH is in. Where the name of an
+	earlier folder begins like that folder ("logs" beside "log"), it is `../logs/...`, so the files of both keep names of their own."""
 	try:
-		folder = next((d for d in (p.transcript_dir(CWD) for p in P.iter_providers())
-		               if d and os.path.abspath(path).startswith(os.path.abspath(d))), None)
-		return os.path.relpath(path, folder) if folder else path
+		path, folders = os.path.abspath(path), _transcript_folders()
+		if any(path.startswith(os.path.join(d, "")) for d in folders):
+			return os.path.relpath(path, next(d for d in folders if path.startswith(d)))
 	except ValueError:
-		return path
+		pass
+	return path
+
+
+def _present_name(file):
+	"""The name `_ledger_file` gives now to a transcript which was saved as `../NAME-more/...`: a folder beside a transcript folder whose
+	name begins like it was named from that one."""
+	if isinstance(file, str) and file.startswith(".."):
+		for folder in _transcript_folders():
+			path = os.path.abspath(os.path.join(folder, file))
+			if path.startswith(folder):
+				return _ledger_file(path)
+	return file
 
 
 def _transcript_key(row):
 	"""Identical relative transcript names in different roots are distinct."""
-	return (row.get("project_id", "home"), row.get("file")) if PROJECTS else row.get("file")
+	file = _present_name(row.get("file"))
+	return (row.get("project_id", "home"), file) if PROJECTS else file
+
+
+def _by_transcript(rows, value=None):
+	"""{transcript key: {provider: row, or VALUE}} of ROWS."""
+	out = {}
+	for row in rows:
+		out.setdefault(_transcript_key(row), {})[row.get("provider")] = value or row
+	return out
+
+
+def _of_transcript(index, row):
+	"""What INDEX (_by_transcript) holds for the transcript of ROW, or None. Two providers can have files of one name; a row without a provider
+	is of any."""
+	found, provider = index.get(_transcript_key(row)) or {}, row.get("provider")
+	return found.get(provider) or found.get(None) or (None if provider else next(iter(found.values()), None))
 
 
 def _archived_files():
 	"""The transcript files whose rows `archive-state` moved into archive/session-stats-*.jsonl (they are not recorded again)."""
-	out = set()
 	d = os.path.join(STATE, "archive")
-	for n in os.listdir(d) if os.path.isdir(d) else []:
-		if n.startswith("session-stats-") and n.endswith(".jsonl"):
-			out.update(_transcript_key(r) for r in P.PC.state_files().read_rows(os.path.join(d, n)))
-	return out
+	names = [n for n in os.listdir(d) if n.startswith("session-stats-") and n.endswith(".jsonl")] if os.path.isdir(d) else []
+	return _by_transcript((r for n in names for r in P.PC.state_files().read_rows(os.path.join(d, n))), True)
 
 
 def _older_sample(row, saved):
@@ -445,11 +476,10 @@ def upsert(rows):
 	with sf.locked(LEDGER):	# read-modify-write: parallel recorders must not drop each other's rows
 		lines = sf.read_jsonl(LEDGER, sf.is_object)
 		old = [o for _, o, _ in lines if o is not None]
-		saved = {_transcript_key(o): o for o in old}
-		rows = [r for r in rows if not _older_sample(r, saved.get(_transcript_key(r)))]
-		keys = {_transcript_key(r) for r in rows}
-		done = _archived_files()
-		old = [o for o in old if _transcript_key(o) not in keys] + [r for r in rows if _transcript_key(r) not in done]
+		saved = _by_transcript(old)
+		rows = [r for r in rows if not _older_sample(r, _of_transcript(saved, r))]
+		fresh, done = _by_transcript(rows), _archived_files()
+		old = [o for o in old if not _of_transcript(fresh, o)] + [r for r in rows if not _of_transcript(done, r)]
 		new = old + [raw for _, o, raw in lines if o is None]
 		if new != [raw if o is None else o for _, o, raw in lines]:	# an unchanged ledger keeps its file: readers reuse what they read
 			sf.rewrite_jsonl(LEDGER, new)
@@ -533,8 +563,7 @@ def collect_sessions(sess_list, echo, changed_only=False):
 	"kind" stays the transcript kind (session, review, agent label)."""
 	rows = []
 	jobs = _registry_jobs()
-	previous = {_transcript_key(r): r for r in _read_rows()} if changed_only else {}
-	archived = _archived_files() if changed_only else set()
+	previous, archived = (_by_transcript(_read_rows()), _archived_files()) if changed_only else ({}, {})
 	for s in sess_list:
 		for p, kind in s["files"]:
 			aid = P.transcript_agent_id(p) or os.path.splitext(os.path.basename(p))[0]
@@ -545,9 +574,9 @@ def collect_sessions(sess_list, echo, changed_only=False):
 			except OSError:
 				continue
 			if changed_only:
-				key = _transcript_key({"file": _ledger_file(p), "project_id": project})
-				old = previous.get(key, {})
-				if key in archived or (old.get("size") == stat.st_size and old.get("mtime_ns") == stat.st_mtime_ns
+				known = {"file": _ledger_file(p), "project_id": project, "provider": s["provider"]}
+				old = _of_transcript(previous, known) or {}
+				if _of_transcript(archived, known) or (old.get("size") == stat.st_size and old.get("mtime_ns") == stat.st_mtime_ns
 				                       and old.get("job") == job.get("agent") and old.get("job_kind") == job.get("job_kind")):
 					continue
 			row = analyse(p, kind, provider=s["provider"])

@@ -176,11 +176,21 @@ try:
 	ok(rws["master"]["new"] is True, "damaged file: recommendations count as new")
 	ok(call(PORT, "POST", SEENAPI, {}, ORIGIN)[0] == 200 and seen()["claude/master"]["recommended"] > 0, "POST replaces the damaged file")
 	ok(any(".corrupt" in f for f in os.listdir(STATE)), "the damaged file was backed up")
+	# the cache lifetime: listed beside the limits, cleared by the same call
+	d = tuned()
+	d["cache"] = {"claude": {"agent": {"recommended": "5m", "written_5m": 1, "written_1h": 0, "measured": 0}}}
+	with open(os.path.join(STATE, "context-limits.json"), "w", encoding="utf-8") as f:
+		json.dump(d, f)
+	pc, rws = panel()
+	ok(pc["new_lifetimes"] == [{"role": "agent", "label": "sub-agent", "recommended": "5m"}], "the card lists the new lifetime: %s" % pc["new_lifetimes"])
+	ok(call(PORT, "POST", SEENAPI, {}, ORIGIN)[0] == 200 and panel()[0]["new_lifetimes"] == [], "marking clears it")
+	tuning = call(PORT, "GET", API + "/panels/providers")[1]["data"]["settings"]["tuning"]
+	ok(tuning["enabled"] is False and type(tuning["computed"]) is int and tuning["window_days"] == 7, "the panel says when it was computed: %s" % tuning)
 	# the limits themselves never changed
 	ok(not os.path.exists(os.path.join(STATE, "general-settings.json")) and pc["master_context"] == 300000, "no limit was applied by any of this")
 	# static page: badge and hint are present
 	st, page = call(PORT, "GET", "/v2/dashboard")
-	ok(st == 200 and "New limits" in page and "context-limits-seen" in call(PORT, "GET", "/v2/assets/app.js")[1], "page has the badge and posts the seen call")
+	ok(st == 200 and "New recommendations" in page and "context-limits-seen" in call(PORT, "GET", "/v2/assets/app.js")[1], "page has the badge and posts the seen call")
 	call(PORT, "POST", API + "/server/shutdown", {"server_id": call(PORT, "GET", "/api/server-id")[1]["server_id"]}, ORIGIN)
 	try:
 		proc.wait(timeout=20)

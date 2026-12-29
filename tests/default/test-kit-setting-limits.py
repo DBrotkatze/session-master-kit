@@ -168,9 +168,9 @@ class Limits(unittest.TestCase):
 		"""F02 F05: a saved NaN or Infinity is dropped and named."""
 		path = Path(F.STATE, "provider-quotas.json")
 		path.write_text('{"claude": {"remaining_pct": NaN}, "gpt": {"remaining_pct": 5.0, "resets_epoch": Infinity}, '
-		                '"ollama": {"remaining_pct": 5.0, "resets_epoch": null}}', encoding="utf-8")
+		                '"kimi": {"remaining_pct": 5.0, "resets_at": "%s"}, "ollama": {"remaining_pct": 5.0, "resets_epoch": null}}' % ("9" * 400), encoding="utf-8")
 		self.assertEqual(list(self.Q.load_quota_overrides(F.STATE)), ["ollama"])
-		self.assertEqual([line.split()[3] for line in self.Q.ignored_quotas(F.STATE)], ["claude", "gpt"])
+		self.assertEqual([line.split()[3] for line in self.Q.ignored_quotas(F.STATE)], ["claude", "gpt", "kimi"])
 
 	def test_thresholds(self):
 		"""F09 F10 F11: numbers and a switch only, block not above warn."""

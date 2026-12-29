@@ -10,6 +10,7 @@ Archives old/closed records out of active state files into timestamped archive f
 Usage:
   python3 -I session-master-kit/master.py archive-state [--older-than DAYS] [--dry-run] [--only inbox,ledger,stats,procs,files]
 """
+import contextlib
 import json, os, re, shutil, sys, time
 from smk.base.errors import KitError
 from smk.base import once, timefmt
@@ -48,6 +49,36 @@ def _append_jsonl_groups(archive_dir, prefix, grouped_rows):
 		M.PC.state_files().append_jsonl(dest, rows, fsync=True, ensure_ascii=False)
 		written.append(dest)
 	return written
+
+
+@contextlib.contextmanager
+def _archived_rows(prefix, grouped, live):
+	"""Append the rows GROUPED by month to the archive files PREFIX-YYYY-MM.jsonl -> their paths. When the caller then cannot replace the file
+	LIVE, which still holds the rows, the archive files are cut back: the next run would add the same rows again. After the replacement the
+	archive holds the only copy and stays, whatever stops the caller."""
+	def identity():
+		"""Which file LIVE is: a replacement is another one, a row added to it changes nothing. None without a file."""
+		try:
+			st = os.stat(live)
+		except FileNotFoundError:
+			return None
+		return st.st_dev, st.st_ino
+
+	before = identity()
+	folder = os.path.join(M.STATE, "archive")
+	paths = [os.path.join(folder, f"{prefix}-{month}.jsonl") for month in grouped]
+	sizes = {p: os.path.getsize(p) if os.path.exists(p) else None for p in paths}
+	try:
+		yield _append_jsonl_groups(folder, prefix, grouped)
+	except BaseException:
+		if identity() != before:
+			raise
+		for path, size in sizes.items():
+			if size is not None:
+				os.truncate(path, size)
+			elif os.path.exists(path):
+				os.remove(path)
+		raise
 
 
 def _atomic_write_lines(path, rows, raw=()):
@@ -257,15 +288,15 @@ def _archive_stats_locked(cutoff_ep, dry_run=False):
 	final_rows = [rollups[k] for k in sorted(rollups)] + kept
 	files = []
 	if not dry_run:
-		files = _append_jsonl_groups(os.path.join(M.STATE, "archive"), "session-stats", grouped)
-		try:
-			with open(sf, "rb") as f:
-				f.seek(size0)
-				for _, row, line in sf_mod.parse_jsonl(f.read(), sf_mod.is_object):
-					(damaged if row is None else final_rows).append(line if row is None else row)
-		except OSError:
-			pass
-		_atomic_write_lines(sf, final_rows, damaged)
+		with _archived_rows("session-stats", grouped, sf) as files:
+			try:
+				with open(sf, "rb") as f:
+					f.seek(size0)
+					for _, row, line in sf_mod.parse_jsonl(f.read(), sf_mod.is_object):
+						(damaged if row is None else final_rows).append(line if row is None else row)
+			except OSError:
+				pass
+			_atomic_write_lines(sf, final_rows, damaged)
 	return {"archived": arch_count, "kept": len(final_rows), "rollups": len(rollups), "files": files}
 
 
@@ -319,8 +350,8 @@ def _archive_procs(cutoff_ep, dry_run=False, closed_statuses=None):
 		return {"archived": 0, "kept": len(procs), "files": []}
 	files = []
 	if not dry_run:
-		files = _append_jsonl_groups(os.path.join(M.STATE, "archive"), "procs", grouped)
-		M.write_procs(kept)
+		with _archived_rows("procs", grouped, os.path.join(M.STATE, "procs.json")) as files:
+			M.write_procs(kept)
 	return {"archived": arch_count, "kept": len(kept), "files": files}
 
 
@@ -356,6 +387,9 @@ def _archive_files(cutoff_ep, dry_run=False):
 		"""Move PATH to archive/MONTH beside it. Return whether it is there (in a dry run: would be)."""
 		folder, name = os.path.split(path)
 		dest = os.path.join(folder, "archive", month, name)
+		if os.path.lexists(dest):	# the report of an earlier job of this name
+			print("archive-state files: %s stays: %s is there already" % (path, dest), file=sys.stderr)
+			return False
 		try:
 			if not dry_run:
 				if not os.access(folder, os.W_OK):	# shutil.move would leave a second copy in the archive

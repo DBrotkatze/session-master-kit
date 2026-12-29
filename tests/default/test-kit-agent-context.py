@@ -78,6 +78,7 @@ class AgentContext(unittest.TestCase):
 			text = target.read_text(encoding="utf-8")
 			self.assertIn("CONTEXT: 380,000 tokens (manual override)", text)
 			self.assertIn("At your context limit", text)
+			self.assertIn("never hand over earlier", text)
 		self.assertEqual(entry["context_limit"]["tokens"], 380000)
 
 	def transcript(self, name, tokens, prompt=""):

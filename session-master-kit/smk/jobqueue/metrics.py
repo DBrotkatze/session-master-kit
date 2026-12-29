@@ -141,7 +141,8 @@ class Store:
 		"""Keep ROW of MACHINE at the time NOW, and renew the average of the 5 minutes it lies in."""
 		self.db.execute("INSERT OR REPLACE INTO raw VALUES(?,?,?)", (machine, now, json.dumps(row)))
 		start = now - now % BUCKET
-		rows = [r for _, r in self.rows(machine, start, start + BUCKET - 1e-3, "raw")]
+		found = self.db.execute("SELECT data FROM raw WHERE machine=? AND t>=? AND t<? ORDER BY t", (machine, start, start + BUCKET))
+		rows = [json.loads(data) for data, in found.fetchall()]
 		self.db.execute("INSERT OR REPLACE INTO five VALUES(?,?,?)", (machine, start, json.dumps(average(rows))))
 		if now - self.tidied > 3600:
 			self.db.execute("DELETE FROM raw WHERE t < ?", (now - cfg["raw_days"] * 86400,))
@@ -349,7 +350,9 @@ def curves(store, span, now, day_start, points=120):
 		table = "raw" if span == "1h" else "five"
 		bins = [[] for _ in range(points)]
 		jobs = {}
-		for t, r in store.rows(machine, start, now, table):
+		# the five-minute rows are read once: they serve the chart, today and the last 24 hours
+		five = store.rows(machine, min(day_start, now - 86400, start if table == "five" else now), now, "five")
+		for t, r in store.rows(machine, start, now, table) if table == "raw" else [x for x in five if x[0] >= start]:
 			index = min(points - 1, int((t - start) / step))
 			if r.get("ok"):
 				bins[index].append(r)
@@ -368,8 +371,8 @@ def curves(store, span, now, day_start, points=120):
 			return None if value is None else round(value, 3)
 
 		# averages of 5 minutes are wider apart than the steps of 24 hours at most by a little; a short range keeps its gaps
-		today = [r for _, r in store.rows(machine, day_start, now, "five")]
-		day = [r for _, r in store.rows(machine, now - 86400, now, "five")]
+		today = [r for t, r in five if t >= day_start]
+		day = [r for t, r in five if t >= now - 86400]
 		names = {name: d.get("kind", "disk") for b in bins for r in b for name, d in (r.get("disks") or {}).items()}
 		disks = []
 		for name, kind in sorted(names.items()):

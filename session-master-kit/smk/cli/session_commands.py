@@ -1,5 +1,6 @@
 """Handlers of the commands about the master session: claim, status, who, posts and inbox, hooks, keep-awake, demos, file locks, handover, context."""
 import json
+import os
 import sys
 
 from smk.upkeep import backup_index, disk_use
@@ -334,9 +335,30 @@ def cmd_context_tune(name, args):
 	sys.exit(context_tune.context_tune_cmd(args))
 
 
+def _is_master(session_id):
+	"""True when the master claim names session SESSION_ID (the rule of the hint at 75 %)."""
+	lock = master_lock.read_lock() or {}
+	return bool(session_id and lock.get("name") and str(lock.get("session_id") or lock.get("thread_id")) == session_id)
+
+
 def cmd_self_compaction(name, args):
-	"""self-compaction: "on" or "off", the saved setting (the host mod asks before it compacts)."""
-	print("on" if home.P.self_compaction_on(home.P.saved_settings(home.STATE, home.CONFIG)) else "off")
+	"""self-compaction: "on" or "off", the saved setting (the host mod asks before it compacts).
+
+	With --safety-net --session ID (the session which holds the master claim, else "off"): "SECONDS TOKENS", the quiet time after which the session compacts before its prompt cache runs out and
+	the smallest context for that, or "off"."""
+	settings = home.P.saved_settings(home.STATE, home.CONFIG)
+	if "--safety-net" not in args:
+		print("on" if home.P.self_compaction_on(settings) else "off")
+		return
+	sid = args[args.index("--session") + 1] if "--session" in args[:-1] else ""
+	if not _is_master(sid):
+		print("off")
+		return
+	hard = home.P.role_limit("claude", "master", home.CONFIG, settings)["tokens"]
+	wanted, minutes, tokens = home.P.safety_net(settings, hard)
+	test = os.environ.get("SMK_SAFETY_NET_SECONDS", "")	# for tests: a short time
+	seconds = int(test) if test.isdigit() else minutes * 60
+	print("%d %d" % (seconds, tokens) if wanted and home.P.self_compaction_on(settings) else "off")
 
 
 def cmd_self_compact(name, args):

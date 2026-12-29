@@ -97,7 +97,7 @@ def _wait_lease(path, ttl, holder, deadline, me, my_start, stack):
 	n = denied = 0
 	began = time.monotonic()
 	while True:
-		tok = {"pid": me, "lstart": my_start, "token": "%d-%d-%d" % (me, int(time.time() * 1000), n),
+		tok = {"pid": me, "lstart": my_start, "token": "%d-%d-%d-%s" % (me, int(time.time() * 1000), n, os.urandom(4).hex()),
 		       "heartbeat": time.time(), "ttl": ttl, "holder": holder}
 		fd = None
 		if not os.path.exists(path):	# create and write under the guard: nobody reclaims the empty file in between

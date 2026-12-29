@@ -17,10 +17,11 @@ def rows():
 		stamp = (running.PROCS, st.st_mtime_ns, st.st_size, st.st_ino)
 	except OSError:
 		stamp = None
-	if stamp is None or stamp != _procs[0]:
-		_procs[1] = list({e.get("agent"): e for e in running.read_procs() if e.get("kind") == "agent"}.values())
-		_procs[0] = stamp
-	return _procs[1]
+	known, found = _procs
+	if stamp is None or stamp != known:
+		found = list({e.get("agent"): e for e in running.read_procs() if e.get("kind") == "agent"}.values())
+		_procs[:] = stamp, found	# both at once: another thread never pairs these rows with its stamp
+	return found
 
 
 def alive(entry):

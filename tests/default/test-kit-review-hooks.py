@@ -13,7 +13,8 @@ atexit.register(shutil.rmtree, TMP, ignore_errors=True)
 for _name in [n for n in os.environ if n.startswith(("SESSION_MASTER_", "CLAUDE_", "MASTER_", "SMK_AGENT"))]:
 	del os.environ[_name]
 os.environ.update(SESSION_MASTER_STATE_ROOT=os.path.join(TMP, "cache"), SESSION_MASTER_PROJECT_DIR=TMP, SESSION_MASTER_SERVER="off",
-                  SESSION_MASTER_DIR=os.path.join(TMP, "state"), MASTER_NO_CAFFEINE="1", MASTER_NO_STATS="1")
+                  SESSION_MASTER_DIR=os.path.join(TMP, "state"), MASTER_NO_CAFFEINE="1", MASTER_NO_STATS="1",
+                  MASTER_LEDGER_FILE=os.path.join(TMP, "ledger.jsonl"))	# its database stays in the state folder, not in this checkout
 M = tkit.load("master")
 from smk.hooks import before_tool, codex_patch, common, events, main_context, served, stop, write_gate  # noqa: E402
 from smk.session import home, file_locks, master_lock, processes, shell_commands, write_places  # noqa: E402

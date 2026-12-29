@@ -230,7 +230,8 @@ def learn(newdir, result):
 
 
 def _matching(project, ident):
-	found = [k for k in entries(project) if k.startswith(ident)]
+	"""(key, entry) of the one solution whose id begins with IDENT."""
+	found = [(k, e) for k, e in entries(project, prune=False).items() if k.startswith(ident)]
 	if len(found) != 1 or not ident:
 		raise ValueError("%s entries match %r" % (len(found) or "no", ident))
 	return found[0]
@@ -242,18 +243,19 @@ def cli(_name, args):
 	project = (home.asked_project() or "home")
 	try:
 		if args == ["list"]:
-			rows = entries(project)
+			with _locked(project):	# old solutions are removed: not one that a merge writes again just now
+				rows = entries(project)
 			for key, e in sorted(rows.items(), key=lambda x: (x[1]["date"], x[0])):
 				print("%s  %s  %s  %s" % (key[:12], e["date"], e["job"], e["path"]))
 			print("%d remembered solution(s) of project %s" % (len(rows), project))
 		elif len(args) == 2 and args[0] in ("show", "forget"):
-			key = _matching(project, args[1])
 			if args[0] == "forget":
 				with _locked(project):
+					key, _ = _matching(project, args[1])
 					os.remove(os.path.join(folder(project), key + ".json"))
 				print("forgotten: %s" % key[:12])
 				return
-			e = entries(project)[key]
+			key, e = _matching(project, args[1])
 			print("%s  %s  %s  %s" % (key[:12], e["date"], e["job"], e["path"]))
 			for name in ("before", "base", "ours", "theirs", "after", "solution"):
 				print("--- %s" % name)

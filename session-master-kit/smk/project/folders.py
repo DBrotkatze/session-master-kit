@@ -125,6 +125,7 @@ MAKE = True	# False during a dry run: the folders below are used as they are, no
 TEMP = ".smk"	# in a project's top folder, the only place inside its repo for files that are no part of it: hidden from git
 TEMP_FILES, DATABASES = "tmp", "db"	# in TEMP: short files that a kit command deletes at its end, and databases
 AGENTS, MASTER = "agents", "master"	# in TEMP: the work folders of agent jobs, one each, and the master's own files (home project only)
+WAITING = "waiting"	# in TEMP: folders of closed jobs that the clean-up deletes later (smk.upkeep.job_done)
 
 
 def temp_hidden(top):
@@ -148,6 +149,11 @@ def project_db(project):
 def project_agents(project):
 	"""Return the folder of the agent work folders of the project folder PROJECT, TEMP/AGENTS; made and refused like project_temp()."""
 	return _project_folder(project, AGENTS)
+
+
+def project_waiting(project):
+	"""Return the waiting place of the project folder PROJECT, TEMP/WAITING; made and refused like project_temp()."""
+	return _project_folder(project, WAITING)
 
 
 def database_folder(project, fallback):

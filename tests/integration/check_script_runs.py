@@ -69,6 +69,7 @@ def cases():
 
 		def button(self, name, text, *args):
 			Path(F.PROJ, name).write_text(text, encoding="utf-8", newline="\n")
+			Path(F.PROJ, name).chmod(0o755)
 			code, out = F.cli("q-add", "--title", name, "Question %s %d?" % (name, time.monotonic_ns()), "--action", name, name, *args)
 			self.assertEqual(code, 0, out)
 			n = int(out.split("added Q")[1].split(":")[0])

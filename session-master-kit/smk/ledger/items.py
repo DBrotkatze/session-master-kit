@@ -20,9 +20,10 @@ def _index():
 	return hit
 
 
-def _part(heads):
-	"""A state with the records of the items HEADS, the ID marks and the archive marks, in the order of the ledger."""
-	state, index = _index()
+def _part(heads, at=None):
+	"""A state with the records of the items HEADS, the ID marks and the archive marks, in the order of the ledger. AT = the restore
+	(state, keys by item) to take them from; default the present one."""
+	state, index = at or _index()
 	part = revisions.State()
 	part.n, part.next_ids = state.n, state.next_ids
 	rows = sorted(row for head in {*heads, "next", "archive"} for row in index.get(head, ()))
@@ -35,15 +36,15 @@ def events(heads):
 	return records.active(_part(heads))
 
 
-def all_events(heads):
-	"""The facts of the items HEADS, archived ones included."""
-	return records.facts(_part(heads))
+def all_events(heads, at=None):
+	"""The facts of the items HEADS, archived ones included; AT as in _part."""
+	return records.facts(_part(heads, at))
 
 
 def _per_item(prefix, token, summarize):
 	"""{number: summary} of every item of the kind PREFIX. summarize(facts) returns {number: summary} and gets the facts of the changed
 	items only; a summary is kept while the records of its item and TOKEN stay equal."""
-	state, index = _index()
+	state, index = at = _index()	# one restore for all: another process may write in between
 	name = (places.ledger_path(), prefix)
 	old = _KEPT.get(name)
 	old = old[1] if old and old[0] == token else {}
@@ -58,7 +59,7 @@ def _per_item(prefix, token, summarize):
 		else:
 			changed[head] = values
 	if changed:
-		made = summarize(all_events(changed))
+		made = summarize(all_events(changed, at))
 		for head, values in changed.items():
 			new[head] = values, made.get(int(head[1:]))
 	_KEPT[name] = token, new
@@ -83,6 +84,12 @@ def _refs():
 	return _per_item("T", None, _task_refs)
 
 
+def _successors(facts):
+	"""The questions ("Q7") into which FACTS merge a question or which took its place."""
+	return {"Q%d" % int(ev[field]) for ev in facts for event, field in (("merge", "into"), ("superseded", "by"))
+	        if ev["kind"] == "q" and ev.get("event") == event and str(ev.get(field)).isdigit()}
+
+
 def waits_for(n):
 	"""The stored waits (ledger_replay `dependencies`) of the tasks which may wait for question N."""
 	links = merge.stored()	# waits for a merged question are waits for this one
@@ -95,7 +102,11 @@ def waits_for(n):
 	heads.update(x for waits in tasks.values() for x in waits if x[:1] in ("T", "Q") and x[1:].isdigit())
 	from smk.ledger import replay	# here: it needs the host at import, a loader of the dashboard alone has none
 	dependencies = {}
-	replay.ledger_replay("t", events(heads), dependencies=dependencies)
+	found = events(heads)
+	while more := _successors(found) - heads:	# the other questions of these tasks may live on in a later one
+		heads |= more
+		found = events(heads)
+	replay.ledger_replay("t", found, dependencies=dependencies)
 	return dependencies
 
 

@@ -29,7 +29,8 @@ def check_release_version(root, *, update_readme=False):
 	lines = (root / "CHANGELOG.md").read_text(encoding="utf-8").splitlines()
 	headings = (line.rstrip() for line in lines if line.startswith("## "))
 	heading = next(headings, "")
-	if heading == "## Unreleased":
+	pending = re.fullmatch(r"## (\d+)\.(\d+)\.(\d+) - unreleased", heading)
+	if heading == "## Unreleased" or pending and tuple(map(int, pending.groups())) > tuple(map(int, version.split("."))):
 		heading = next(headings, "")
 	if not re.fullmatch(r"## " + re.escape(version) + r" - \d{4}-\d{2}-\d{2}", heading):
 		raise ValueError(f"CHANGELOG.md must start its releases with '## {version} - YYYY-MM-DD'")

@@ -22,6 +22,7 @@ from smk.jobqueue import plan
 from smk.jobqueue import queue_text
 from smk.jobqueue import starts
 from smk.jobqueue import store
+from smk.jobqueue import waiters
 from smk.project import agent_env
 from smk.session import home
 from smk.session import services
@@ -35,7 +36,8 @@ _HASHES = {}	# path -> (size, mtime_ns, ctime_ns, inode, sha)
 def _payload():
 	here = os.path.dirname(os.path.abspath(__file__))
 	parts = []
-	for name in (os.path.join(os.path.dirname(here), "project", "agent_env.py"), os.path.join(here, "sampler.py"), os.path.join(here, "agent.py")):
+	for name in (os.path.join(os.path.dirname(here), "project", "agent_env.py"), os.path.join(here, "sampler.py"), os.path.join(here, "agent_care.py"),
+	             os.path.join(here, "agent.py")):
 		with open(name, encoding="utf-8") as f:
 			parts.append(f.read())
 	return "\n".join(parts).encode("utf-8")
@@ -50,11 +52,16 @@ class Refused(OSError):
 	"""The machine answered that it did not do what was asked."""
 
 
+class NoRoom(ValueError):
+	"""The folder of a job does not fit on the disk of the machine."""
+
+
 class Link:
 	"""One connection to the agent on a machine."""
 
 	def __init__(self, runner, cfg):
 		self.runner, self.timeout, self.proc = runner, cfg["timeout"], None
+		self.cache_days = cfg["cache_days"]
 
 	def open(self):
 		if self.proc and self.proc.poll() is None:
@@ -110,6 +117,11 @@ class Link:
 		finally:
 			guard.cancel()
 
+	def prune(self, seconds, **fields):
+		"""Clean the machine's file cache: age, size (cache_gb of the machine) and, with free_gb, room."""
+		fields.setdefault("days", self.cache_days)
+		return self.call("prune", seconds, cache_gb=self.runner.get("cache_gb"), **fields)
+
 	def upload(self, tree):
 		"""Send what the machine does not have of the folder TREE; return (files, links) for "start"."""
 		files, links, paths = [], [], {}
@@ -140,19 +152,43 @@ class Link:
 					known = _HASHES[full] = stamp + (_sha(full),)
 				files.append([rel, known[4], st.st_mode & 0o777])
 				paths[known[4]] = full
-		for sha in self.call("have", 120, shas=sorted(paths))["missing"]:
-			guard = threading.Timer(600, self.proc.kill)
-			guard.start()
+		have = self.call("have", 120, shas=sorted(paths))
+		try:
+			self.room(have, files, paths)
+			for sha in have["missing"]:
+				guard = threading.Timer(600, self.proc.kill)
+				guard.start()
+				try:
+					with open(paths[sha], "rb") as f:
+						data = f.read()
+					self._send({"op": "blob", "sha": sha, "size": len(data)}, data)
+				finally:
+					guard.cancel()
+			if self.call("have", 600, shas=sorted(paths))["missing"]:
+				_HASHES.clear()
+				raise OSError("the copy is incomplete (a file changed while it was copied)")
+		except (OSError, ValueError):
 			try:
-				with open(paths[sha], "rb") as f:
-					data = f.read()
-				self._send({"op": "blob", "sha": sha, "size": len(data)}, data)
-			finally:
-				guard.cancel()
-		if self.call("have", 600, shas=sorted(paths))["missing"]:
-			_HASHES.clear()
-			raise OSError("the copy is incomplete (a file changed while it was copied)")
+				self.call("have", shas=[])	# no copy is under way: the machine may clean these files again
+			except OSError:
+				pass
+			raise
 		return files, links
+
+	def room(self, have, files, paths):
+		"""NoRoom when what is missing plus the job's own copy would leave less than min_disk_gb free; old cached files go first."""
+		if "free_gb" not in have:
+			return
+		size = {sha: os.path.getsize(full) for sha, full in paths.items()}
+		need = (sum(size[sha] for sha in have["missing"]) + sum(size[row[1]] for row in files)) / 2 ** 30
+		keep = self.runner.get("min_disk_gb", 5)
+		free = have["free_gb"]
+		if free - need >= keep:
+			return
+		if need + keep <= have["total_gb"]:
+			free = self.prune(600, days=36500, free_gb=need + keep)["free_gb"]
+		if free - need < keep:
+			raise NoRoom("the folder needs %.1f GB and %g GB must stay free, the machine has %.1f GB" % (need, keep, free))
 
 	def download(self, run, outs, target, publish=lambda move: move()):
 		"""Copy the files below the paths OUTS of the run's folder into the folder TARGET. All are fetched into private files first;
@@ -205,6 +241,9 @@ class Worker(threading.Thread):
 		self.look = {"ok": False, "error": "not looked at yet"}
 		self.last_ok, self.swept = time.time(), 0.0
 		self.starts = []
+		self.groups = {}	# the processes of the declared groups here at the last look
+		self.told = set()	# (job, declared work) that could not be ended and was told
+		self.short, self.cleaned = False, 0.0	# the disk is below min_disk_gb: told once, cleaned every 5 minutes
 		self.waiting, self.feed, self.sampled = [], None, 0.0	# the metrics: jobs that could run here, the store, the last sample
 
 	def run(self):
@@ -281,12 +320,73 @@ class Worker(threading.Thread):
 					self.follow(job)
 			if time.time() - self.swept > 300:
 				self.sweep()
+			self.make_room(look)
+			try:
+				self.end_left(jobs)
+			except Refused as ex:	# tried again at the next look; the machine still takes jobs
+				print("%s %s: declared work is not ended: %s" % (timefmt.format_local(), self.machine, ex), flush=True)
 			self.look, self.last_ok = look, time.time()
 		except (OSError, ValueError) as ex:
 			self.link.close()
 			self.swept = 0.0	# look for left runs as soon as it answers again
 			self.look = dict(self.look, ok=False, error="%s: %s" % ("refused" if isinstance(ex, Refused) else "not reachable", str(ex)[:300]))
 			self.lose()
+
+	def end_left(self, jobs):
+		"""End the work on this machine that jobs declared and left behind (evicted, cancelled, timed out, lost), never that of an
+		attempt which goes on. The ages count from one moment that the machine told, so a request that arrives late changes nothing."""
+		live = [row for job in jobs if job["state"] not in store.FINAL for row in job.get("started") or () if row[0] == self.machine]
+		left = [(job["id"], row) for job in jobs for row in job.get("end_works") or () if row[0] == self.machine]
+		self.told &= {(number, row[1]) for number, row in left}
+		if not left and not live:
+			self.groups = {}
+			return
+		asked = time.monotonic()
+		now = self.link.call("clock")["now"]
+		here, slack = time.time(), time.monotonic() - asked	# the machine's time was read up to SLACK seconds before HERE
+
+		def ago(stamp):
+			return max(0.0, here - stamp)
+
+		def declaration(row):
+			return "%s@%r" % (row[1][5:], row[2])	# each declaration has its own proof, also of a number declared again
+
+		groups = {declaration(row): ago(row[2]) for row in [*(row for _, row in left), *live] if row[1].startswith("pgid:")}
+		self.groups = self.link.call("watch", groups=groups, seen=self.groups, now=now, slack=slack)["groups"] if groups else {}
+		for number, row in left:
+			# read again: an attempt may have declared the same name meanwhile
+			live = [[r[1], ago(min(r[2], j["started_ts"] or r[2]))] for j in store.load()["jobs"] if j["state"] not in store.FINAL
+			        for r in j.get("started") or () if r[0] == self.machine]
+			answer = self.link.call("end", 120, name=row[1], age=ago(row[2]), ended=ago(row[-1]), live=live, seen=self.groups.get(declaration(row)),
+			                        containers=self.runner.get("containers"), now=now, slack=slack)
+			if answer["left"]:
+				if (number, row[1]) not in self.told:
+					self.told.add((number, row[1]))
+					print("%s %s: the work %s of job %d stays: %s" % (timefmt.format_local(), self.machine, row[1], number, answer["why"]), flush=True)
+				if ago(row[-1]) < 86400:
+					continue
+				_post("job %d has ended, and its work %s on %s could not be ended (%s): look there" % (number, row[1], self.machine, answer["why"]))
+
+			def change(state, number=number, row=row):
+				j = store.job(state, number)
+				if j and row in (j.get("end_works") or ()):
+					j["end_works"].remove(row)
+			store.update(change)
+
+	def make_room(self, look):
+		"""A disk below min_disk_gb: remove the queue's least recently used cached files and tell the master once."""
+		low, free = self.runner.get("min_disk_gb", 5), look.get("disk_free_gb")
+		if self.machine == starts.PLACE or free is None or free >= low:
+			self.short = False
+			return
+		if time.time() - self.cleaned < 300:
+			return
+		self.cleaned = time.time()
+		left = self.link.prune(600, free_gb=low + 5)["free_gb"]
+		if not self.short:
+			_post("%s: disk short, %.1f GB free, %g needed; after cleaning the queue's cache: %.1f GB%s" % (
+				self.machine, free, low, left, "" if left >= low else " - other files fill the disk, it takes no job until they go"))
+		self.short = True
 
 	def profile(self, jobs):
 		"""The stored measure of the machine; taken when missing or a week old, only while the queue runs nothing there."""
@@ -363,6 +463,8 @@ class Worker(threading.Thread):
 				_evicted(j, reason)
 			elif row["state"] == "running":
 				j["state"] = "running"
+				if str(j["why"]).endswith(HELD):
+					j["why"] = None
 				if not j["started_ts"]:
 					j.update(started_ts=time.time(), started_mono=time.monotonic())
 			elif row["state"] == "done":
@@ -418,7 +520,7 @@ class Worker(threading.Thread):
 			if run not in keep:
 				self.link.call("kill", run=run)
 				removed = self.remove(run) and removed
-		self.link.call("prune", 120, days=self.cfg["cache_days"])
+		self.link.prune(120)
 		store.drop_blobs()
 		self.swept = time.time() if removed else 0.0	# one that still ends is removed at the next look
 
@@ -426,7 +528,8 @@ class Worker(threading.Thread):
 		"""What the machine needs to treat JOB as a background job; None for a main job and where there is no cgroup v2."""
 		if job.get("class") != "background" or not self.look.get("cgroup2"):
 			return None
-		return {"mem_gb": job["mem_gb"], "min_free_gb": self.runner.get("min_mem_gb", 1), "containers": self.runner.get("containers")}
+		return {"mem_gb": job["mem_gb"], "min_free_gb": self.runner.get("min_mem_gb", 1), "containers": self.runner.get("containers"),
+		        "hold": store.reservation(job)}
 
 	def start_job(self, job):
 		run, number, sent = job["run"], job["id"], False
@@ -440,6 +543,7 @@ class Worker(threading.Thread):
 
 		try:
 			self.link.open()
+			self.link.prune(120)
 			began = time.monotonic()
 			files, links = self.link.upload(job["tree"]) if job["tree"] else ([], [])
 			copied = {"copy_s": round(time.monotonic() - began, 1), "tree_digest": digest(files, links)} if job["tree"] else {}
@@ -451,6 +555,24 @@ class Worker(threading.Thread):
 			               minutes=job["minutes"], cwd=None if job["tree"] or self.runner.get("ssh") else job["cwd"],
 			               log_cap=int(self.cfg["log_mb"] * 1048576), grace=agent_job.GRACE if "start" in job else 5,
 			               background=self.background(job))
+		except NoRoom as ex:
+			reason = "%s: %s" % (self.machine, ex)
+			(runners, cfg), looks = store.settings(), store.read("machines.json").get("machines") or {}
+
+			def move_on(state, j):
+				"""To another machine that can run it; this one is asked again after a while."""
+				told = self.machine in (j.get("full") or {})
+				full = dict(j.get("full") or {}, **{self.machine: time.time() + plan.FULL_SECONDS})
+				if j["cancel"] or all(m["name"] in full and full[m["name"]] > time.time() or plan.why_never(j, m)
+				                      for m in plan.machines(runners, state, looks, cfg)):
+					store.finish(j, "cancelled" if j["cancel"] else "failed", why=reason)
+					return True
+				j["full"] = full
+				store.requeue(j, reason)
+				return not told
+			if store.update(lambda s: _while_copying(s, number, run, lambda j: move_on(s, j))):
+				_post("job %d does not fit, %s" % (number, reason))
+			return
 		except ValueError as ex:
 			reason = str(ex)
 			store.update(lambda s: _while_copying(s, number, run, lambda j: store.finish(j, "cancelled" if j["cancel"] else "failed", why=reason)))
@@ -594,15 +716,26 @@ def _tell(job):
 
 
 def _waiter_alive(job):
-	w = job.get("waiter")
-	return bool(w and PC.pid_alive(w["pid"]) and PC.lock_process_start(w["pid"]) == w["start"])
+	return bool(job.get("waiter")) and not waiters.abandoned(job, store.log_file(job["id"]))
 
 
 def dispatch(workers, cfg, agents=None):
 	"""Give the waiting jobs that fit to their machines, and to the place of the agent jobs what AGENTS (starts.decide) names."""
 	runners = [w.runner for w in workers.values() if w.machine != starts.PLACE]
 
+	lost = {}	# looked up outside the queue lock: a look at a process can take a moment
+	for j in store.load()["jobs"]:
+		if store.reservation(j) and j["state"] not in store.FINAL and not j["cancel"] and waiters.abandoned(j, store.log_file(j["id"])):
+			lost[j["id"]] = j["waiter"]
+
 	def change(state):
+		for j in state["jobs"]:	# its owner is gone: the place is given back
+			if j["id"] in lost and j.get("waiter") == lost[j["id"]] and j["state"] not in store.FINAL and not j["cancel"]:
+				j["abandoned"] = True
+				if j["state"] == "waiting":
+					store.finish(j, "cancelled")
+				else:
+					j["cancel"] = True
 		for j in state["jobs"]:	# a machine taken out of the list no longer reports
 			if runners and j["state"] in store.ACTIVE and j["machine"] not in workers and "start" not in j:
 				_silent(j, cfg, " (no longer in the machine list)")
@@ -657,6 +790,17 @@ def _agents(starter, enabled):
 		return None
 
 
+def publish(block, own, saved):
+	"""Write what other projects read of the settings BLOCK (OWN = its runners and queue options) when it is not SAVED; return what
+	is written now."""
+	if not own[0]:
+		return saved
+	shared = {"runners": own[0], "queue": own[1], "metrics": store.metrics_settings(block)}
+	if shared != saved:
+		store.write("runners.json", shared)
+	return shared
+
+
 def serve():
 	"""Run until SIGTERM. Return 0, or 3 when a service already runs."""
 	lock = store.lock_service()
@@ -680,18 +824,17 @@ def serve():
 		print("%s %s" % (timefmt.format_local(), store.elsewhere_line(row)), flush=True)
 	workers, last, stamp, saved, starter = {}, -1e9, None, None, agent_job.Starter()
 	while not stop.is_set():
-		runners, extra = store.own_settings()
-		if runners and (runners, extra) != saved:
-			saved = (runners, extra)
-			store.write("runners.json", {"runners": runners, "queue": extra, "metrics": store.metrics_settings()})
-		runners, cfg = store.settings()
+		block = store._machine_config()	# read once: every setting of this look comes from the same text
+		own = store.own_settings(block)
+		saved = publish(block, own, saved)
+		runners, cfg = store.settings(own)
 		try:
 			jobs = store.load()["jobs"]
 		except (OSError, ValueError) as ex:	# a damaged queue file: the next look tries again
 			print("%s %s" % (timefmt.format_local(), ex), flush=True)
 			stop.wait(min(cfg["idle_interval"], 30))
 			continue
-		agents = store.agent_settings()["enabled"] and all(r["name"] != starts.PLACE for r in runners)
+		agents = store.agent_settings(block)["enabled"] and all(r["name"] != starts.PLACE for r in runners)
 		if agents or any("start" in j and j["kind"] == "agent" and j["state"] in store.ACTIVE for j in jobs) and all(r["name"] != starts.PLACE for r in runners):
 			runners = runners + [{"name": starts.PLACE, "local": True}]
 		for name in [n for n, w in workers.items() if w.runner not in runners]:

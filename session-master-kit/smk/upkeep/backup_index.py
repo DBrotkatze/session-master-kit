@@ -155,13 +155,17 @@ def _jetbrains(root, names):
 	if not modules and ".idea" not in names:
 		return None
 	modules += [os.path.join(root, ".idea", n) for n in _listing(os.path.join(root, ".idea")) if n.endswith(".iml")]
+	want = os.path.normcase(os.path.normpath(os.path.join(root, layout.TEMP)))
 	for path in modules:
 		try:
 			with open(path, encoding="utf-8", errors="replace") as f:
-				if re.search(r'<excludeFolder\s+url="[^"]*/%s/?"' % re.escape(layout.TEMP), f.read()):
-					return True
+				urls = re.findall(r'<excludeFolder\s+url="([^"]*)"', f.read())
 		except OSError:
-			pass
+			continue
+		for url in urls:	# both names stand for ROOT, also in a module file of .idea
+			place = re.sub(r"^/(?=[A-Za-z]:)", "", url.removeprefix("file://")).replace("$MODULE_DIR$", root).replace("$PROJECT_DIR$", root)
+			if os.path.normcase(os.path.normpath(place)) == want:
+				return True
 	return False
 
 
@@ -176,8 +180,19 @@ def _sublime(root, names):
 	files = [os.path.join(root, n) for n in names if n.endswith(".sublime-project")]
 	if not files:
 		return None
-	return any(layout.TEMP in (row.get("folder_exclude_patterns") or []) for f in files
-	           for row in _json(f).get("folders") or [] if isinstance(row, dict))
+	top = os.path.realpath(root)
+
+	def excluded(f):
+		"""True when every folder of the project file F that holds ROOT leaves .smk out."""
+		rows = _json(f).get("folders")
+		over = []	# the patterns of these folders
+		for row in rows if isinstance(rows, list) else []:
+			if isinstance(row, dict):
+				place = os.path.realpath(os.path.join(root, str(row.get("path") or "")))
+				if top == place or top.startswith(os.path.join(place, "")):
+					over.append(row.get("folder_exclude_patterns"))
+		return bool(over) and all(isinstance(p, list) and layout.TEMP in p for p in over)
+	return any(excluded(f) for f in files)
 
 
 def _pyright(root, names):

@@ -21,7 +21,8 @@ _VOLATILE = (
 	("a date", re.compile(r"\b20\d\d-\d\d-\d\d\b|\b20\d{6}\b|\b\d{1,2} (?:January|February|March|April|May|June|July|August|September|October|November|December)\b")),
 	("a time", re.compile(r"(?<![\d.:])(?:[01]?\d|2[0-3]):[0-5]\d(?![\d.:])")),
 	("a task number", re.compile(r"(?<![\w-])T\d+\b")),
-	("a work folder", re.compile(r"/agents/[\w.-]+")),
+	# a source file in a folder called agents is no work folder; a folder with such an ending is one
+	("a work folder", re.compile(r"[\\/]agents[\\/](?![\w.-]*\.(?:py|sh|md|js|json|toml|txt|ps1)(?![\w\\/-]|\.[\w-]|#[^\s\\/]*[\\/]))[\w.-]+")),
 )
 ORDER = ("Order: 1. the rules line (\"Read ... first\"), 2. standing instructions and the form of status file and report, "
          "3. then job name, task number, date, work folder and the task.")

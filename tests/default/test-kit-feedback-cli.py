@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import kit as tkit  # noqa: E402  (shared test helper)
@@ -112,6 +113,21 @@ class FeedbackCli(unittest.TestCase):
 		self.assertIn("no verify command configured", o)
 		rc, o, _ = fl("verify", "--open")
 		self.assertEqual(rc, 1)
+
+	def test_2_verify_reads_the_first_name_of_a_line(self):
+		"""Any white space stands behind FAIL; an item which a line only mentions has not failed, and a line of an unknown one fails all."""
+		tool = tkit.load_path("feedback_ledger_lines", tkit.kit_path("feedback-ledger", folder=KIT))
+		names = ["a b.json", "b.json", "c.json"]
+		for line, failed in (("FAIL\tb.json", "b.json"), ("  FAIL  \t c.json: broken", "c.json"), ("FAIL /some dir/a b.json: details", "a b.json"),
+		                     ("FAIL b.json differs from c.json", "b.json"), ("FAIL x.json compared to c.json", None), ("FAIL x.json", None),
+		                     ("FAIL c.json/b.json error", "b.json"), ("FAIL /in,x.json,old/c.json error", "c.json"),
+		                     ("FAIL " + os.path.join(tool.FDIR, "a b.json") + " after c.json", "a b.json"), ("FAIL " + " " * 200000 + "b.json", "b.json"),
+		                     ("FAIL" + " " * 200000 + "x", None), ("FAILED b.json", None), ("FAIL", None)):
+			with self.subTest(line=line):
+				self.assertEqual(tool._failed_files(line, names), {failed} - {None})
+		for folder in ("p.json dir", "p.json,old", "p.json: x"):
+			with mock.patch.object(tool, "FDIR", os.path.join(TMP, folder)):
+				self.assertEqual(tool._failed_files("FAIL %s after b.json" % os.path.join(TMP, folder, "c.json"), names), {"c.json"}, folder)
 
 	def test_3_installed_assign_waive_ack(self):
 		"""installed (with --superseded), assign by target and by file, waive, ack, baseline, waive-before."""

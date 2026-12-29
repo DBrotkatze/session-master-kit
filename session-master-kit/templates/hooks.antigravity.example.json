@@ -17,7 +17,7 @@
         ]
       },
       {
-        "matcher": "run_command",
+        "matcher": "run_command|run_shell_command",
         "hooks": [
           {
             "type": "command",
@@ -59,7 +59,7 @@
         ]
       },
       {
-        "matcher": "run_command|read_file|edit_file|write_file",
+        "matcher": "run_command|run_shell_command|read_file|edit_file|write_file",
         "hooks": [
           {
             "type": "command",

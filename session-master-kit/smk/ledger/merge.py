@@ -4,6 +4,7 @@ import re
 import sys
 from contextvars import ContextVar
 
+from smk.base import choices
 from smk.base.errors import KitError
 from smk.base import timefmt
 from smk.ledger import host
@@ -146,7 +147,7 @@ def _moved_waits(ev, events, links, target):
 	"""The waits which q-add --blocks opened on the merged question, moved to the open one TARGET. A closed one takes no waiting task."""
 	other, open_n = int(ev["id"]), ev["into"]
 	tasks = wait_tasks(events, other)
-	if target["turn"] == "closed" and (tasks or _waited_for(events, {other, *members(links, other)})):
+	if (target["turn"] == "closed" or target["turn"] == "answered" and target.get("info")) and (tasks or _waited_for(events, {other, *members(links, other)})):
 		raise KitError(f"Tasks wait for Q{other} and Q{open_n} is closed: reopen Q{open_n} first, or merge Q{open_n} into Q{other}.")
 	return [{"kind": "t", "id": t, "event": "wait", "action": action, "reason": "question", "q": q, "date": ev["date"]}
 	        for t in tasks for action, q in (("end", other), ("start", open_n))]
@@ -161,7 +162,7 @@ def _asks_choice(events, n, thread):
 			last = ev
 	if not thread["author_wrote"] or thread["approval"] or last is None or last.get("ask") or last.get("default") or not last.get("text"):
 		return True
-	return bool(re.search(r"\([a-z]\)\s*[^()\n;]", re.split(r"\n[ \t]*\n", last["text"].rstrip())[-1]))
+	return bool(choices.BUTTON.search(re.split(r"\n[ \t]*\n", last["text"].rstrip())[-1]))
 
 
 def waiting_choice(thread, asks):
@@ -268,3 +269,16 @@ def split(n, text, title=None, revision=None, *, author=False, project=None):
 			print(f"Q{new} saved. Inbox unavailable: {ex}", file=sys.stderr)
 	print(f"Q{new} split from Q{n}")
 	return new
+
+
+def check_waits_for_information(w):
+	"""No task may wait for a question for information: no answer comes to it."""
+	refs = {int(ref[1:]) for ev in w.wait_changes for ref in ev.get("on") or () if ref.startswith("Q") and ref[1:].isdigit()}
+	if not refs:
+		return
+	from smk.ledger import replay	# imports this module
+	threads = replay.question_threads(w.old)
+	for n in sorted(refs):
+		thread = threads.get(n)
+		if thread and thread.get("info") and thread["turn"] == "answered":
+			raise KitError(f"Q{n} is for information: no answer will come, so no task can wait for it. Ask a question with two real choices.")

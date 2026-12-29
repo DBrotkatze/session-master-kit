@@ -28,6 +28,22 @@ sys.exit(p.returncode)
 """
 
 
+# a container program over a JSON file {name: when it was made, null = not told}
+FAKE_CONTAINERS = """#!%s
+import json, sys, time
+path, args = %r, sys.argv[1:]
+rows = json.load(open(path))
+if args[0] == "ps":
+	print("\\n".join("id-%%s %%s" %% (name, name) for name in rows))
+elif args[0] == "inspect":
+	for number in args[5:]:
+		made = rows[number[3:]] and time.strftime("%%Y-%%m-%%dT%%H:%%M:%%S", time.gmtime(rows[number[3:]])) + ".%%06dZ" %% (rows[number[3:]] %% 1 * 1e6)
+		print(json.dumps(number), json.dumps(made), json.dumps("0001-01-01T00:00:00Z"))
+elif args[0] == "rm":
+	json.dump({n: made for n, made in rows.items() if "id-" + n not in args[2:]}, open(path, "w"))
+"""
+
+
 def load(root):
 	"""The queue modules of the kit below ROOT, on a project of its own."""
 	place = tkit.temp_dir("queue-home-")
@@ -67,7 +83,8 @@ class Env:
 		return path
 
 	def local(self, name, **more):
-		return dict({"name": name, "local": True, "max_load": 1000, "min_mem_gb": 0, "min_disk_gb": 0}, **more)
+		# no limit on what the real machine does meanwhile
+		return dict({"name": name, "local": True, "max_load": 1000, "max_pressure": 1000, "max_disk_pressure": 1000, "min_mem_gb": 0, "min_disk_gb": 0}, **more)
 
 	def remote(self, name, **more):
 		home = self.folder("home-" + name)
@@ -75,6 +92,19 @@ class Env:
 		                 work=os.path.join(home, "work"), **more)
 		del row["local"]
 		return row
+
+	def containers(self, rows=None):
+		"""Set the containers of a fake container program and return its path; without ROWS their names."""
+		path, program = (os.path.join(self.place, name) for name in ("containers.json", "containers"))
+		if rows is None:
+			with open(path) as f:
+				return list(json.load(f))
+		with open(path, "w") as f:
+			json.dump(rows, f)
+		with open(program, "w") as f:
+			f.write(FAKE_CONTAINERS % (sys.executable, path))
+		os.chmod(program, 0o755)
+		return program
 
 	def machines(self, runners, **queue):
 		with open(os.environ["SMK_QUEUE_SETTINGS"], "w") as f:

@@ -235,7 +235,7 @@ q_pat = question("patterns")
 run("q-answer", q_pat, "a")
 run("q-reply", q_pat, "Fine.")
 for i, text in enumerate(("I'll write here when you can try it.", "I will keep this question updated.", "I report here when it is ready.",
-                          "It comes with SMK 9.9.9.", "The demo is being built.", "This question comes back with three buttons.",
+                          "It comes with SMK 9.9.9.", "The demo is being built.", "This question comes back with three choices.",
                           "**Started: two jobs.**", "I will tell you here when it is installed.",
                           "Thank you. I write here when it is in the game.")):
 	ok("WARNING" in run("q-reply", q_pat, "--note", text), "promise: " + text)

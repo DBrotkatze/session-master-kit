@@ -87,6 +87,18 @@ def _read():
 	return PC.state_files().read_json(_record_path(), {}, dict)
 
 
+def _read_to_change():
+	"""The service records for a caller that writes them back; {} only when there are none. A damaged file is kept as a copy first, an
+	unreadable one raises OSError: the restarts and owners in it stay."""
+	sf = PC.state_files()
+	status, recs, why = sf.load_json(_record_path(), dict)
+	if status == "unreadable":
+		raise OSError("%s could not be read (%s); not overwriting it" % (_record_path(), why))
+	if status == "damaged":
+		sf.backup_damaged(_record_path(), why)
+	return recs or {}
+
+
 def _write(recs):
 	"""Replace the service records (caller holds the record lock)."""
 	PC.state_files().write_file(_record_path(), json.dumps(recs, sort_keys=True))
@@ -232,9 +244,11 @@ def _take_one(svc, me, mode):
 	with PC.state_files().locked(_record_path()):	# one take-over at a time: two claims never start two programs
 		if (master_lock.read_lock() or {}).get("fence_token") != me["fence"]:
 			return "left to the newer master"
-		recs = _read()
+		recs = _read_to_change()
 		rec = recs.get(svc.name) if isinstance(recs.get(svc.name), dict) else {}
 		st = svc.check()
+		if (master_lock.read_lock() or {}).get("fence_token") != me["fence"]:	# the check took its time
+			return "left to the newer master"
 		state, pid, owner = st["state"], st.get("pid"), _owner(st, rec)
 		if state == "foreign":
 			return "%s; left alone" % st.get("detail", "served by another project")
@@ -303,7 +317,10 @@ def loop_step(now=None, post=None):
 	out = []
 	try:
 		with PC.state_files().locked(_record_path(), wait=0):
-			recs = _read()
+			try:
+				recs = _read_to_change()
+			except OSError:	# the next round reads it again
+				return []
 			tick = recs.get("_tick") if isinstance(recs.get("_tick"), dict) else {}
 			if 0 <= now - (tick.get("time") or 0) < TICK_SECONDS:
 				return []
@@ -342,6 +359,8 @@ def _heal(svc, recs, me, now):
 		_write(recs)
 		return "stopped %d times within an hour; not restarted again (start it by hand)" % len(tries)
 	if tries and now - max(tries) < BACKOFF_SECONDS[len(tries)]:
+		return None
+	if (master_lock.read_lock() or {}).get("fence_token") != me["fence"]:	# the check can take long: a new master starts its own
 		return None
 	rec.update(restarts=tries + [now], gave_up=None)
 	recs[svc.name] = rec

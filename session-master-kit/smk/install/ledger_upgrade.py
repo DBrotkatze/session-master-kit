@@ -643,7 +643,7 @@ class Upgrade:
 				try:
 					if data is None:
 						path.unlink(missing_ok=True)
-					elif path not in lists or path.read_bytes() != data:
+					elif path not in lists or not path.exists() and path.parent.is_dir() or path.read_bytes() != data:	# no parent: a project that is away
 						state_files.write_file(str(path), data)
 				except OSError as ex:
 					if path not in lists:

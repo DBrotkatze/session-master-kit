@@ -1,4 +1,5 @@
 """Tasks panel version: values which only the clock moves never send the panel again, real changes do. Synthetic panel, no server."""
+import json
 import os
 import shutil
 import subprocess
@@ -47,7 +48,8 @@ class PanelClock(unittest.TestCase):
 		query = {"ids": ["tasks"], **({"known": ["tasks=" + known]} if known else {})}
 		with patch.object(api_reads, "_panel_snapshot", return_value={}), patch.object(api_views, "panel_data", return_value=data), \
 				patch.object(api_core, "encode_json", counting):
-			return api_reads.get_panels({}, query)["panels"]["tasks"], len(encoded)
+			self.answer = api_reads.get_panels({}, query)
+			return self.answer["panels"]["tasks"], len(encoded)
 
 	def test_time_alone_sends_no_panel(self):
 		"""The answer is "unchanged" with the clock values only, and the panel is not encoded for it."""
@@ -65,8 +67,9 @@ class PanelClock(unittest.TestCase):
 		"""A note, a state or a late loop change the version at once; the data sent is whole."""
 		first, _ = self.read(panel(10))
 		for data in (panel(10, note="step 2"), panel(10, state="review")):
-			entry, _ = self.read(data, first["version"])
-			self.assertEqual(entry["data"], data)
+			expected = json.loads(json.dumps(data))
+			self.read(data, first["version"])
+			self.assertEqual(json.loads(self.answer.encode())["panels"]["tasks"]["data"], expected)	# the bytes that are sent
 		late = panel(10)
 		late["task_loop"]["observed"]["late"] = True
 		self.assertIn("data", self.read(late, first["version"])[0])

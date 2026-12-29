@@ -8,6 +8,7 @@ from .line import LineReader
 class GoReader(LineReader):
     """Identify Go declarations in source order."""
     NAME, LABEL = 'go', 'Go'
+    BRACES = True
     EXTENSIONS = ('.go',)
     SYNTAX = Syntax(("//",), (Block("/*", "*/"),), (Quote('"', multiline=True), Quote("'"), Quote('`', multiline=True)))
     PATTERNS = (

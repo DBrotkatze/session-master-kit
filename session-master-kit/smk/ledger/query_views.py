@@ -9,7 +9,7 @@ import re
 import time
 
 from smk.base import timefmt
-from smk.ledger import records
+from smk.ledger import merge, records
 
 VERSION = 1
 
@@ -132,11 +132,13 @@ def _task(number, parts, values, waiting):
 	return row, list(dict.fromkeys(links))
 
 
-def _question(number, parts, values, now):
-	"""(v_questions row, v_question_texts rows as (turn, side, kind, time, text)) of one question."""
+def _question(number, parts, values, now, merged=False):
+	"""(v_questions row, v_question_texts rows as (turn, side, kind, time, text)) of one question. MERGED into another one, it is closed
+	since then."""
 	question = parts.get("") or {}
 	turns = sorted((int(k), v) for k, v in parts.items() if k.isdigit())
-	state = question.get("turn")
+	state = "closed" if merged else question.get("turn")
+	ends = ("close/", "merge/") if merged else ("close/",)
 	to_whom = state if state in ("author", "master") else None
 	asked = answered = since = None
 	waited = 0
@@ -148,15 +150,15 @@ def _question(number, parts, values, now):
 			since = None
 			if turn.get("turn") == "answer":
 				answered = stamp
-		elif turn.get("turn") in ("add", "reopen") or turn.get("ask"):
+		elif not turn.get("no_answer") and (turn.get("turn") in ("add", "reopen") or turn.get("ask")):
 			asked = asked if asked is not None else stamp
 			since = since if since is not None else stamp
 	if since is not None:	# asked and not answered: up to now, or to the close
-		closes = [_epoch(v.get("ts")) for k, v in parts.items() if k.startswith("close/")]
+		closes = [_epoch(v.get("ts")) for k, v in parts.items() if k.startswith("merge/" if merged and question.get("turn") == "author" else "close/")]
 		end = now if state == "author" else max((t for t in closes if t is not None), default=None)
 		waited += max(0, end - since) if end is not None else 0
 	created = _epoch(turns[0][1].get("ts")) if turns else None
-	times = [_epoch(v.get("ts")) for k, v in parts.items() if k.isdigit() or k.startswith("close/")]
+	times = [_epoch(v.get("ts")) for k, v in parts.items() if k.isdigit() or k.startswith(ends)]
 	row = (number, _owner(question), question.get("topic"), question.get("title"),
 	       "open" if to_whom else state, to_whom, _when(created),
 	       _when(max((t for t in times if t is not None), default=None)), _when(asked), _when(answered),
@@ -239,6 +241,7 @@ def rows(values, revision, project=None, roots=(), now=None, waits=None, since=N
 		"""True when rows of the project KEY belong in this database."""
 		return key == project if project is not None else unnamed is not None or key is not None
 
+	merged = merge.recorded(values)
 	out = {name: [] for name in VIEWS}
 	out["v_about"] = [(VERSION, _when(now), revision if since is None else 0, project)]
 	for (kind, number), parts in sorted(items.items()):
@@ -254,7 +257,7 @@ def rows(values, revision, project=None, roots=(), now=None, waits=None, since=N
 				if not other or mine(owner(other[2], other[1])) and (project is None or (other[1], int(other[2])) in items):
 					out["v_task_links"].append((number, row[1], link, target))
 		else:
-			row, texts = _question(number, parts, values, now)
+			row, texts = _question(number, parts, values, now, number in merged)
 			row = (row[0], owner(number, kind), *row[2:])
 			if since is not None:
 				texts = [text for text in texts if since and text[3] and text[3] >= since]

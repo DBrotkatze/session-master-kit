@@ -1,11 +1,12 @@
 """Bounded search arguments shared by the CLI and snapshot workers."""
 import re
 
+from smk.base import search_ops
+
 
 MAX_QUERY_LENGTH = 512
 MAX_LIMIT = 100
-QUERY_OPS = {"code": ("q", "def", "outline", "callers", "callees", "uses", "hier", "show", "refs", "writers", "local"),
-             "docs": ("q", "section", "toc", "tool", "usage", "local")}
+QUERY_OPS = {"code": search_ops.CODE, "docs": search_ops.DOCS}
 
 
 def text(value):

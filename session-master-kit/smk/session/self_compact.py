@@ -6,6 +6,7 @@ A call that fails is one line in <state>/self-compact.log: nothing is repeated.
 """
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -57,9 +58,11 @@ def _ours(folder):
 	return home.under(os.path.realpath(folder), os.path.realpath(home.PROJECT))
 
 
-def record(provider, session_id, link, started):
-	"""Save that the compaction of SESSION_ID since STARTED (epoch) was asked for by the session; LINK is the host's id of it."""
-	row = {"event": "self", "provider": provider, "session_id": session_id, "id": link, "ts": started, "end": time.time()}
+def record(provider, session_id, link, started, event="self"):
+	"""Save that the compaction of SESSION_ID since STARTED (epoch) was asked for by the session; LINK is the host's id of it.
+
+	EVENT "safety-net": made before the prompt cache ran out."""
+	row = {"event": event, "provider": provider, "session_id": session_id, "id": link, "ts": started, "end": time.time()}
 	try:
 		os.makedirs(home.STATE, exist_ok=True)
 		with open(os.path.join(home.STATE, "compactions.jsonl"), "a", encoding="utf-8") as f:
@@ -197,17 +200,23 @@ def command(args):
 	opts, flags = {}, set()
 	it = iter(args)
 	for a in it:
-		if a == "--done":
+		if a in ("--done", "--safety-net"):
 			flags.add(a)
 		else:
 			opts[a] = next(it, "")
 	name, sid = opts.get("--provider"), opts.get("--session")
-	if not name or not sid or set(opts) - {"--provider", "--session", "--tokens", "--failed"}:
-		print("usage: master.py self-compact --provider NAME --session ID [--tokens N | --done | --failed TEXT]", file=sys.stderr)
+	if not name or not sid or set(opts) - {"--provider", "--session", "--tokens", "--failed", "--started"}:
+		print("usage: master.py self-compact --provider NAME --session ID [--tokens N | --done | --failed TEXT | --safety-net --started EPOCH]",
+		      file=sys.stderr)
 		return 2
+	if "--safety-net" in flags:	# the mod compacted before the cache ran out: only the kind is saved
+		started = opts.get("--started", "")
+		record(name, sid, None, int(started) if re.fullmatch("[0-9]{1,12}", started) else time.time(), "safety-net")
+		log("%s %s: compacted before the cache ran out" % (name, sid))
+		return 0
 	if P.get_provider(name).SELF_COMPACT == "extension":
 		tokens = opts.get("--tokens", "")
-		print(json.dumps(extension(name, sid, int(tokens) if tokens.isdigit() else 0,
+		print(json.dumps(extension(name, sid, int(tokens) if re.fullmatch("[0-9]{1,12}", tokens) else 0,
 		                           "--done" in flags, opts.get("--failed"))))
 		return 0
 	return 0 if run(name, sid) else 1

@@ -43,12 +43,17 @@ def decode(raw):
 	return data
 
 
+_KEY_BYTES = 2048
+
+
 def _job(job):
 	"""json.dumps(JOB), from the last time when the job is the same."""
-	number, digest = job.get("id"), hashlib.sha1(marshal.dumps(job, 2)).digest()
+	number, key = job.get("id"), marshal.dumps(job, 2)
+	if len(key) > _KEY_BYTES:	# a large job: its digest, not its bytes, is kept
+		key = ("sha1", hashlib.sha1(key).digest())
 	last = _JOBS.get(number)
-	if not last or last[0] != digest:
-		last = _JOBS[number] = digest, json.dumps(job)
+	if not last or last[0] != key:
+		last = _JOBS[number] = key, json.dumps(job)
 	return last[1]
 
 

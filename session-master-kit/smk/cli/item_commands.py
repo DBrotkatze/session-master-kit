@@ -9,6 +9,7 @@ from smk.base.flat import submod as _submod
 from smk.cli import checks
 from smk.cli import options
 from smk.cli import table
+from smk.cli import text_guard
 
 
 def _message_text(args, literal=()):
@@ -18,6 +19,14 @@ def _message_text(args, literal=()):
 		args.remove("--newlines")
 	text = " ".join([*args, *literal])
 	return text.replace(r"\n", "\n") if expand else text
+
+
+def _flag(args, flag):
+	"""Take the switch FLAG out of ARGS; True when it was there."""
+	found = flag in args
+	while flag in args:
+		args.remove(flag)
+	return found
 
 
 def _check_lengths(*checks):
@@ -30,8 +39,8 @@ def _check_lengths(*checks):
 
 
 _Q_ADD = ("--title", "--board", "--where", "--asked", "--default", "--supersedes", "--topic", "--new-topic", "--approval", "--all-pictures", "--task",
-          "--agent", "--session", "--model", "--source", "--category", "--blocks", "--batch", "--project", "--picture", "--newlines")
-_Q_WRITE = ("--newlines", "--ask", "--default", "--picture", "--project", "--task", "--note", "--replace")
+          "--agent", "--session", "--model", "--source", "--category", "--blocks", "--batch", "--project", "--picture", "--newlines", text_guard.NO_ANSWER, text_guard.SKIP)
+_Q_WRITE = ("--newlines", "--ask", "--default", "--picture", "--project", "--task", "--note", "--replace", text_guard.NO_ANSWER, text_guard.SKIP, text_guard.CLEAR)
 
 
 SCRIPT_ARG_MAX = 300
@@ -96,6 +105,10 @@ def cmd_q_action(name, args):
 	n = checks.item_number(args[0])
 	script_runs.refuse_running(n)
 	_submod("ledger").q_scripts(n, specs[0] if specs else [], script_runs.validate)
+	if specs:
+		from smk.ledger import script_actions
+		if not script_actions.state(_submod("ledger").ledger_events(False), n)[1]:
+			print(f"WARNING: Q{n} is answered or closed: the buttons are not active until it asks again (q-write {n} -- \"TEXT\").")
 
 
 def cmd_q_add(name, args):
@@ -105,6 +118,7 @@ def cmd_q_add(name, args):
 	         '(--title is required; nothing was added)')
 	args, literal = _split_literal(args)
 	actions = _actions(args, _Q_ADD)
+	reason = text_guard.skip_reason(args)
 	pictures = options._picture_args(args, usage)
 	kw = {k: options._opt(args, "--" + k, usage=usage) for k in ("board", "where", "title", "asked", "default", "supersedes", "topic")}
 	if "--approval" in args:
@@ -113,6 +127,7 @@ def cmd_q_add(name, args):
 	if "--all-pictures" in args:
 		args.remove("--all-pictures")
 		kw["all_pictures"] = True
+	no_answer = _flag(args, text_guard.NO_ANSWER)
 	new_topic = "--new-topic" in args
 	if new_topic:
 		args.remove("--new-topic")
@@ -124,6 +139,10 @@ def cmd_q_add(name, args):
 	if not question.strip() or not kw.get("title") or (args and args[0].startswith("-") and not args[0].startswith("- ")):
 		sys.exit(options.missing_args_text(usage, kw.get("title"), words, "question text"))
 	_check_message(question, words)
+	text_guard.refuse_options(question, (*_Q_ADD, "--action", "--end-action"), 'q-add --title T [--action "LABEL" SCRIPT] -- "TEXT"')
+	text_guard.answer_check(question, asks=True, no_answer=no_answer, default=kw.get("default"), actions=bool(actions),
+	                        approval=bool(kw.get("approval")), blocks=bool(pv["blocks"]))
+	skipped = text_guard.button_check(question, adding=bool(actions), reason=reason)
 	if kw.get("supersedes"):
 		try:
 			kw["supersedes"] = int(str(kw["supersedes"]).lstrip("Qq"))
@@ -137,7 +156,10 @@ def cmd_q_add(name, args):
 	        "blocks": _submod("ledger").parse_tasks(pv["blocks"]) if pv["blocks"] else None}
 	kw["pictures"] = pictures
 	_check_lengths(("question title", kw["title"], bounds.QUESTION_TITLE_MAX), ("question text", question, bounds.TEXT_MAX))
-	_submod("ledger").q_add(question, prov=prov, batch=pv["batch"], project=project, scripts=actions, new_topic=new_topic, **{k: v for k, v in kw.items() if v})
+	n = _submod("ledger").q_add(question, prov=prov, batch=pv["batch"], project=project, scripts=actions, new_topic=new_topic, no_answer=no_answer, **{k: v for k, v in kw.items() if v})
+	text_guard.written(n, bool(actions), skipped)
+	if no_answer:
+		_submod("ledger").say_no_answer(n)
 
 
 def cmd_q_picture(name, args):
@@ -155,22 +177,36 @@ def cmd_q_edit(name, args):
 		parser.add_argument("--" + flag, metavar=label)
 	parser.add_argument("--picture", metavar="PATH", action="append", default=[], dest="pictures")
 	parser.add_argument("--add-picture", metavar="PATH", action="append", default=[], dest="add_pictures")
+	parser.add_argument(text_guard.SKIP, metavar="WHY")
 	fields = vars(parser.parse_args(args))
+	reason = fields.pop("no_button_check")
 	if fields.pop("newlines") and fields["text"] is not None:
 		fields["text"] = fields["text"].replace(r"\n", "\n")
 	number = fields.pop("number")
 	if not re.fullmatch(r"[Qq]?[0-9]+", number) or all(value in (None, []) for value in fields.values()):
 		parser.error("provide a question number and at least one field to edit")
-	_submod("ledger").q_edit(checks.item_number(number), **fields)
+	n, skipped = checks.item_number(number), None
+	if reason is not None:
+		reason = text_guard.usable_reason(reason)
+	if fields["text"] is not None or fields["default"] is not None:
+		text_guard.answer_check(fields["text"], n, asks=fields["default"] is not None, default=fields["default"], how="edit")
+	if fields["text"] is not None:
+		skipped = text_guard.button_check(fields["text"], n, reason=reason)
+	_submod("ledger").q_edit(n, **fields)
+	if fields["text"] is not None:
+		text_guard.written(n, skipped=skipped)
 
 
 def cmd_q_chat(name, args):
 	"""q-reply N [--project NAME] [--ask [--default D]] [--picture PATH ...] "RESPONSE"."""
 	n = checks.item_number(args.pop(0))
 	args, literal = _split_literal(args)
+	reason = text_guard.skip_reason(args)
+	clear = text_guard.clear_flag(args, n)
 	tasks = _linked_tasks(args)
+	no_answer = _flag(args, text_guard.NO_ANSWER)
 	if "--note" in args:
-		return _q_note_message(args, literal, n, tasks, {"--ask", "--default", "--picture", "--project"} & set(args))
+		return _q_note_message(args, literal, n, tasks, {"--ask", "--default", "--picture", "--project"} & set(args) or no_answer, reason, clear)
 	pictures = options._picture_args(args, 'usage: master.py q-reply N [--picture PATH ...] "RESPONSE"')
 	for flag in ("--project", "--default"):
 		if checks._opt_value_missing(args, flag, lambda value: not value.startswith("--")):
@@ -180,18 +216,38 @@ def cmd_q_chat(name, args):
 	ask = "--ask" in args
 	if ask:
 		args.remove("--ask")
-	if default is not None and not ask:
+	if default is not None and not ask and not no_answer:
 		sys.exit("--default requires q-reply --ask.")
 	text = _message_text(args, literal)
 	if any(x.startswith("--") for x in args):
 		sys.exit(f"Unknown option for {name}. Use -- before literal text.")
 	_refuse_stray(args, literal)
 	_check_message(text, args + literal)
-	_submod("ledger").chat_write("reply", n, text, project, ask=ask, default=default, pictures=pictures)
+	text_guard.refuse_options(text, text_guard.QUESTION, 'q-reply N [--ask] -- "TEXT"')
+	text_guard.answer_check(text, n, asks=ask, no_answer=no_answer, ask=ask, default=default, clear=clear)
+	text_guard.stays_open(n, "reply", ask=ask, clear=clear)
+	skipped = text_guard.button_check(text, None if clear else n, reason=reason)
+	_submod("ledger").chat_write("reply", n, text, project, ask=ask, default=default, pictures=pictures, no_answer=no_answer, also=_removal(n, clear))
+	_cleared(n, clear)
 	_submod("ledger").after_message(n, text, tasks)
+	text_guard.written(n, clear, skipped)
+	if no_answer:
+		_submod("ledger").say_no_answer(n)
 
 
-def _q_note_message(args, literal, n, tasks, refused):
+def _removal(n, clear):
+	"""The event which removes the buttons of question N, for the write of the message; nothing without CLEAR."""
+	from smk.ledger import script_actions
+	return [script_actions.event(n, [])] if clear else ()
+
+
+def _cleared(n, clear):
+	from smk.ledger import script_actions
+	if clear:
+		script_actions.attached(n, [])
+
+
+def _q_note_message(args, literal, n, tasks, refused, reason=None, clear=False):
 	"""--note: a plain message into question N which leaves its state as it is."""
 	args.remove("--note")
 	text = _message_text(args, literal)
@@ -199,7 +255,12 @@ def _q_note_message(args, literal, n, tasks, refused):
 		sys.exit("usage: master.py q-write N --note [--newlines] [--task N[,N]] [--] \"TEXT\"  (no --ask, --default, --picture, --project or --action)")
 	_refuse_stray(args, literal)
 	_check_message(text, args + literal)
-	_submod("ledger").q_message(n, text, tasks)
+	text_guard.refuse_options(text, text_guard.QUESTION, 'q-write N --note -- "TEXT"')
+	text_guard.stays_open(n, "note", clear=clear)
+	skipped = text_guard.button_check(text, None if clear else n, reason=reason)
+	_submod("ledger").q_message(n, text, tasks, also=_removal(n, clear))
+	_cleared(n, clear)
+	text_guard.written(n, clear, skipped)
 
 
 def _linked_tasks(args):
@@ -224,9 +285,12 @@ def cmd_q_write(name, args):
 	if actions:
 		from smk.session import script_runs
 		script_runs.refuse_running(n)
+	reason = text_guard.skip_reason(args)
+	clear = text_guard.clear_flag(args, n, bool(actions))
 	tasks = _linked_tasks(args)
+	no_answer = _flag(args, text_guard.NO_ANSWER)
 	if "--note" in args:
-		return _q_note_message(args, literal, n, tasks, actions or {"--ask", "--default", "--picture", "--project"} & set(args))
+		return _q_note_message(args, literal, n, tasks, actions or {"--ask", "--default", "--picture", "--project"} & set(args) or no_answer, reason, clear)
 	pictures = options._picture_args(args, usage)
 	for flag in ("--project", "--default"):
 		if checks._opt_value_missing(args, flag, lambda value: not value.startswith("--")):
@@ -241,8 +305,16 @@ def cmd_q_write(name, args):
 		sys.exit(usage)
 	_refuse_stray(args, literal)
 	_check_message(text, args + literal)
-	_submod("ledger").q_write(n, text, ask=ask, default=default, pictures=pictures, project=project, scripts=actions, replace=replace)
+	text_guard.refuse_options(text, text_guard.QUESTION, 'q-write N [--action "LABEL" SCRIPT] -- "TEXT"')
+	text_guard.answer_check(text, n, asks=ask or default is not None, no_answer=no_answer, ask=ask, default=default, how="write",
+	                        actions=bool(actions), clear=clear)
+	text_guard.stays_open(n, "write", ask=ask or default is not None, attaching=bool(actions), clear=clear)
+	skipped = text_guard.button_check(text, None if clear else n, adding=bool(actions), reason=reason)
+	_submod("ledger").q_write(n, text, ask=ask, default=default, pictures=pictures, project=project, scripts=actions, replace=replace, no_answer=no_answer, clear=clear)
 	_submod("ledger").after_message(n, text, tasks)
+	text_guard.written(n, bool(actions) or clear, skipped)
+	if no_answer:
+		_submod("ledger").say_no_answer(n)
 
 
 def cmd_q_merge(name, args):
@@ -260,12 +332,17 @@ def cmd_q_split(name, args):
 	n = checks.item_number(args.pop(0))
 	args, literal = _split_literal(args)
 	title = options._opt(args, "--title")
+	reason = text_guard.skip_reason(args)
 	text = _message_text(args, literal)
 	if not text.strip() or any(x.startswith("--") for x in args):
 		sys.exit(usage)
 	_refuse_stray(args, literal)
 	_check_message(text, args + literal)
-	_submod("ledger").q_split(n, text, title)
+	text_guard.refuse_options(text, (*text_guard.QUESTION, "--title"), 'q-split N [--title T] -- "TEXT"')
+	text_guard.answer_check(text, asks=True)
+	skipped = text_guard.button_check(text, reason=reason)
+	new = _submod("ledger").q_split(n, text, title)
+	text_guard.written(new, skipped=skipped)
 
 
 def cmd_q_similar(name, args):
@@ -402,17 +479,31 @@ def cmd_reopen(name, args):
 	if not args or not args[0].lstrip(k + k.upper()).isdigit():
 		return table.NO_MATCH
 	n = int(args.pop(0).lstrip(k + k.upper()))
+	literal, skip = [], None
+	if k == "q":
+		args, literal = _split_literal(args)
+		skip = text_guard.skip_reason(args)
+	no_answer = k == "q" and _flag(args, text_guard.NO_ANSWER)
 	reason, note = options._opt(args, "--reason"), options._opt(args, "--note")	# 10.2.0
 	pictures = options._picture_args(args, 'usage: master.py q-reopen N [--picture PATH ...] ["DETAILS"]') if k == "q" else []
-	if k == "q" and pictures and not args:
+	if no_answer and not args and not literal:
+		sys.exit('q-reopen --no-answer-needed needs a text: q-reopen N --no-answer-needed -- "TEXT"')
+	if k == "q" and pictures and not args and not literal:
 		_submod("ledger").item_reopen(k, n, reason, note, pictures=pictures)
 		return
-	if k == "q" and args:
+	if k == "q" and (args or literal):
 		default = options._opt(args, "--default")
-		text = _message_text(args)
-		if not args or any(x.startswith("--") for x in args):
+		text = _message_text(args, literal)
+		if not text.strip() or any(x.startswith("--") for x in args):
 			sys.exit('usage: master.py q-reopen N [--default TEXT] [--picture PATH ...] "DETAILS"')
-		_submod("ledger").item_reopen(k, n, reason, note, text=text, default=default, pictures=pictures)
+		_refuse_stray(args, literal)
+		text_guard.refuse_options(text, (*text_guard.QUESTION, "--reason"), 'q-reopen N [--default a] -- "DETAILS"')
+		text_guard.answer_check(text, n, asks=True, no_answer=no_answer, default=default, how="reopen")
+		skipped = text_guard.button_check(text, n, reason=skip)
+		_submod("ledger").item_reopen(k, n, reason, note, text=text, default=default, pictures=pictures, no_answer=no_answer)
+		text_guard.written(n, skipped=skipped)
+		if no_answer:
+			_submod("ledger").say_no_answer(n)
 		return
 	if args:
 		sys.exit(f"usage: master.py {name} N [--reason {'|'.join(_submod('ledger').REWORK_REASONS)}] [--note TEXT]")
@@ -492,6 +583,13 @@ def cmd_q_note(name, args):
 		options.q_note([int(x) for x in re.findall(r"\d+", " ".join(args))])
 
 
+_T_ADD = ("--title", "--source", "--added", "--category", "--batch", "--project", "--only-provider", "--on", "--after", "--question",
+          "--pref-provider", "--pref-model", "--importance", "--est")
+_T_DONE = ("--quiet-questions", "--date", "--outcome", "--superseded-by", "--duplicate-of", "--note", "--checks", "--open", "--kept",
+           "--consolidated", "--auto-size",
+           "--run-id")
+
+
 def cmd_t_add(name, args):
 	"""t-add --title T [options] "TASK": add an open task."""
 	usage = 'usage: master.py t-add --title "short title" [--source S] [--added YYYY-MM-DD] [--category C] [--batch ID] [--project NAME] [--only-provider PROVIDER] [--on DEPENDENCIES | --after DEPENDENCIES] [--est DURATION] [--question N] "task"'
@@ -531,6 +629,7 @@ def cmd_t_add(name, args):
 	elif not args or not title or args[0].startswith("-"):
 		sys.exit(options.missing_args_text(usage, title, args, "task text"))
 	_check_lengths(("title", title, bounds.TITLE_MAX), ("task text", " ".join(args), bounds.TEXT_MAX))
+	text_guard.refuse_options(" ".join(args), _T_ADD, 't-add --title T [options] -- "TEXT"')
 	with progress.command(**settings):
 		_submod("ledger").t_add(" ".join(args), title, source, added, _submod("ledger").check_choice(category, _submod("ledger").T_CATEGORIES, "--category"), batch, project, only_provider, after=after, est=est, question=question)
 
@@ -711,6 +810,16 @@ def cmd_t_status(name, args):
 	_submod("ledger").t_status(checks.item_number(args[0]), " ".join(args[1:]))
 
 
+def _check_run(run_id, numbers):
+	"""Refuse unless RUN_ID is the only registered run of its agent, ended as DONE and has exactly the tasks NUMBERS."""
+	from smk.session import running	# this module also loads without the rest of the kit
+	rows = [e for e in running.read_procs() if e.get("kind") == "agent"]
+	run = next((e for e in rows if run_id and e.get("run_id") == run_id), {})
+	if (run.get("outcome") != "DONE" or sorted(run.get("tasks") or ()) != sorted(numbers)
+	    or sum(e.get("agent") == run.get("agent") for e in rows) != 1):
+		raise KitError("t-done: the agent run %s was replaced, did not end as DONE or has other tasks; nothing closed" % run_id)
+
+
 def cmd_t_done(name, args):
 	"""Close a task, optionally recording the documents consolidated by the master."""
 	if len(args) < 2:
@@ -719,8 +828,7 @@ def cmd_t_done(name, args):
 	if "--" in args:	# 10.8.1: everything after a bare "--" is result text, even if it starts with "-"
 		k = args.index("--")
 		literal, args = args[k + 1:], args[:k]
-	found, args = options._read(args, ("--quiet-questions", "--date", "--outcome", "--superseded-by", "--duplicate-of", "--note", "--checks",
-	                                   "--open", "--kept", "--consolidated"), ("--auto-size",), repeated=("--consolidated",))
+	found, args = options._read(args, tuple(o for o in _T_DONE if o != "--auto-size"), ("--auto-size",), repeated=("--consolidated",))
 	quiet = options._quiet(found.get("--quiet-questions"))
 	auto_size = "--auto-size" in found
 	date, outcome, note_opt = found.get("--date"), found.get("--outcome"), found.get("--note")
@@ -736,12 +844,13 @@ def cmd_t_done(name, args):
 	result_text = " ".join(rest + (literal or [])).strip()
 	if note_opt:
 		result_text = f"{result_text} — {note_opt}".strip(" —") if result_text else note_opt.strip()
+	text_guard.refuse_options(" ".join(rest + (literal or [])), _T_DONE, 't-done N [--outcome O] -- "RESULT"')
 	if not result_text:
 		sys.exit('usage: master.py t-done N "RESULT" [--note TEXT] [--date YYYY-MM-DD] [--auto-size]\n  missing result text')
 	numbers = list(dict.fromkeys(checks.item_number(n) for n in args[0].split(",")))
 	_submod("ledger").t_done(numbers[0] if len(numbers) == 1 else numbers, result_text, date, _submod("ledger").check_choice(outcome, _submod("ledger").T_OUTCOMES, "--outcome"),
 	       _submod("ledger").parse_tasks(sup)[0] if sup else None, _submod("ledger").parse_tasks(dup)[0] if dup else None,
-	       auto_size=auto_size, checks=checked, left=left, kept=kept, consolidated=sources, quiet=quiet)
+	       auto_size=auto_size, checks=checked, left=left, kept=kept, consolidated=sources, quiet=quiet, condition=(lambda: _check_run(found["--run-id"], numbers)) if "--run-id" in found else None)
 
 
 def cmd_t_tokens(name, args):

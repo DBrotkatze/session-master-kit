@@ -428,8 +428,9 @@ def run_due(now, only=None, force=False, owner=None):
 	"""Add the due tasks under the lease. Return (log lines, state changed). ONLY = entry id to run; FORCE ignores the schedule."""
 	entries, warnings = settings()
 	st = _read_state()
+	shown = dict(st.get("warned") or {})
 	lines = ["WARNING: " + w for w in _warn_lines(warnings, st, now)]
-	changed = bool(lines)
+	changed = st["warned"] != shown	# also when a warning is over: it is shown again when its entry breaks again
 	runs = st.setdefault("entries", {})
 	if not isinstance(runs, dict):
 		runs = st["entries"] = {}

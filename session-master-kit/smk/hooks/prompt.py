@@ -20,21 +20,6 @@ def _live_master(data):
 	return lock
 
 
-def _hold_agents(data):
-	"""The word stop in a message of the user to the master holds the agent jobs that wait in the queue."""
-	try:
-		text = data.get("prompt")
-		if not isinstance(text, str) or "stop" not in text.lower() or text.lstrip().startswith("<task-notification") or not _live_master(data):
-			return None
-		from smk.jobqueue import starts, store
-		cfg = store.agent_settings()
-		if cfg["enabled"] and cfg["hold_on_stop"] and starts.STOP.search(text) and starts.hold_all("the word stop in the chat", only_waiting=True):
-			return "queue held: `queue release all`"
-	except Exception:
-		pass
-	return None
-
-
 def _master_model_warning(data):
 	"""Return the current model warning only to the live master issuing this prompt."""
 	try:
@@ -59,7 +44,6 @@ def prompt_hook():
 		return 0
 	extra = [session_start.resume_master(data)]	# before anything that elects a new master
 	extra.append(_master_model_warning(data))
-	extra.append(_hold_agents(data))
 	reasons = common.guard_reasons(data)
 	if reasons and common.first_hook(data, "critical", "prompt-hook"):	# main-context-hook.py carries the same line
 		extra.append(_submod("precompact_guard").critical_text(reasons, "prompt"))

@@ -78,26 +78,33 @@ def _save_usage_rows():
 		pass	# a read-only or full state folder costs only the faster start
 
 
-def _claude_usage_rows(path, fmt=None):
+def _claude_usage_rows(path, fmt=None, st=None):
 	"""Usage rows of a transcript of the USAGE_LINE_FORMATS format FMT (None = the default format), first row per message id. Reads only
-	bytes appended since the last call (complete lines); a shrunk or replaced file is read again from the start.
+	bytes appended since the last call (complete lines); a shrunk or replaced file is read again from the start. ST = os.stat of the
+	file by this request: a file which it shows as read to its end is not asked again.
 	Serialized: the dashboard serves requests on several threads."""
 	with _USAGE_ROWS_LOCK:
+		ent = _USAGE_ROWS_CACHE.get(path) if st else None
+		if ent and (ent["ino"], ent["offset"]) == (st.st_ino, st.st_size):
+			return list(ent["rows"].values())
 		return _claude_usage_rows_locked(path, fmt)
 
 
 _PARSED_EVENTS_CACHE = {}
 
 
-def _parsed_events(path, fmt, parser):
-	"""Parsed transcript events of a format without usage lines, cached per path until its mtime or size changes."""
-	try:
-		st = os.stat(path)
-		key = (st.st_mtime_ns, st.st_size, fmt)
-	except OSError:
-		return parser(path)
+def _parsed_events(path, fmt, parser, st=None):
+	"""Parsed transcript events of a format without usage lines, cached per path until the file, its mtime or its size changes.
+	ST = os.stat of the file by this request: it can prove that nothing changed; before a new parse the file is asked again."""
 	with _USAGE_ROWS_LOCK:
 		hit = _PARSED_EVENTS_CACHE.get(path)
+	if hit and st and hit[0] == (st.st_ino, st.st_mtime_ns, st.st_size, fmt):
+		return hit[1]
+	try:
+		st = os.stat(path)
+		key = (st.st_ino, st.st_mtime_ns, st.st_size, fmt)
+	except OSError:
+		return parser(path)
 	if hit and hit[0] == key:
 		return hit[1]
 	# The hourly chart and agent context share these rows. Only a child launch needs tool arguments.
@@ -117,6 +124,24 @@ def _parsed_events(path, fmt, parser):
 	return events
 
 
+_FORMATS = {}	# transcript path -> ((file, mtime, size), format)
+
+
+def _transcript_format(path, st):
+	"""The format of a transcript; the file is opened for it only when ST (os.stat of it by this request) differs from the last time."""
+	key = (st.st_ino, st.st_mtime_ns, st.st_size)
+	hit = _FORMATS.get(path)
+	if hit and hit[0] == key:
+		return hit[1]
+	fmt = shared.P.detect_transcript_format(path)
+	try:
+		with open(path, "rb"):
+			_FORMATS[path] = (key, fmt)
+	except OSError:	# then it may be the default for a file that could not be read
+		pass
+	return fmt
+
+
 def _evict_usage_rows(current_paths):
 	"""10.8.1: drop cached transcripts that are no longer discovered (deleted/archived), so a long-running dashboard does not grow."""
 	with _USAGE_ROWS_LOCK:
@@ -124,6 +149,8 @@ def _evict_usage_rows(current_paths):
 			_USAGE_ROWS_CACHE.pop(p, None)
 		for p in [p for p in _PARSED_EVENTS_CACHE if p not in current_paths]:
 			_PARSED_EVENTS_CACHE.pop(p, None)
+		for p in [p for p in list(_FORMATS) if p not in current_paths]:
+			_FORMATS.pop(p, None)
 
 
 def _claude_usage_rows_locked(path, fmt=None):
@@ -157,9 +184,9 @@ def _new_lines(f, ent):
 			continue
 		data = b"".join((*rest, chunk[:end + 1]))
 		rest = [chunk[end + 1:]]
-		ent["offset"] += len(data)
-		_USAGE_DISK["dirty"] = True
 		yield from data.splitlines()
+		ent["offset"] += len(data)	# only once the block was taken: a failure in it is read again
+		_USAGE_DISK["dirty"] = True
 
 
 _iso_to_utc_epoch = timefmt.parse_utc

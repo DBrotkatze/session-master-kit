@@ -266,13 +266,23 @@ def _inbox_own(e, lock, me=-1):
 	return lock.get("pid") == (processes.session_pid() if me == -1 else me) and processes.owner_state(lock) == "alive"	# process lookups last
 
 
+def _for_display(e):
+	"""The post E with a text in every field that is shown or grouped by; a damaged post can hold anything there. The stored post stays."""
+	fix = {} if isinstance(e.get("text"), str) else {"text": str(e.get("text", ""))}
+	for field, missing in (("from", "?"), ("to", None), ("project_id", "home")):
+		value = e.get(field)
+		if not isinstance(value, str) and (field in e or field == "from"):
+			fix[field] = str(value) if value else missing
+	if not isinstance(e.get("ts", ""), str):
+		fix["ts"] = str(e["ts"])
+	return dict(e, **fix) if fix else e
+
+
 def inbox_collapse(unread, full=False, lock=None, merge=None):
 	"""T80: (own posts skipped, display lines). Repetitive posts (same text apart from task numbers, from the same sender) fold into one line."""
 	me = -1 if full or not unread else processes.session_pid()	# one process lookup for all posts
 	own = [] if full else [i for i, e in unread if _inbox_own(e, lock, me)]
-	# Normalize malformed text for display only, leaving stored posts intact.
-	rest = [(i, e if isinstance(e.get("text"), str) else dict(e, text=str(e.get("text", ""))))
-	        for i, e in unread if i not in own]
+	rest = [(i, _for_display(e)) for i, e in unread if i not in own]
 	groups = {}
 	for i, e in rest:
 		if "ts" not in e:
@@ -513,7 +523,7 @@ def ack(n):
 		locking.lock_ex(g)
 		owner = master_lock.master_blocks(me, locked=True)
 		if owner:
-			raise KitError(f"BLOCKED (master lock): inbox ack is master-only. Master is {owner}.")
+			raise KitError(f"BLOCKED (master lock): inbox ack is master-only. Master is {owner}. Ask it with master.py post.")
 		posts, cur = read_inbox(locked=True)
 		offset = _offset()
 		cur = max(cur, min(n - offset, len(posts)))	# never over posts above N, also handled ones

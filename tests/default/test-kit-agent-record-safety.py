@@ -84,6 +84,18 @@ class Cleanup(unittest.TestCase):
 			ledger.q_load = lambda: (None, ["Q7 Keep the folder of late-asked-job"], [])
 		self.assertTrue(self.archive("late-asked-job", ask, ledger).exists())
 
+	def test_hold_added_after_the_keep_list_was_read_keeps_folder(self):
+		ledger, reads, real = Ledger(), [], workdirs.keep_jobs
+
+		def read(**kw):
+			found = real(**kw)
+			if not reads:
+				ledger.q_load = lambda: (None, ["Q7 Keep the folder of later-asked-job"], [])
+			reads.append(1)
+			return found
+		with patch.object(workdirs, "keep_jobs", read):
+			self.assertTrue(self.archive("later-asked-job", ledger=ledger).exists())
+
 	def test_short_names_in_open_question_are_kept(self):
 		for job in ("t1-x", "painter"):
 			with self.subTest(job):
@@ -188,7 +200,7 @@ class Queue(unittest.TestCase):
 		locking.write_json(demos.AFTER_Q, [dict(id=1, cmd="synthetic-command", pid=111, lstart="start", cwd=str(cwd))])
 		count = iter(range(polls))
 		with patch.object(demos, "_log"), patch.object(home, "config_changed", return_value=False), patch.object(processes, "alive", return_value=alive), \
-		     patch.object(processes, "proc_start_time", return_value=start), patch.object(PC, "pid_alive", return_value=pid_alive), \
+		     patch.object(PC, "process_start", return_value=start), patch.object(PC, "pid_alive", return_value=pid_alive), \
 		     patch.object(processes, "run_shell", return_value=0) as shell, patch.object(locking, "lock_un"):
 			with contextlib.suppress(StopIteration):
 				demos._watch_queue(None, lambda: next(count), 0, 1)

@@ -36,8 +36,8 @@ def status():
 	print(f"this session pid {me}: {'MASTER' if verified else 'not master'}")
 	print_chats()
 	_submod("maintenance").hook_warning_line()
-	if state == "alive" and listener.state_line():
-		print(listener.state_line())
+	if state == "alive" and (line := listener.state_line()):
+		print(line)
 	if state == "alive":
 		_submod("maintenance").master_model_warning_line(lock)
 	other = _submod("machine_runs").other_masters_line()

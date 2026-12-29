@@ -3,7 +3,6 @@ write that switches that one value of the settings file between "commit" and "re
 import copy
 import hashlib
 import os
-import shutil
 import stat
 import subprocess
 import threading
@@ -33,14 +32,15 @@ def read_repository(folder):
 		return "no repository", ""
 	except OSError:
 		return "not readable", ""
-	git = shutil.which("git")
+	from smk.session import git_commit	# here: it needs the loaded kit, the panel loads without it
+	git = git_commit.git_program()
 	if not git:
 		return "not readable", ""
 	env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
 	env.update(LC_ALL="C", GIT_OPTIONAL_LOCKS="0")
 	try:
-		done = subprocess.run([git, *PC.GIT_SAFE, "-c", "log.showSignature=false", "log", "-1", "--format=%cI"], cwd=folder, env=env, stdin=subprocess.DEVNULL,
-		                      capture_output=True, timeout=GIT_SECONDS, **PC.detach_kwargs())
+		done = git_commit.git(("-c", "log.showSignature=false", "log", "-1", "--format=%cI"), folder, GIT_SECONDS, git, env=env, stdin=subprocess.DEVNULL,
+		                      **PC.detach_kwargs())
 	except (OSError, subprocess.TimeoutExpired):
 		return "not readable", ""
 	date = done.stdout.decode("utf-8", "replace").strip()

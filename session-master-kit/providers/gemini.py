@@ -7,9 +7,11 @@ so test patches on providers/__init__.py still apply.
 import datetime
 import glob
 import json
+import math
 import os
 import re
 import shutil
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -19,6 +21,7 @@ import pathlib
 import urllib.parse
 
 from provider_base import Provider
+from smk.base import once
 from smk.base import reuse
 from smk.base import side_files
 from smk.providers.compact_advice import compact_advice as _compact_advice
@@ -55,6 +58,23 @@ def _prices(today):
 			if key.startswith(("gemini-4", "gemini-helium")):
 				rows[key] = (inp, read, 1.25 * inp, out)
 	return rows
+
+
+_LOG_REQUEST = re.compile(r"<USER_REQUEST>(.*?)(?:</USER_REQUEST>|\Z)", re.S)
+_LOG_JOB = re.compile(r"/agents/([\w.\-]+)/(?:[\w.\-]+/)*[\w\-]*(?:prompt|brief)[\w\-]*\.md")
+
+
+def _log_command(call):
+	"""The command line of a Gemini run_command call ('' for other tools)."""
+	if not isinstance(call, dict) or call.get("name") != "run_command":
+		return ""
+	v = str((call.get("args") or {}).get("CommandLine") or "")
+	if v.startswith('"'):
+		try:
+			v = str(json.loads(v))
+		except ValueError:
+			pass
+	return v
 
 
 class GeminiProvider(Provider):
@@ -452,14 +472,17 @@ class GeminiProvider(Provider):
 			if frac is None and b.get("remaining_pct") is not None:
 				try:
 					frac = float(b["remaining_pct"]) / 100.0
-				except (TypeError, ValueError):
+				except (TypeError, ValueError, OverflowError):
 					frac = None
 			if frac is None:
 				continue
 			try:
-				rem_pct = round(max(0.0, min(100.0, float(frac) * 100.0)), 2)
-			except (TypeError, ValueError):
+				frac = float(frac)
+			except (TypeError, ValueError, OverflowError):
 				continue
+			if not math.isfinite(frac):	# "NaN" is no reading: min and max would turn it into a full allowance
+				continue
+			rem_pct = round(max(0.0, min(100.0, frac * 100.0)), 2)
 			used_pct = round(max(0.0, min(100.0, 100.0 - rem_pct)), 1)
 			win_lbl = str(b.get("window") or b.get("id") or "window").strip()
 			reset_ep = quota._parse_iso_epoch(b.get("reset_time") or b.get("resets_at"))
@@ -646,6 +669,109 @@ class GeminiProvider(Provider):
 				out.append(d)
 		return out
 
+	log_kind = "antigravity"
+
+	def log_line(self, reader, raw, line):
+		"""Entries of one line of a session of this provider (log search)."""
+		h = reader.helpers
+		st = reader.state
+		if st.get("skip"):
+			return
+		if b'"USER_INPUT"' not in raw and b'"PLANNER_RESPONSE"' not in raw and b'"GENERIC"' not in raw:
+			return
+		calls = st.setdefault("calls", [])  # the tool calls which wait for their results, in order
+		if b'"GENERIC"' in raw and not calls:
+			return
+		o = h.load(raw)
+		t, ts, cwd = o.get("type"), o.get("created_at"), st.get("cwd", "")
+		content = str(o.get("content") or "")
+		if t == "GENERIC" and o.get("source") == "MODEL":
+			if o.get("status") == "RUNNING" or not calls:
+				return
+			cmd = calls.pop(0)
+			code = o.get("exit_code")
+			if cmd and (code not in (0, None) or (h.TESTCMD.search(cmd) and h.TESTBAD.search(content[:200000]))):
+				reader.failed(ts, cmd, content.split("Command output:", 1)[-1].replace("\r", ""), cwd, line, code)
+		elif t == "PLANNER_RESPONSE":
+			tools = o.get("tool_calls") or []
+			st["calls"] = [reader.command(_log_command(x), cwd) for x in tools]
+			if content.strip() and (st.get("agent") or not tools):
+				reader.add("agent" if st.get("agent") else "master", ts, content, cwd, line)
+		elif t == "USER_INPUT":
+			m = _LOG_REQUEST.search(content)
+			text = (m.group(1) if m else content).strip()
+			job = h.BRIEF.search(text[:3000]) or _LOG_JOB.search(text[:600])
+			if job:
+				st["agent"] = True
+				reader.take_job(job.group(1), cwd)
+			elif not st.get("agent") and not text.startswith("/"):
+				reader.add("author", ts, h.author_text(text), cwd, line)
+
+	def log_sources(self):
+		"""The transcripts, the full one where both exist."""
+		out = []
+		for brain in self._brain_dirs():
+			for folder in glob.glob(os.path.join(glob.escape(brain), "*", ".system_generated", "logs")):
+				full = os.path.join(folder, "transcript_full.jsonl")
+				path = full if os.path.isfile(full) else os.path.join(folder, "transcript.jsonl")
+				out.append((path, "antigravity"))
+		return out
+
+	def log_session_info(self, path, kept=None):
+		"""Workspace folders, title and sub-agent mark of one conversation, from the app's summary database (read only)."""
+		logs = os.path.dirname(path)
+		conversation = os.path.dirname(os.path.dirname(logs))
+		if os.path.basename(os.path.dirname(logs)) != ".system_generated" or os.path.basename(os.path.dirname(conversation)) != "brain":
+			return None
+		app = os.path.dirname(os.path.dirname(conversation))
+		info = {"folders": [], "title": "", "sub": False, "known": False, "scripted": os.path.basename(app) == "antigravity-cli"}
+		kept = {} if kept is None else kept
+		if app not in kept:
+			kept[app] = self._log_summaries(os.path.join(app, "conversation_summaries.db"))
+		uris, title, parent = kept[app].get(os.path.basename(conversation), (None, None, None))
+		try:
+			uris = json.loads(uris or "[]")
+			if isinstance(uris, list) and isinstance(title or "", str):
+				folders = [folder for uri in uris for folder in self._log_folders(uri)]
+				info.update(known=bool(folders) and all(folders), folders=folders, title=title or "", sub=bool(parent))
+		except (ValueError, TypeError, AttributeError, RecursionError):
+			pass	# a damaged row
+		return info
+
+	@staticmethod
+	def _log_summaries(database):
+		"""{conversation: (its workspaces as JSON, title, parent)}; a damaged row leaves the others readable."""
+		try:
+			with contextlib.closing(sqlite3.connect(pathlib.Path(database).as_uri() + "?mode=ro", uri=True, timeout=5)) as c:
+				c.text_factory = lambda data: data.decode("utf-8", "surrogateescape")
+				return {row[0]: row[1:] for row in c.execute(
+					"select conversation_id, workspace_uris, title, parent_conversation_id from conversation_summaries")}
+		except (sqlite3.Error, ValueError):
+			return {}
+
+	def _log_folders(self, uri):
+		"""The folder which URI names, and the one it names when `?` or `#` begin a part that is no path: both count for the exclusions."""
+		folder = self._uri_folder(uri)
+		plain = re.split("[?#]", uri, maxsplit=1)[0]
+		return [folder] if plain == uri else [folder, self._uri_folder(plain)]
+
+	def _uri_folder(self, uri):
+		"""The folder a file URI names (`file:///c%3A/a%20b` too), as this system writes it; another address stays as it is."""
+		if not isinstance(uri, str):
+			raise ValueError("no address: %r" % (uri,))
+		if uri[:5].lower() != "file:":
+			return uri
+		host, slash, path = uri[7:].partition("/") if uri[5:7] == "//" else ("", "", uri[5:])
+		path = urllib.parse.unquote(slash + path)
+		if self.P.PC.is_windows():
+			drive = re.match(r"/?([A-Za-z]):", path)
+			if drive:
+				path = drive[1].upper() + path[drive.end(1):]
+			elif host and host.lower() != "localhost":
+				path = "//" + host + path
+			path = path.replace("/", "\\")
+		return path
+
 	def native_agent_jobs(self, project_dir, now=None):
 		"""Join recent Antigravity launch results to child logs in the same brain and project."""
 		roots = [os.path.realpath(d) for d in self._brain_dirs() if os.path.isdir(d)]
@@ -763,24 +889,23 @@ class GeminiProvider(Provider):
 		child = result.get("conversationId")
 		if not (isinstance(child, str) and re.fullmatch(r"[0-9a-f-]{8,128}", child)):
 			child = None
-		import urllib.request	# loaded here: a provider loads without the network modules
 		uris = result.get("workspaceUris")
-		spaces = {os.path.realpath(urllib.request.url2pathname(urllib.parse.urlsplit(u).path)) for u in (uris if isinstance(uris, list) else ())
-		          if isinstance(u, str) and u.startswith("file:")}
+		spaces = {os.path.realpath(self._uri_folder(u)) for u in (uris if isinstance(uris, list) else ())
+		          if isinstance(u, str) and u[:5].lower() == "file:"}
 		return child, spaces
 
 	def _subagent_ids(self, path):
 		"""Find subagent conversationIds launched via invoke_subagent in an Antigravity transcript."""
-		return list(reuse.kept(("gemini-subagents", path), reuse.stamp(path), lambda: self._read_subagent_ids(path)))
+		try:
+			return list(reuse.kept(("gemini-subagents", path), reuse.stamp(path), lambda: self._read_subagent_ids(path)))
+		except OSError:	# not kept: the next call reads again
+			return []
 
 	def _read_subagent_ids(self, path):
-		"""The ids _subagent_ids() answers with."""
+		"""The ids _subagent_ids() answers with; OSError when PATH cannot be read."""
 		found = []
-		try:
-			with open(path, encoding="utf-8", errors="replace") as f:
-				text = f.read()
-		except OSError:
-			return found
+		with open(path, encoding="utf-8", errors="replace") as f:
+			text = f.read()
 		# Look for conversationId values returned after invoke_subagent (handles both raw JSON and JSON-escaped strings)
 		for m in re.finditer(r'\\?"conversationId\\?"\s*:\s*\\?"([0-9a-f-]{8,})\\?"', text):
 			cid = m.group(1)
@@ -788,15 +913,21 @@ class GeminiProvider(Provider):
 				found.append(cid)
 		return found
 
+	def _transcripts(self, brain_dirs):
+		"""{conversation id: transcript} of BRAIN_DIRS; the last folder wins."""
+		by_cid = {}
+		for bdir in brain_dirs:
+			for p in glob.glob(os.path.join(bdir, "*", ".system_generated", "logs", "transcript.jsonl")):
+				cid = os.path.basename(os.path.dirname(os.path.dirname(os.path.dirname(p))))
+				by_cid[cid] = p
+		return by_cid
+
 	def discover(self, project_dir):
 		"""Return the Antigravity session records of PROJECT_DIR (same shape as the claude provider's discover)."""
 		sessions = []
 		subagent_cids = set()
-		by_cid = {}
-		for bdir in self._brain_dirs():
-			for p in glob.glob(os.path.join(bdir, "*", ".system_generated", "logs", "transcript.jsonl")):
-				cid = os.path.basename(os.path.dirname(os.path.dirname(os.path.dirname(p))))
-				by_cid[cid] = p
+		brain_dirs = tuple(self._brain_dirs())
+		by_cid = once.shared(("agy-transcripts", brain_dirs), lambda: self._transcripts(brain_dirs))	# the same for every project
 		# Identify subagent transcripts referenced by parent conversations
 		parent_subs = {}
 		for cid, p in by_cid.items():
@@ -815,7 +946,7 @@ class GeminiProvider(Provider):
 			for scid in parent_subs.get(cid, []):
 				files.append((by_cid[scid], "agent:" + scid[:8]))
 			try:
-				mt = os.path.getmtime(p)
+				mt = once.stat(p).st_mtime
 			except OSError:
 				mt = 0
 			sessions.append({"provider": "gemini", "sid": cid, "main_path": p, "mtime": mt, "files": files})
@@ -831,8 +962,7 @@ class GeminiProvider(Provider):
 		"""Antigravity window chats and terminal agy chats: agy holds a lock on presence/<id>.lock while a chat is open, and
 		conversation_summaries.db of the same folder gives title, workspace and state. One-shot runs are left out; sub-agents of an
 		open chat are listed with it. A folder or database that is missing, locked or of another layout gives no rows."""
-		import sqlite3	# loaded here: a provider loads without the database and network modules
-		import urllib.request
+		import sqlite3	# loaded here: a provider loads without the database module
 		home = os.environ.get("GEMINI_HOME") or os.path.join(os.path.expanduser("~"), ".gemini")
 		found = {}
 		for app, host in (("antigravity", "Antigravity window"), ("antigravity-ide", "Antigravity IDE"), ("antigravity-cli", "terminal agy")):
@@ -855,7 +985,7 @@ class GeminiProvider(Provider):
 				try:
 					if parent or nested:
 						continue
-					paths = [urllib.request.url2pathname(urllib.parse.urlsplit(u).path) for u in json.loads(uris)]
+					paths = [self._uri_folder(u) for u in json.loads(uris)]
 					project = next((key for path in paths for key, folder in folders.items() if self.P.cwd_belongs(path, folder)), None)
 					if project is None:
 						continue

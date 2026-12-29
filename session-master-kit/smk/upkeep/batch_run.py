@@ -8,10 +8,13 @@ batch. A change that still has faults after its second repair is taken out. The 
 import contextlib
 import difflib
 import hashlib
+import itertools
 import os
 from pathlib import Path
+import shlex
 import shutil
 
+from smk.agents import reviewers
 from smk.base import flat
 from smk.base.errors import KitError
 from smk.copies import patches
@@ -21,6 +24,7 @@ from smk.project import folders
 from smk.session import home
 from smk.session import processes
 from smk.upkeep import batch
+from smk.agents import review_run
 from smk.upkeep import findings
 
 VERBS = ("run", "test", "review", "fault", "repair", "fixed", "drop", "passed", "install")
@@ -56,7 +60,10 @@ def apply(target, change):
 	C = _copies()
 	try:
 		if change["patch"]:
-			original, result, sources = patches._plan(Path(target), [change["patch"]])
+			data = Path(change["patch"]).read_bytes()	# read once: what is compared is what is applied
+			if change.get("checked") and hashlib.sha256(data).hexdigest() != change["digest"]:
+				return ["%s changed after it was put on the list (`master.py job-patch make %s`, then `batch add`)" % (change["patch"], change["job"])]
+			original, result, sources = patches._plan(Path(target), [change["patch"]], add_lines=True, contents={change["patch"]: data})
 			patches._install(Path(target), original, result, sources)
 			return []
 		info = C.copy_info(change["job"])
@@ -101,7 +108,11 @@ class sparse:
 	def __enter__(self):
 		"""Make the temporary copy and return its folder."""
 		self.dir = folders.temp_folder(self.source, "batch")
-		_put(self.source, self.dir, self.rels)
+		try:
+			_put(self.source, self.dir, self.rels)
+		except BaseException:	# __exit__ does not run then
+			self.__exit__()
+			raise
 		return self.dir
 
 	def __exit__(self, *_):
@@ -125,17 +136,21 @@ def throwaway(source, folder):
 		shutil.rmtree(tmp, ignore_errors=True)
 
 
-def measure(source, change):
-	"""({file: (text before, text after)}, problems) of CHANGE alone on SOURCE."""
+def measure(source, change, under=()):
+	"""({file: (text before, text after)}, problems) of CHANGE alone on SOURCE, or after the changes UNDER that it is made on."""
 	try:
 		rels = files_of(change, source)
+		every = rels + [r for c in under for r in files_of(c, source)]
 	except Exception as ex:	# a copy that is gone, a broken patch: named, not a crash
 		return {}, [str(ex)]
-	with sparse(source, rels) as tmp:
+	with sparse(source, every) as tmp:
+		for earlier in under:
+			apply(tmp, earlier)
+		start = {rel: _read(os.path.join(tmp, rel)) or b"" for rel in rels}
 		problems = apply(tmp, change)
 		if problems:
 			return {}, problems
-		return {rel: (_read(os.path.join(source, rel)) or b"", _read(os.path.join(tmp, rel)) or b"") for rel in rels}, []
+		return {rel: (start[rel], _read(os.path.join(tmp, rel)) or b"") for rel in rels}, []
 
 
 def changed_lines(texts):
@@ -143,9 +158,9 @@ def changed_lines(texts):
 	total = 0
 	for before, after in texts.values():
 		diff = difflib.ndiff(before.decode("utf-8", "replace").splitlines(), after.decode("utf-8", "replace").splitlines()) \
-			if len(before) + len(after) < 200000 else difflib.unified_diff(before.decode("utf-8", "replace").splitlines(),
-			                                                              after.decode("utf-8", "replace").splitlines(), lineterm="", n=0)
-		total += sum(1 for line in diff if line[:1] in "+-" and line[:3] not in ("+++", "---"))
+			if len(before) + len(after) < 200000 else itertools.islice(difflib.unified_diff(	# without its two header lines
+				before.decode("utf-8", "replace").splitlines(), after.decode("utf-8", "replace").splitlines(), lineterm="", n=0), 2, None)
+		total += sum(1 for line in diff if line[:1] in ("+", "-"))
 	return total
 
 
@@ -214,6 +229,11 @@ def _busy(number):
 		other = record.get("busy")
 		if other and processes.owner_state(other) != "dead":
 			raise KitError("batch %s: another batch command is running (pid %s)" % (number, other["pid"]))
+		used = set()
+		for f in record.get("faults", []):	# kits before 15.12.0 could give one number twice
+			if f["id"] in used:
+				f["id"] = _next_fault(record)
+			used.add(f["id"])
 		record["busy"] = {"pid": os.getpid(), "lstart": processes.proc_start_time(os.getpid())}
 	_change(number, take)
 	try:
@@ -232,13 +252,19 @@ def _known(faults, job, place, text):
 	return any(f["open"] and (f["job"], f["place"]) == (job, place) and f["text"] == text for f in faults)
 
 
+def _next_fault(record):
+	"""A fault number that this batch did not use before, also not for a fault which is gone."""
+	record["last_fault"] = max([record.get("last_fault", 0)] + [f["id"] for f in record.get("faults", [])]) + 1
+	return record["last_fault"]
+
+
 def _fault(record, job, place, text, source, finding=None):
 	"""Add a fault; `again` says that the same place of the same change failed before."""
 	faults = record.setdefault("faults", [])
 	if _known(faults, job, place, text):
 		return
 	again = any((f["job"], f["place"]) == (job, place) and f.get("round", 0) < record.get("round", 0) for f in faults)
-	faults.append({"id": len(faults) + 1, "job": job, "place": place, "text": text, "source": source, "open": True,
+	faults.append({"id": _next_fault(record), "job": job, "place": place, "text": text, "source": source, "open": True,
 	               "again": again, "round": record.get("round", 0)})
 	if finding:
 		faults[-1]["finding"] = finding
@@ -265,21 +291,21 @@ def _folder(job):
 
 
 def _commands(record, source):
-	"""The distinct test commands of the changes, each once, in their order."""
+	"""{text: command (one line, or the list of its arguments)} of the distinct test commands of the changes, in their order."""
 	default = _copies()._cfg(source).get("test")
 	specs = [c.get("test") or default for c in record["changes"] if c.get("applied")]
-	return list(dict.fromkeys(s if isinstance(s, str) else " ".join(s) for s in specs if s))
+	return {s if isinstance(s, str) else shlex.join(map(str, s)): s for s in specs if s}
 
 
-def _test(source, folder, command, job):
-	"""Run one test command on a throwaway copy -> (passed, log note)."""
+def _test(source, folder, spec, job):
+	"""Run the test command SPEC on a throwaway copy -> (passed, log note)."""
 	with throwaway(source, folder) as copy:
-		ok, log, tail = _copies().run_tests(copy, _copies().test_argv(command), job)
+		ok, log, tail = _copies().run_tests(copy, _copies().test_argv(spec), job)
 	return ok, "log %s\n%s" % (log, "\n".join(tail) if isinstance(tail, list) else tail)
 
 
-def _culprit(source, joint, record, command):
-	"""The one applied change without which COMMAND passes, else None."""
+def _culprit(source, joint, record, spec):
+	"""The one applied change without which the test command SPEC passes, else None."""
 	applied = [c for c in record["changes"] if c.get("applied")]
 	if len(applied) < 2:
 		return None
@@ -288,7 +314,7 @@ def _culprit(source, joint, record, command):
 		with throwaway(source, source) as tmp:
 			if any([apply(tmp, c) for c in applied if c is not left_out]):
 				continue
-			if _copies().run_tests(tmp, _copies().test_argv(command), "batch-alone")[0]:
+			if _copies().run_tests(tmp, _copies().test_argv(spec), "batch-alone")[0]:
 				found.append(left_out)
 	return found[0] if len(found) == 1 else None
 
@@ -364,9 +390,15 @@ def run(number, again=False):
 				_change(number, put)
 		return test(number)
 	sizes = {}
-	for change in record["changes"]:
-		texts, _ = measure(source, change)
-		sizes[change["job"]] = (changed_lines(texts), list(texts))
+	for i, change in enumerate(record["changes"]):
+		texts, problems = measure(source, change)
+		if problems:	# made on top of earlier changes of the batch?
+			texts, problems = measure(source, change, record["changes"][:i])
+		try:
+			rels = files_of(change, source)	# also of a change that does not fit: these files decide what stays together and what is reset
+		except Exception:	# a copy that is gone, a broken patch: _join names it
+			rels = list(texts)
+		sizes[change["job"]] = (changed_lines(texts), rels)
 	first, rest = split(record["changes"], sizes, batch.setting("max_lines", key))
 	if rest:
 		def move(data):
@@ -386,13 +418,13 @@ def run(number, again=False):
 	found = _join(source, joint, record, rels)
 	while True:
 		results, sha = {}, _sha(job)
-		for command in _commands(record, source):
-			ok, tail = _test(source, joint, command, job)
+		for command, spec in _commands(record, source).items():
+			ok, tail = _test(source, joint, spec, job)
 			results[command] = [ok, sha]
 			print("test %s: %s" % ("passed" if ok else "FAILED", command))
 			if ok:
 				continue
-			bad = _culprit(source, joint, record, command)
+			bad = _culprit(source, joint, record, spec)
 			if bad is None:
 				_fault(found, "?", command, tail, "test")
 				continue
@@ -415,10 +447,10 @@ def test(number, every=False):
 	record = _batch(number, ("joined", "repair", "passed"))
 	source, job = source_of(record["project"]), "batch-" + number
 	joint, sha = _folder(job), _sha(job)
-	for command in _commands(record, source):
+	for command, spec in _commands(record, source).items():
 		if not every and record.get("tests", {}).get(command) == [True, sha]:
 			continue
-		ok, tail = _test(source, joint, command, job)
+		ok, tail = _test(source, joint, spec, job)
 		print("test %s: %s" % ("passed" if ok else "FAILED", command))
 
 		def put(r):
@@ -470,17 +502,26 @@ def fault(number, found):
 
 
 def _take_out(number, record, change, joint, source):
-	"""Remove CHANGE from the joint copy and keep the repairs of the others: a three-way merge per file."""
+	"""Remove CHANGE from the joint copy and keep the repairs of the others: a three-way merge per file. A change that fits only on top of
+	it goes out too -> [(change, what does not fit)] of these."""
 	rels = files_of(change)
 	rest = [c for c in record["changes"] if c.get("applied") and c is not change]
 	every = [r for c in rest for r in files_of(c)] + rels
+	lost = []
 	with sparse(source, every) as base, sparse(source, every) as without:
-		for c in [c for c in record["changes"] if c.get("applied")]:
-			apply(base, c)
+		by_hand = [c["job"] for c in record["changes"] if c.get("applied") and apply(base, c)]	# their text counts as a repair
 		for c in rest:
-			apply(without, c)
-		for rel in rels:
+			problems = apply(without, c)
+			if problems and c["job"] not in by_hand:
+				lost.append((c, problems))
+				rels += files_of(c)
+		for rel in dict.fromkeys(rels):
 			b, o, t = (_read(os.path.join(d, rel)) for d in (base, joint, without))
+			if t is None and o is not None and o != b:
+				kept = Path(home.STATE, "batch-%s" % number, "taken-out", change["job"], *rel.split("/"))
+				kept.parent.mkdir(parents=True, exist_ok=True)
+				kept.write_bytes(o)
+				print("%s goes out with %s although it was edited after the join; the edited file is kept: %s" % (rel, change["job"], kept))
 			if o == b or t is None:
 				_put(without, joint, [rel])
 			elif b is not None and o is not None and b != t:
@@ -488,6 +529,7 @@ def _take_out(number, record, change, joint, source):
 				Path(joint, rel).write_bytes(b"".join(merged))
 				if conflicts:
 					print("conflict in %s after taking out %s: resolve the markers" % (rel, change["job"]))
+	return lost
 
 
 def repair(number):
@@ -496,9 +538,13 @@ def repair(number):
 	key = record["project"]
 	source, joint = source_of(key), _folder("batch-" + number)
 	out = [c for c in record["changes"] if c.get("repairs", 0) >= 2 and any(f["job"] == c["job"] for f in _open(record))]
+	lost = []
 	for change in out:
 		if change.get("applied"):
-			_take_out(number, record, change, joint, source)
+			for other, problems in _take_out(number, record, change, joint, source):
+				print("does not fit without %s: %s" % (change["job"], other["job"]))
+				other["applied"] = False	# to be put in by hand, like a change that did not fit in the join
+				lost += [(other["job"], p) for p in problems]
 		other = _set_aside(key, change, "still faulty after the second repair")
 		print("taken out: %s still fails after two repairs; it is in batch %s now" % (change["job"], other))
 		record["changes"].remove(change)
@@ -506,8 +552,13 @@ def repair(number):
 
 	def take(r):
 		"""Remove the set aside changes and their faults from the batch."""
+		r["last_fault"] = max([r.get("last_fault", 0)] + [f["id"] for f in r.get("faults", [])])	# their numbers are not given again
 		r["changes"] = [c for c in r["changes"] if c["job"] not in gone]
 		r["faults"] = [f for f in r.get("faults", []) if f["job"] not in gone]
+		for job, problem in lost:
+			if job not in gone:
+				next(c for c in r["changes"] if c["job"] == job)["applied"] = False
+				_fault(r, job, "merge", problem, "merge")
 	_change(number, take)
 	_settle(number)
 	if not _open(batch.read()["batches"][number]):
@@ -598,6 +649,10 @@ def passed(number, full=None):
 		if weak:
 			raise KitError('batch passed: the review allows no pass: %s (review again and `batch review %s --done JOB=PLANTED/CAUGHT ...`; '
 			               'a miss that cannot matter: `--accept "JOB=the missed fault | why it is accepted"`)' % ("; ".join(weak), number))
+		alone = "counts" in record and review_run.unproven(number, [c["job"] for c in record["changes"] if c.get("applied")])	# none: recorded by an earlier kit
+		if alone:
+			raise KitError("batch passed: no review job has a verdict for %s which passes (a GATE: FAIL never does). Queue a review agent (not a coder of the batch) with the order "
+			               "of `batch review %s`; its end records the verdict." % (", ".join(alone), number))
 	if full:
 		ok, tail = _test(source, _folder(job), full, job)
 		if not ok:
@@ -623,21 +678,46 @@ def install(number):
 	C = _copies()
 	job, source = "batch-" + number, source_of(record["project"])
 	info = C.copy_info(job)
-	changes = C.scan_changes(info)
-	if _sha(job) != record["passed_sha"]:
-		raise KitError("batch install: files of the joint copy changed after the pass; the batch counts as untested (`batch test %s`)" % number)
-	again = "`batch run %s --again` joins it again on the present project" % number
-	for c in changes:
-		now = _read(os.path.join(source, c["path"]))
-		base = info["manifest"]["files"].get(c["path"])
-		# the base, or already what is to be installed (an install that stopped half-way)
-		if (hashlib.sha256(now).hexdigest() if now is not None else None) not in (base[0] if base else None, c["sha"]):
-			raise KitError("batch install: %s changed in the project since the batch was joined; %s" % (c["path"], again))
 	try:
-		C.apply_actions(source, C.plan_merge(job, info, changes, source)[0])
-	except (C.MergeStop, OSError) as ex:
-		raise KitError("batch install: %s; %s" % (ex, again)) from ex
+		with C.target_lock(source):	# no merge writes the project between the check and the install
+			changes = C.scan_changes(info)	# read once: these very bytes are compared with the pass and planned
+			if "%s:%s" % (info["base"], C.changes_sha(changes)) != record["passed_sha"]:
+				raise KitError("batch install: files of the joint copy changed after the pass; the batch counts as untested (`batch test %s`)" % number)
+			again = "`batch run %s --again` joins it again on the present project" % number
+			for c in changes:
+				now = _read(os.path.join(source, c["path"]))
+				base = info["manifest"]["files"].get(c["path"])
+				# the base, or already what is to be installed (an install that stopped half-way)
+				if (hashlib.sha256(now).hexdigest() if now is not None else None) not in (base[0] if base else None, c["sha"]):
+					raise KitError("batch install: %s changed in the project since the batch was joined; %s" % (c["path"], again))
+			try:
+				actions, state, _ = C.plan_merge(job, info, changes, source)
+				if state == "conflict":
+					raise C.MergeStop("%s changed in the project meanwhile" % ", ".join(a["path"] for a in actions if a.get("conflicts")))
+				C.apply_actions(source, actions)
+			except (C.MergeStop, OSError) as ex:
+				raise KitError("batch install: %s; %s" % (ex, again)) from ex
+	except C.MergeStop as ex:
+		raise KitError("batch install: %s; try again" % ex) from ex
 	_change(number, lambda r: r.update(state="installed"))
+
+
+def _reviewer_options(rest):
+	"""`batch review N --provider P` and `--model M`: refused when that provider may not review, else taken out of REST."""
+	rest, named = list(rest), {}
+	for option in ("--provider", "--model"):
+		if option in rest[:-1]:
+			at = rest.index(option)
+			named[option] = rest[at + 1]
+			del rest[at:at + 2]
+	if named:
+		provider = home.P.canonical_provider(named["--provider"]) if "--provider" in named else home.P.infer_provider_from_model(named["--model"])
+		try:
+			if provider:
+				reviewers.check("review", provider, named.get("--model"))
+		except ValueError as ex:
+			raise KitError("batch review: " + str(ex))
+	return rest
 
 
 def cli(verb, args):
@@ -646,6 +726,8 @@ def cli(verb, args):
 	if not args or not args[0].isdigit():
 		raise KitError(batch.USAGE)
 	number, rest = args[0], args[1:]
+	if verb == "review":
+		rest = _reviewer_options(rest)
 	if verb == "review" and rest == ["--split"]:
 		with _busy_known(number):	# `run --again` must not replace the joint copy meanwhile
 			return batch_review.split(number, _batch(number, ("joined", "repair")))

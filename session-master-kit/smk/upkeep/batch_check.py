@@ -25,6 +25,9 @@ def mutants(rel, before, after):
 	changed = [j for tag, _a, _b, c, d in difflib.SequenceMatcher(None, old, new, autojunk=False).get_opcodes()
 	           if tag in ("replace", "insert") for j in range(c, d)]
 	python = rel.endswith(".py")
+	alike = {}	# line -> its places among the changed lines
+	for i in changed:
+		alike.setdefault(new[i], []).append(i)
 	for i in changed:
 		line = new[i]
 		body = line.strip()
@@ -48,7 +51,8 @@ def mutants(rel, before, after):
 					compile(text, rel, "exec", dont_inherit=True)
 				except (SyntaxError, ValueError):
 					continue
-			ident = hashlib.sha1(("%s\n%s\n%s" % (rel, line, bad)).encode()).hexdigest()[:8]
+			which = "\n%d of %d" % (alike[line].index(i), len(alike[line])) if len(alike[line]) > 1 else ""	# one marked harmless says nothing of the others
+			ident = hashlib.sha1(("%s\n%s\n%s%s" % (rel, line, bad, which)).encode()).hexdigest()[:8]
 			yield ident, i + 1, text, body, bad.strip()
 
 
@@ -76,11 +80,25 @@ def _find(job):
 	return (home.PROJECTS.current() if home.PROJECTS else "home"), {"job": job, "patch": None, "test": None, "tasks": []}
 
 
+def _earlier(job):
+	"""The changes listed before JOB in the newest batch that holds it."""
+	for _number, record in sorted(batch.read()["batches"].items(), key=lambda x: -int(x[0])):
+		jobs = [c["job"] for c in record["changes"]]
+		if job in jobs:
+			return record["changes"][:jobs.index(job)]
+	return []
+
+
 def check(job, out=print):
 	"""Run the check; return the list of survivors as (id, place, original, broken)."""
 	key, change = _find(job)
 	source = batch_run.source_of(key)
 	texts, problems = batch_run.measure(source, change)
+	under = []
+	if problems:	# made on top of earlier changes of its batch?
+		under = _earlier(job)
+		if under:
+			texts, problems = batch_run.measure(source, change, under)
 	if problems:
 		raise KitError("batch check: %s: %s" % (job, "; ".join(problems)))
 	spec = batch.setting("check_test", key)
@@ -89,14 +107,17 @@ def check(job, out=print):
 	limit = time.monotonic() + 60 * batch.setting("check_minutes", key)
 	survivors, tried, reached = [], 0, False
 	with batch_run.throwaway(source, source) as tmp:
+		for earlier in under:
+			batch_run.apply(tmp, earlier)
 		problems = batch_run.apply(tmp, change)
 		if problems:
 			raise KitError("batch check: " + "; ".join(problems))
-		template = spec if isinstance(spec, str) or spec is None else " ".join(spec)
-		commands = [template.replace("{test}", t) if template else '"%s" -I %s' % (sys.executable.replace("\\", "/"), t)
+		template = C.test_argv(spec)	# split first: a test file with a space in its name stays one argument
+		commands = [[part.replace("{test}", t) for part in template] if template else [sys.executable, "-I", t]
 		            for t in covering(tmp, list(texts)) if template or t.endswith(".py")]
 		if not commands:
 			out("batch check %s: no test belongs to %s; nothing is checked" % (job, ", ".join(texts)))
+			batch._update(lambda data: data.setdefault("checks", {}).update({job: "no test belongs to it"}))
 			return [("none", rel, "no test", "") for rel in texts]
 
 		def passes(these):

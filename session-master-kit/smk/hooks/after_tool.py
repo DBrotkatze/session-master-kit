@@ -165,7 +165,8 @@ def _grep_hint(data, tool, tool_input):
 			projects = home.PROJECTS
 			rag = folders.index_folder(home.PROJECT, home.STATE)
 			return paths.indexes(home.PROJECT, home.CONFIG, rag, projects, projects.current() if projects else "home")["code"]
-		search_dir = (home.CONFIG.get("reread_guard") or {}).get("search_dir") or home.KIT_REL
+		configured = (home.CONFIG.get("reread_guard") or {}).get("search_dir")
+		search_dir = PC.posix_path(os.path.join(home.PROJECT, str(configured)) if configured else home.KIT_DIR)
 		return grep_hint.hint(data, tool, tool_input, home.STATE, database, search_dir) or None
 	except Exception:
 		return None

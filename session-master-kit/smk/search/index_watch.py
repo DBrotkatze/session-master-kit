@@ -16,6 +16,9 @@ failing project or a missing or unreadable project folder (its index is kept) do
 project, and an index built from another folder than its key points to now (it is rebuilt by itself, see moved.py).
 A round that is still busy delays the next one; rounds never overlap. Queries keep their own fallback (a quiet index first when
 the last one is older than 15 s) for the time the watcher is not running.
+Trial, off by default: with "index_watch": {"change_reports": true} a round of a "projects" registry leaves out a project below whose
+folder the system reported no change since its last good round (inotify, FSEvents) and only renews the time of its indexes. Every
+project is still indexed every "full_seconds" (60), whatever was reported; `status` says "no change reported".
 The example plugin examples/plugins/rag_index.py starts it on claim, session start and every prompt.
 Project: $SESSION_MASTER_PROJECT_DIR (or a provider's *_PROJECT_DIR), else the folder above `session-master-kit/`, else the cwd.
 State: <state dir>/rag-index-watch.json (pid, every, started, last round, last error, mono = monotonic clock at the last round,
@@ -29,12 +32,15 @@ import json
 import os
 import queue
 import signal
+import sqlite3
 import subprocess
 import sys
 import threading
 import time
+from pathlib import Path
 
 from smk.base.errors import KitError
+from smk.project import folders
 from smk.session import identity
 from smk.search import moved, paths, walked
 from smk.base import platform_compat as PC
@@ -106,6 +112,15 @@ def running(rec):
     return rec["pid"] if state == "alive" else None
 
 
+def agent_run_here():
+    """True when this process is an agent's run which the state folder of the watcher records: the watcher there is shared (T2250)."""
+    run = os.environ.get("SMK_AGENT_RUN")
+    status, rows, _ = PC.state_files().load_json(os.path.join(os.path.dirname(STATE), "procs.json"), list) if run else ("missing", [], "")
+    if status != "ok":  # a record that cannot be read may name it
+        return status != "missing"
+    return any(isinstance(row, dict) and row.get("run_id") == run for row in rows)
+
+
 def log_error(text):
     """Append one error line to the log, trimmed to the last 200 lines; never raises."""
     try:
@@ -136,7 +151,7 @@ class _Batch:
     A child that dies or hangs names nothing more: the round then runs the remaining commands one by one."""
 
     def __init__(self, keys, env):
-        self.child = None
+        self.child, self.keys, self.over = None, set(keys), False
         if keys and not env.get("SESSION_MASTER_SEARCH_COPY"):
             with contextlib.suppress(OSError):
                 self.child = subprocess.Popen([sys.executable, "-I", os.path.join(HERE, "index-watch.py"), "batch", *keys], cwd=ROOT, env=env,
@@ -148,7 +163,7 @@ class _Batch:
 
     def next(self, key):
         """The scripts that succeeded for KEY. Never waits for the end of the pipe: what the child started may still hold it."""
-        if not self.child:
+        if not self.child or self.over or (self.keys and key not in self.keys):  # a key never sent would use up the others' answers
             return []
         end = time.monotonic() + BATCH_SECONDS
         gone = False
@@ -163,6 +178,7 @@ class _Batch:
             if words[:2] == ["done", key]:
                 return words[2:]
         self.child.kill()
+        self.over = True
         return []
 
     def close(self):
@@ -195,45 +211,149 @@ def cmd_batch(a):
         print("done", key, *ok, file=out, flush=True)
 
 
-def one_round(stop, done=None):
+class _Reports:
+    """The projects a round may leave out: the system reported no change since their last good round."""
+
+    def __init__(self, full_seconds):
+        self.full_seconds, self.rows = full_seconds, {}  # key -> {"id": root as watched, "watch", "at": start of the last good round}
+
+    def quiet(self, key, root, dbs, since):
+        """True when the round can leave out the project KEY; its indexes DBS count as fresh then. Asked before the round reads
+        anything, so a change during the round is reported to the next one. DBS = {kind: file}, SINCE = start of the round."""
+        try:
+            real = os.path.realpath(root)
+            found = os.stat(real)
+            mine = (real, found.st_dev, found.st_ino)
+        except OSError:
+            self.drop(key)
+            return False
+        row = self.rows.get(key)
+        if row and row["id"] != mine:
+            self.drop(key)
+            row = None
+        if row is None:  # watched from before the round that reads it all
+            self.rows[key] = {"id": mine, "watch": PC.tree_changes(real, (folders.TEMP, ".git", ".hg", ".svn")), "at": None}
+            return False
+        if row["watch"] is None:
+            return False
+        try:
+            changed = row["watch"].changed(since)
+        except OSError:  # lost reports: a new watch with the next round
+            self.drop(key)
+            return False
+        age = time.monotonic() - row["at"] if row["at"] is not None else None
+        return not changed and age is not None and age < self.full_seconds and _renew(dbs, real)
+
+    def read(self, key, start, good):
+        """The round read the project KEY from START on; GOOD: without an error."""
+        if key in self.rows:
+            self.rows[key]["at"] = start if good else None
+
+    def drop(self, key):
+        row = self.rows.pop(key, None)
+        if row and row["watch"]:
+            row["watch"].close()
+
+
+def _renew(dbs, root):
+    """Give the finished indexes DBS ({kind: file}) of ROOT the time of now, as a round without a change does. False when one is not
+    such an index: then none is written. Each is checked and written in one write transaction."""
+    with contextlib.ExitStack() as stack:
+        try:
+            held = []
+            for kind, db in dbs.items():
+                c = sqlite3.connect(Path(os.path.abspath(db)).as_uri() + "?mode=rw", uri=True, timeout=1)
+                stack.callback(c.close)  # takes back what is not committed
+                c.execute("begin immediate")
+                meta = dict(c.execute("select k, v from meta"))
+                if moved.owner_problem(c, kind) or "schema" in meta or not meta.get("root") or moved.other_folder(meta, root):
+                    return False
+                if c.execute("update meta set v=? where k='last_index'", (str(time.time()),)).rowcount != 1:
+                    return False
+                held.append(c)
+            for c in held:
+                c.commit()
+            return bool(held)
+        except (sqlite3.Error, OSError, TypeError, ValueError):  # also a root that is no path
+            return False
+
+
+def _reports():
+    """The trial of the configuration "index_watch", or None while it is off."""
+    try:
+        cfg = _providers().load_config(ROOT, os.path.join(ROOT, "session-master-kit")).get("index_watch")
+    except Exception:
+        return None
+    if not isinstance(cfg, dict) or cfg.get("change_reports") is not True:
+        return None
+    full = cfg.get("full_seconds", 60)
+    return _Reports(full if type(full) in (int, float) and 0 < full <= 600 else 60)
+
+
+def _left_out(reports, registry, key, begun):
+    """True when the round that began at BEGUN can leave out the project KEY. A project that cannot be asked is read, which reports the error."""
+    try:
+        root = registry.folder(key)
+        return reports.quiet(key, root, paths.indexes(root, registry.search_config(key), registry.rag, registry, key), begun)
+    except Exception:
+        reports.drop(key)
+        return False
+
+
+def one_round(stop, done=None, reports=None):
     """Index home, or every registered project; returns the error text, or "" when all succeeded.
 
-    DONE(key, error, ms) is called after each registered project; it may fill STOP to end the round there."""
+    DONE(key, error, ms) is called after each registered project; it may fill STOP to end the round there. REPORTS (_Reports) names
+    the projects without a change; their time is None."""
     env = dict(os.environ, SMK_SEARCH_NO_METRICS="1", SESSION_MASTER_PROJECT_DIR=ROOT)
     try:
         registry = _providers().project_registry(HERE)
     except Exception as e:
         return "project registry: %s" % e
     errs = []
-    batch = _Batch([k for k in registry.rows if os.path.isdir(registry.folder(k))] if registry and not stop else [], env)
-    for key in list(registry.rows) if registry else [None]:
-        if stop:
-            break
-        t0, mine = time.time(), []
-        if key and not os.path.isdir(registry.folder(key)):
-            mine.append("project folder missing")  # indexing it would empty its index
-        else:
-            ready = batch.next(key) if key else []
-            for s in SCRIPTS:
-                if stop:
-                    break
-                if s in ready:
-                    continue
-                try:
-                    r = subprocess.run([sys.executable, "-I", os.path.join(HERE, s), "index", "--quick", *(["--project", key] if key else [])],
-                                       cwd=ROOT, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=600, **PC.text_kwargs())
-                    if r.returncode:
-                        mine.append("%s exit %d: %s" % (s, r.returncode, (r.stderr or "").strip()[-300:]))
-                except Exception as e:
-                    mine.append("%s: %s" % (s, PC.subprocess_error(e)))
-        if not key:
-            errs += mine
-            continue
-        if mine:
-            errs.append("%s: %s" % (key, "; ".join(mine)))
-        if done and not stop:
-            done(key, "; ".join(mine), int((time.time() - t0) * 1000))
-    batch.close()
+    begun = time.monotonic() if reports else 0.0
+    present = [k for k in registry.rows if os.path.isdir(registry.folder(k))] if registry and not stop else []
+    quiet = {k for k in present if reports and _left_out(reports, registry, k, begun)}
+    for key in set(reports.rows).difference(present) if reports else ():
+        reports.drop(key)
+    batch = _Batch([k for k in present if k not in quiet], env)
+    try:
+        for key in list(registry.rows) if registry else [None]:
+            if stop:
+                break
+            t0, mine = time.time(), []
+            if key in quiet:
+                if done:
+                    done(key, "", None)
+                continue
+            begun = time.monotonic() if reports else 0.0
+            if key and not os.path.isdir(registry.folder(key)):
+                mine.append("project folder missing")  # indexing it would empty its index
+            else:
+                ready = batch.next(key) if key else []
+                for s in SCRIPTS:
+                    if stop:
+                        break
+                    if s in ready:
+                        continue
+                    try:
+                        r = subprocess.run([sys.executable, "-I", os.path.join(HERE, s), "index", "--quick", *(["--project", key] if key else [])],
+                                           cwd=ROOT, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=600, **PC.text_kwargs())
+                        if r.returncode:
+                            mine.append("%s exit %d: %s" % (s, r.returncode, (r.stderr or "").strip()[-300:]))
+                    except Exception as e:
+                        mine.append("%s: %s" % (s, PC.subprocess_error(e)))
+            if not key:
+                errs += mine
+                continue
+            if reports:
+                reports.read(key, begun, not mine and not stop)
+            if mine:
+                errs.append("%s: %s" % (key, "; ".join(mine)))
+            if done and not stop:
+                done(key, "; ".join(mine), int((time.time() - t0) * 1000))
+    finally:
+        batch.close()
     return "; ".join(errs)
 
 
@@ -289,10 +409,11 @@ def cmd_run(a):
         if not current():
             stop.append(1)
 
+    reports = _reports()
     while not stop and current():
         t0 = time.time()
         projects.clear()
-        err = one_round(stop, done)
+        err = one_round(stop, done, reports) if reports else one_round(stop, done)
         if err:
             log_error(err)
         rec.pop("projects", None)
@@ -309,14 +430,17 @@ def cmd_start(a):
     """Serialize starts, including replacement of the exact generation inspected by maintenance."""
     with PC.state_files().locked(STATE):
         rec = read_state()
-        if a.automatic and rec.get("stopped"):
+        if (a.automatic or a.replace_generation) and rec.get("stopped"):  # also when it was stopped after the caller had looked
             raise KitError("index-watch: stopped by operator")
         pid = running(rec)
-        if pid and a.replace_generation and a.replace_generation == rec.get("generation"):
-            _stop(rec, True)
-        elif pid:
+        replace = bool(pid and a.replace_generation and a.replace_generation == rec.get("generation"))
+        if pid and not replace:
             print("index-watch: running pid %s" % pid)
             return
+        if agent_run_here():
+            raise KitError("index-watch: an agent's run does not start the shared watcher; the master's session does (index-watch.py start)")
+        if replace:
+            _stop(rec, True)
         generation = os.urandom(16).hex()
         p = subprocess.Popen([sys.executable, "-I", SCRIPT, "run", "--every", str(a.every), "--generation", generation],
                              cwd=ROOT, env=dict(_providers().service_env(), SESSION_MASTER_PROJECT_DIR=ROOT),
@@ -386,7 +510,8 @@ def cmd_status(a):
     print("index-watch: running pid %s, every %s, last round %s (%s ms)%s" % (
         pid, PC.format_seconds(rec["every"]) if rec.get("every") is not None else "unknown", age, rec.get("last_ms"), ", last error: " + rec["last_error"] if rec.get("last_error") else ""))
     for key, row in (rec.get("projects") or {}).items():
-        print("  %s: %s (%s ms)" % (key, " ".join(row["error"].split()) if row["error"] else "ok", row["ms"]))
+        print("  %s: %s (%s)" % (key, " ".join(row["error"].split()) if row["error"] else "ok",
+                                 "no change reported" if row["ms"] is None else "%s ms" % row["ms"]))
     folder_notes()
 
 

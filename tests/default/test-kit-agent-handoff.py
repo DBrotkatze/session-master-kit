@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import ledger_fixture as lf
@@ -135,13 +136,15 @@ class Hook(Fx):
 		"""The first message allows finishing and lists all points of the status file; the second one asks to stop."""
 		self.assertEqual(self.fire(self.transcript(149000)), "")
 		msg = self.fire(self.transcript(155000))
-		for part in ("CONTEXT CAP:", "155k", "cap 150k", "only a few more steps", "`STATUS: DONE`", "Done (", "Changed files", "Open steps", "Running processes", "`STATUS: HANDOFF`"):
+		for part in ("CONTEXT CAP:", "155k", "cap 150k", "under about 30k tokens", "do not hand over", "`STATUS: DONE`", "Done (", "Changed files", "Decisions taken",
+		             "Read first (file:lines", "Open steps", "Next command", "Running processes", "`STATUS: HANDOFF`"):
 			self.assertIn(part, msg)
 		self.assertNotIn("STOP NOW", msg)
 		self.assertEqual(self.fire(self.transcript(170000)), "")	# once per level
 		strong = self.fire(self.transcript(230000))
 		self.assertIn("STOP NOW", strong)
 		self.assertIn("`STATUS: HANDOFF`", strong)
+		self.assertNotIn("under about 30k", strong)
 		self.assertEqual(self.fire(self.transcript(400000)), "")
 		self.assertIn("CONTEXT CAP:", self.fire(self.transcript(155000, name="a2")))	# another agent gets its own message
 
@@ -241,6 +244,52 @@ class Registry(Fx):
 		rows = lf.facts(os.path.join(self.P, "docs", "ledger.jsonl"))
 		self.assertEqual(sum(r.get("tokens") or 0 for r in rows if isinstance(r.get("tokens"), int)), 300000, rows)
 
+	def successor_closes(self, job, *extra, note=None):
+		"""Register JOB after a handoff; agent-done, status-all and procs ask for no successor."""
+		self.end("STATUS: HANDOFF")
+		self.assertRegex(self.m("status-all"), r"(?m)^%s HANDOFF" % JOB)
+		self.m("brief", job, "--task", "1", "--kind", "code", "--model", "mid", *extra)
+		with open(os.path.join(self.state, "procs.json"), encoding="utf-8") as f:
+			name = json.load(f)[-1]["agent"]
+		out = self.m("agent-done", JOB, "--tokens", "1000", *(("--note", note % name) if note else ()))
+		self.assertIn("continued by " + name, out)
+		self.assertNotIn("start its successor", out)
+		listed = self.m("status-all")
+		self.assertNotRegex(listed, r"(?m)^%s HANDOFF" % JOB)
+		self.assertNotIn("brief %s --continue" % JOB, listed + self.m("procs"))
+
+	def test_successor_by_name(self):
+		"""The job name plus a number."""
+		self.successor_closes("t1-job2")
+
+	def test_what_does_not_continue_a_handoff(self):
+		"""A successor by name that was cancelled or failed, also when archived, and a job that ran beside this one."""
+		self.successor_closes("t1-job2")
+		procs = os.path.join(self.state, "procs.json")
+		with open(procs, encoding="utf-8") as f:
+			before = json.load(f)
+		self.assertEqual(before[-1]["agent"][:7], "t1-job2")
+		own = os.path.join(self.P, before[-1]["status"])
+		late = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time() + 3600))
+		for name, last, fields, ended, goes_on in (("lives", "- step", {}, None, True), ("cancelled", "STATUS: CANCELLED", {}, None, False),
+		                                    ("failed, archived", "STATUS: FAILED no", {"archived": True}, None, False),
+		                                    ("done, archived", "STATUS: DONE", {"archived": True}, None, True), ("beside it", "- step", {}, late, False)):
+			with self.subTest(name):
+				rows = [dict(e, **(fields if e is before[-1] else {"worker_exit": ended} if ended else {})) for e in before]
+				with open(procs, "w", encoding="utf-8") as f:
+					json.dump(rows, f)
+				with open(own, "w", encoding="utf-8") as f:
+					f.write("# job\n" + last + "\n")
+				self.assertEqual("brief %s --continue" % JOB in self.m("status-all"), not goes_on, name)
+
+	def test_successor_by_continues(self):
+		"""Another name, briefed with --continues."""
+		self.successor_closes("other-job", "--continues", JOB)
+
+	def test_successor_by_note(self):
+		"""Another name, told by the closing note."""
+		self.successor_closes("noted-job", note="continued by %s")
+
 	def test_continue_brief(self):
 		"""The successor's brief: same job, status file, work folder, tasks, model and kinds; the state is RUNNING again."""
 		before = self.entry()
@@ -250,7 +299,8 @@ class Registry(Fx):
 		self.assertEqual(len(briefs), 1, briefs)
 		with open(briefs[0], encoding="utf-8") as f:
 			text = f.read()
-		for part in (JOB, "docs/agent-status/%s.md" % JOB, "T1", "rules --kind code", "STATUS: HANDOFF", before["work_dir"], "MODEL:"):
+		for part in (JOB, "docs/agent-status/%s.md" % JOB, "T1", "rules --kind code", "STATUS: HANDOFF", before["work_dir"], "MODEL:",
+		             "Read first ONLY", "Next command", "never earlier"):
 			self.assertIn(part, text)
 		self.assertNotRegex(text, r"\{[a-z_]+\}")
 		self.assertLess(len(text), 5000)

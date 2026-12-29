@@ -8,7 +8,7 @@
 ![Platforms: macOS, Linux, Windows](https://img.shields.io/badge/platforms-macOS%20%7C%20Linux%20%7C%20Windows-64748b)
 [![Licence: MIT](https://img.shields.io/badge/licence-MIT-4f46e5)](LICENSE)
 
-**Version 15.11.0** · [Technical Report (arXiv)](https://arxiv.org/abs/2612.39690) · [Quick start](#quick-start) · [Handoff](#what-happens-on-handoff) · [Dashboard](#dashboard) · [Providers](#supported-agents) · [Privacy](#data-privacy-and-limits) · [Engineering](#engineering) · [Manual](INSTRUCTIONS.md)
+**Version 15.12.0** · [Technical Report (arXiv)](https://arxiv.org/abs/2612.39690) · [Quick start](#quick-start) · [Handoff](#what-happens-on-handoff) · [Dashboard](#dashboard) · [Providers](#supported-agents) · [Privacy](#data-privacy-and-limits) · [Engineering](#engineering) · [Manual](INSTRUCTIONS.md)
 
 </div>
 
@@ -35,7 +35,7 @@ git clone https://github.com/lsliwko/session-master-kit.git
 python3 -I session-master-kit/session-master-kit/installer.py setup /path/to/project
 ```
 
-**2. Add your rules.** Switch to the target project, copy `session-master-kit/templates/hard-rules.md` to `docs/hard-rules.md`, and fill in your constraints. Paste the [agent rules](INSTRUCTIONS.md#project-rules-to-paste) into `AGENTS.md` or `CLAUDE.md`, and add the [session start lines](INSTRUCTIONS.md#session-start) to your start instructions.
+**2. Add your rules.** Switch to the target project, fill in your constraints at the end of `docs/hard-rules.md` (the install creates it from `session-master-kit/templates/starter/docs/hard-rules.md`; a file of yours is kept). Paste the [agent rules](INSTRUCTIONS.md#project-rules-to-paste) into `AGENTS.md` or `CLAUDE.md`, and add the [session start lines](INSTRUCTIONS.md#session-start) to your start instructions.
 
 <details>
 <summary><b>Other ways to install</b> (global command, manual install, configuration, search)</summary>
