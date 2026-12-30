@@ -13,7 +13,6 @@ Items (`master.py optimize --list` shows state, effect, reason and undo of each)
   fast-copies all systems   report only: whether agent copies can be copy-on-write clones (copies.fast_copies).
   disk        all systems   warning when a volume of the project, copies or state folder is under disk_warn_pct or disk_warn_gb free,
                             with the kit's own largest removable folders.
-  sweep       all systems   the existing clean-up of finished agents' folders (work_sweep), started in the background when due.
 Dropped, because no per-folder marker could be proven to work: Spotlight on macOS (on macOS 26 `.metadata_never_index` in an ordinary
 folder is ignored and only a name ending in `.noindex` works, which would mean renaming the folder) and indexers on Linux.
 
@@ -31,7 +30,7 @@ import time
 
 M = globals().get("M")	# injected by master._submod()
 
-ITEMS = ("cache-tag", "time-machine", "no-index", "fast-copies", "disk", "sweep")
+ITEMS = ("cache-tag", "time-machine", "no-index", "fast-copies", "disk")
 FOLDER_ITEMS = ("cache-tag", "time-machine", "no-index")
 SLOW_ITEMS = ("time-machine",)	# run an external command (about a second): done by the detached child, not inside the session start
 DEFAULTS = {"enabled": None, "disabled": [], "disk_warn_pct": 10.0, "disk_warn_gb": 20.0}
@@ -55,8 +54,6 @@ INFO = {
 	                "nothing is changed", ("darwin", "linux", "win32")),
 	"disk": ("warn when a volume is nearly full and name the kit's largest removable folders",
 	         "a full disk stops builds and agents halfway", "nothing is changed", ("darwin", "linux", "win32")),
-	"sweep": ("run the clean-up of finished agents' folders in the background when it is due", "frees the space before the warning",
-	          "nothing is changed (runs only with work_sweep.enabled)", ("darwin", "linux", "win32")),
 }
 OWNER_ONLY = ("Antivirus or Defender exclusions for the work folders speed up builds, but they lower protection: the kit never sets "
               "them; the owner can add the folders by hand.")
@@ -435,35 +432,13 @@ def disk_warnings(ctx, scan=False):
 	return lines
 
 
-def _sweep_due(ctx):
-	"""True when the periodic clean-up is due and enabled."""
-	try:
-		ws = M._submod("work_sweep")
-		conf = ws.settings()
-		last = float((M._read_state_json(ws._state_path(), dict)).get("last") or 0)
-		return conf["enabled"] and (ctx.now - last >= conf["interval_hours"] * 3600 or ws.pending())
-	except Exception:
-		return False
-
-
-def run_sweep(ctx):
-	"""Run the existing clean-up when due (master only); return its log line or None."""
-	if not _sweep_due(ctx) or M.master_blocks(M.session_pid()):
-		return None
-	return M._submod("work_sweep").loop_step(ctx.now)
-
-
 def apply_all(ctx, dry=False, background=False):
-	"""Run every enabled item. BACKGROUND runs the slow ones (disk scan, sweep). Return (lines, changed)."""
+	"""Run every enabled item. BACKGROUND runs the disk scan. Return (lines, changed)."""
 	lines, changed = run_folder_items(ctx, targets(), dry)
 	if "fast-copies" not in ctx.conf["disabled"] and not background:
 		lines.append(fast_copies_line())
 	if "disk" not in ctx.conf["disabled"]:
 		lines += disk_warnings(ctx, scan=background or dry)
-	if "sweep" not in ctx.conf["disabled"] and (background or dry) and not dry:
-		line = run_sweep(ctx)
-		if line:
-			lines.append(line)
 	return lines, changed
 
 
@@ -504,8 +479,7 @@ def session_line(now=None, backend=None):
 		lines += pending
 		if "disk" not in conf["disabled"]:
 			lines += disk_warnings(ctx)
-		wanted = ctx.deferred or ("sweep" not in conf["disabled"] and _sweep_due(ctx))
-		spawn = bool(wanted and not st.get("child") and backend is None)
+		spawn = bool(ctx.deferred and not st.get("child") and backend is None)
 		if spawn:
 			st["child"] = ctx.now
 		elif st.get("child") and ctx.now - st["child"] > 3600:

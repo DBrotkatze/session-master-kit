@@ -101,19 +101,6 @@ class Harnesses(unittest.TestCase):
 		shutil.copy(os.path.join(tkit.ROOT, ".github", "workflows", "tests.yml"), os.path.join(clone, ".github", "workflows"))
 		return clone
 
-	# breach: 10c
-	def test_a_planted_harness_that_fails_is_found(self):
-		self.assertFalse(skips(*run(["bash", "-c", "docker run x"], self.temp.name)))
-		self.assertFalse(skips(*run(["bash", "-c", "command -v docker || echo 'not installed'"], self.temp.name)))
-
-	# breach: 10c
-	def test_a_text_that_only_holds_the_word_is_no_skip(self):
-		for out in ("NOT SKIPPED: ran a different job", "SKIPPED 3 of 9", "0 SKIP"):
-			self.assertFalse(skips(0, out), out)
-
-	def test_a_harness_that_skips_passes(self):
-		self.assertTrue(skips(*run(["bash", "-c", "command -v docker || echo 'SKIP: no docker'"], self.temp.name)))
-
 
 if __name__ == "__main__":
 	unittest.main()

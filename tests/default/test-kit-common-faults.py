@@ -20,9 +20,9 @@ class Brief(BatchCase):
 		self.assertLess(text.index("COMMON REVIEW FAULTS"), text.index("7. REPORT:"))
 		block = text[text.index("COMMON REVIEW FAULTS"):].split("\n\n")[0].split("\n")	# the brief may add blocks of its own after it
 		self.assertTrue(all(line.startswith("   - ") for line in block[1:]), block)
-		self.assertEqual(len(block), 10)
+		self.assertEqual(len(block), 11)
 		self.assertLessEqual(len("\n".join(block)), 1200)
-		for word in ("Plant a fault", "odd input", "unreadable", "change log", "one lock", "between any two steps", "version before", "the target is yours", "old code"):
+		for word in ("Plant faults only", "odd input", "unreadable", "change log", "one lock", "between any two steps", "version before", "the target is yours", "old code"):
 			self.assertEqual(sum(word in line for line in block), 1, word)
 
 

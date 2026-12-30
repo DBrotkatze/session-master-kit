@@ -376,7 +376,7 @@ def _not_delivered(a, entry):
 
 
 def _done_finish(a):
-	"""Last steps: index use, clean-up of the work folder, stats brief, build hint."""
+	"""Last steps: index use, next version, stats brief, build hint."""
 	handoff, name, reg = a.handoff, a.name, a.reg
 	if not _current_run(name, reg):
 		return
@@ -393,8 +393,6 @@ def _done_finish(a):
 			hints.build_hint(key)	# 9.6.0: last code agent done + build stale -> "compile now"
 	except Exception:
 		pass
-	if not handoff and _current_run(name, reg):
-		signals.complete(name)	# removes the work folder and the copy of this agent when nothing keeps them; its decision is the last line
 
 
 READ_LINE = "Hard rules read:"	# a brief that holds it asks for this as the first line of the status file
@@ -449,7 +447,7 @@ def _read_text(path):
 
 def _done_evidence(a):
 	"""Refuse to close a job that finished (its status file says so, or its final report was kept) without what its brief asks for: the hard rules line at the top of the status file and, where the
-	final report was kept (report.md of the work folder), its fields. Not for a handoff, a FAILED job, --result bad or partial, --force."""
+	final report was kept (named in the brief, otherwise report.md of the work folder), its fields. Not for a handoff, a FAILED job, --result bad or partial, --force."""
 	entry = a.reg[-1] if a.reg else {}
 	if a.handoff or a.force or a.result in ("bad", "partial") or not entry.get("status"):
 		return
@@ -457,29 +455,36 @@ def _done_evidence(a):
 	if re.match(r"STATUS: (FAILED|HANDOFF|BLOCKED)\b", PC.latest_agent_status(path, decorated=True) or ""):
 		return
 	work = entry.get("work_dir") or ""
-	kept = os.path.join(work, "report.md") if work else ""
-	report = _read_text(kept) if work else ""
-	if not report and not status_files.status_final(path, decorated=True):	# nothing says that the agent finished
-		return
 	briefs = [entry.get("brief_path"), status_files.find_brief(entry.get("agent") or a.name, status_files.entry_key(entry)),
 	          work and os.path.join(work, "brief.md")]
 	brief = next((text for text in (_read_text(p) for p in briefs if p) if text), "")
+	# A launcher may have created an empty report.md beside the report the brief actually requests.
+	named = dict.fromkeys(_REPORT_NAMED.findall(brief))
+	reports, missing = [], []
+	for name in named:
+		places = [os.path.join(top, name) for top in (work, home.REPO) if top] + [os.path.expanduser(name)]
+		kept = next((p for p in places if os.path.isfile(p)), None)
+		if kept:
+			reports.append(_read_text(kept))
+		else:
+			missing.append("no report file %s" % name)
+	default = os.path.join(work, "report.md") if work else ""
+	if not named and os.path.isfile(default):
+		reports.append(_read_text(default))
+	# A saved default report still signals completion even if the requested file is missing.
+	if not any(reports) and not status_files.status_final(path, decorated=True) and not (named and _read_text(default)):
+		return
 	status = _read_text(path)
-	missing = []
 	if READ_LINE in brief:
 		fault = _read_line_fault(brief, status, entry["status"])
 		if fault:
 			missing.append(fault)
-	for name in dict.fromkeys(_REPORT_NAMED.findall(brief)):
-		places = [os.path.expanduser(name)] + [os.path.join(top, name) for top in (work, home.REPO) if top]
-		if not any(os.path.isfile(p) for p in places):
-			missing.append("no report file %s" % name)
-	if report or kept and os.path.isfile(kept):	# an empty one says nothing
+	if reports:
 		for asked, field in REPORT_FIELDS:
 			if asked not in brief:
 				continue
-			found = [_heading_text(text, field) for text in (report, status)]	# apart: the next file is no text below a heading
-			said = None if found == [None, None] else True in found
+			found = [_heading_text(text, field) for text in (*reports, status)]	# apart: the next file is no text below a heading
+			said = None if all(value is None for value in found) else True in found
 			if not said:
 				missing.append("no %s in the report or the status file" % field if said is None else "no text below %s" % field)
 	if missing:

@@ -29,7 +29,7 @@ for name in ("one.txt", os.path.join("sub", "two.txt")):
 	with open(os.path.join(SOURCE, name), "w") as f:
 		f.write("start\n")
 with open(os.path.join(KIT, "session-master-config.json"), "w") as f:
-	json.dump({"tooling": {"old_agent_dirs": [OLD]}, "work_sweep": {"enabled": False}}, f)
+	json.dump({"tooling": {"old_agent_dirs": [OLD]}}, f)
 ENV = tkit.fixture_env(T, CLAUDE_PROJECT_DIR=P, CLAUDE_MASTER_DIR=ST, SESSION_MASTER_PID=str(os.getpid()), SESSION_MASTER_KIT_LEDGER_OK="1",
                        MASTER_NO_CAFFEINE="1", MASTER_NO_STATS="1", MASTER_NO_PLUGINS="1", MASTER_NO_BUILD_CHECK="1")
 PROCS = os.path.join(ST, "procs.json")
@@ -206,7 +206,7 @@ ok(waiting("waits-scratch") and len(waiting("one.txt")) == before, "nothing is d
 out = purge(25)
 ok(not waiting("waits-scratch") and "waiting folder deleted" in out, "an unchanged folder is deleted after 24 hours", out)
 
-# the regular clean-up does it
+# a later agent-done checks waiting folders
 copy, temp = job("swept")
 write(os.path.join(temp, "swept-scratch"))
 done("swept")
@@ -215,8 +215,8 @@ for found in waiting("swept-scratch"):
 	with open(record) as f:
 		note = json.load(f)
 	write(record, json.dumps(dict(note, moved=note["moved"] - 90000)))
-rc, out = run("sweep-work")
-ok(rc == 0 and not waiting("swept-scratch") and "waiting folder deleted" in out, "sweep-work deletes what has waited long enough", out)
+rc, out = done("swept")
+ok(rc == 0 and not waiting("swept-scratch") and "waiting folder deleted" in out, "agent-done deletes what has waited long enough", out)
 
 # only a folder with a valid record of the kit goes, and only what the kit wrote is a record
 copy, temp = job("damaged")

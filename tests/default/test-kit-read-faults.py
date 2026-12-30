@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
-"""Readings that must not show wrong numbers or an old state: usage figures, quota checks, model summaries, estimates, work folder cleanup.
+"""Readings that must not show wrong numbers or an old state: usage figures, quota checks, model summaries, estimates.
 Usage: python3 -I test-kit-read-faults.py [KIT_ROOT]"""
-import contextlib
 import json
 import marshal
 import os
@@ -24,7 +23,6 @@ import master  # noqa: E402,F401  (sets the kit up for its modules)
 import providers as P  # noqa: E402
 import provider_quota as Q  # noqa: E402
 from smk.usage import context_tuning, model_quality, reporting, session_stats  # noqa: E402
-from smk.upkeep import work_sweep  # noqa: E402
 import system_optimisations as so  # noqa: E402
 
 
@@ -184,45 +182,9 @@ class Usage(Base):
 			self.assertEqual(session_stats._read_rows(), [])
 
 
-class Sweep(Base):
-	def reason(self, newest_first=True):
-		old = time.time() - 30 * 86400
-		for name in ("a", "b"):
-			os.utime(self.write("w/" + name, "x"), (old, old))
-		os.utime(os.path.join(self.dir, "w"), (old, old))
-		ctx = SimpleNamespace(sizes={})
-		with patch.object(work_sweep, "_grace_reason", lambda c, e, newest: None):
-			return work_sweep._walk_reason(ctx, [], os.path.join(self.dir, "w"))
-
-	def test_cut_scan_keeps_the_folder(self):
-		with patch.object(work_sweep, "WALK_LIMIT", 1):
-			self.assertIn("not fully scanned", self.reason() or "")
-
-	def test_unreadable_entry_keeps_the_folder(self):
-		real = os.lstat
-
-		def lstat(path, *a, **k):
-			if os.path.basename(path) == "b":
-				raise PermissionError(path)
-			return real(path, *a, **k)
-
-		self.write("w/b", "x")
-		with patch.object(work_sweep.os, "lstat", lstat):
-			self.assertIn("not fully scanned", self.reason() or "")
-
-	def test_whole_scan_allows_removal(self):
-		self.assertIsNone(self.reason())
-
-	@unittest.skipUnless(hasattr(os, "symlink") and os.name != "nt", "needs links")
-	def test_file_link_is_not_counted(self):
-		self.write("w/a", "xxx")
-		os.symlink("a", os.path.join(self.dir, "w", "l"))
-		self.assertEqual(work_sweep._scan(os.path.join(self.dir, "w"))[0], 3)
-
-
 class Optimisations(Base):
 	def ctx(self, **st):
-		return SimpleNamespace(st=dict(st), now=1000.0, version="2", deferred=0, out_of_time=lambda: False, budget=None, conf={"disabled": ["sweep"], "disk_warn_pct": 50, "disk_warn_gb": 1}, backend=None)
+		return SimpleNamespace(st=dict(st), now=1000.0, version="2", deferred=0, out_of_time=lambda: False, budget=None, conf={"disabled": [], "disk_warn_pct": 50, "disk_warn_gb": 1}, backend=None)
 
 	def test_failed_check_is_not_ownership(self):
 		calls = []
@@ -261,7 +223,7 @@ class Optimisations(Base):
 
 	def test_session_start_without_disk_warnings_when_off(self):
 		asked = []
-		conf = {"disabled": ["disk", "sweep"]}
+		conf = {"disabled": ["disk"]}
 		with patch.object(so, "settings", lambda: conf), patch.object(so, "M", SimpleNamespace()), patch.object(so, "_version", lambda: "2"), patch.object(so, "_read", lambda: {}), patch.object(so, "_write", lambda st: None), \
 				patch.object(so, "is_enabled", lambda *a: True), patch.object(so, "targets", lambda: []), \
 				patch.object(so, "disk_warnings", lambda *a, **k: asked.append(1) or []):
@@ -283,27 +245,6 @@ class Todo(Base):
 
 	def test_all_prints_the_file_unchanged(self):
 		self.assertEqual(self.open_items("- a\n", "--all"), "- a\n")
-
-
-class Recheck(Base):
-	def test_unreadable_copies_registry_keeps_the_folder(self):
-		entry = {"agent": "j", "work_dir": self.dir}
-		loads = SimpleNamespace(load_json=lambda *a: ("unreadable", None, "denied"))
-		master = SimpleNamespace(read_procs=lambda: [entry], _job_key=str, GUARD=os.path.join(self.dir, "lock"), lock_ex=lambda f: None,
-		                         proc_table_snapshot=contextlib.nullcontext, PC=SimpleNamespace(state_files=lambda: loads),
-		                         job_folder=lambda name: self.dir)
-
-		def remove(path, guard=None, **k):
-			with guard() as line:
-				return line or "removed"
-
-		master.remove_work_dir = remove
-		ctx = SimpleNamespace(copies={}, copies_mod=SimpleNamespace(registry_path=lambda: "r"), audit=SimpleNamespace(protect=lambda p: None))
-		with patch.object(work_sweep, "M", master), patch.object(work_sweep, "Context", lambda **k: ctx), \
-				patch.object(work_sweep, "_related", lambda *a: [entry]), patch.object(work_sweep, "_agent_reason", lambda *a: (True, "")), \
-				patch.object(work_sweep, "_agent_state", lambda e: "DONE"), patch.object(work_sweep, "_live_reason", lambda *a: None):
-			out = work_sweep._remove_if_finished("j", self.dir)
-		self.assertIn("copies registry", out)
 
 
 if __name__ == "__main__":

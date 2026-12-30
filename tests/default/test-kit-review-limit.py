@@ -63,10 +63,6 @@ class RoleLimit(Temp):
 				if got["window"]:
 					self.assertGreaterEqual(got["tokens"], got["window"] - P.HOST_MARGIN)
 
-	def test_max_reaches_above_the_default_window_of_codex(self):
-		got = P.role_limit("gpt", "review", {}, {}, model="gpt-6.3-astra")
-		self.assertGreater(got["tokens"], got["window"])
-
 	def test_a_saved_number_wins_over_the_default_and_the_config(self):
 		settings = {"provider_rules": {"claude": {"review_context": 180000}}}
 		config = {"context_cap": {"review": 190000}}

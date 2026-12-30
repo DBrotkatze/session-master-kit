@@ -8,6 +8,31 @@ All notable changes to Session Master Kit. The format follows [Keep a Changelog]
 
 Versions 1.0.0 to 9.0.0 are the numbers given retroactively to the releases before the `VERSION` file existed (9.1.0); they have no date.
 
+## 15.13.0 - 2026-12-30
+
+### Changed
+
+- Removed `sweep-work` and the `work_sweep` settings. Existing settings are ignored. `agent-done` keeps the work folder. Use `archive` to save results and remove it.
+- At the end of `agent-done`, the kit rechecks temporary folders and unchanged copies in `.smk/waiting/`. They must have waited at least 24 hours before deletion.
+- Joint reviews grade faults as critical, major or minor. Only critical and major faults require repair before a pass. Ungraded faults count as major. The batch list and dashboard show minor faults for later.
+- The default pack combines six source and fixture checks and removes 34 minor tests. Agent briefs require user approval to expand test scope, limit planted faults to code that can lose data and exclude tests for minor faults.
+
+### Fixed
+
+- `agent-done` checks the report named in the brief even when the default report is empty.
+- The documentation check matches completed searches to the job and counts each search only once across native agents.
+- The queue lists earlier machines skipped when a preferred machine is unavailable.
+- The queue ignores malformed job records when choosing a background job to stop.
+- `release-review` rejects incomplete or repeated project options.
+- `release-review` rejects empty versions and versions outside a batch’s release tags.
+- The question check counts the choices shown on answer buttons.
+- The hourly token chart refreshes when a stats row changes even if the total stays the same.
+- The pre-tool hook checks working folders for invalid text before resolving paths.
+- The pre-tool and Codex patch hooks refuse invalid UTF-8 with exit code 2 and a readable error.
+- The dashboard action scenario supplies two choices.
+- The gate, project list and script integration checks have individual time limits.
+- The SQLite panel no longer calls the machine metrics database of the queue service or the query databases leftovers.
+
 ## 15.12.0 - 2026-12-29
 
 Upgrade: install, restart the services and the dashboard, reload open pages, start a new Claude Code session so that it loads the new mod. No state format changes and no file is rewritten, only the code search index is built again once; new fields are optional; records of 15.11.0 are read. The automatic clean-up of finished agents' folders is now off by default: to keep it, set `"work_sweep": {"enabled": true}` in `session-master-config.json` (a value already written there is kept; `sweep-work` by hand works as before). A script attached as a button needs the execute bit (not on Windows). A reply into a question with buttons needs `--ask` or `--clear-buttons`. With `reviews.prefer_codex: true` only gpt is ticked for reviews, and a review no longer falls back to another provider when Codex has no allowance: it waits (enable gpt in the Providers settings).

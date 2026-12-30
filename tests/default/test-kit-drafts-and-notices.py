@@ -85,15 +85,13 @@ class BackgroundNotices(unittest.TestCase):
 	"""Drive one task-loop round through the plugin command."""
 
 	def test_housekeeping_is_logged_and_decisions_are_posted(self):
-		"""A sweep, maintenance warnings and a routine diagnostic leave the inbox for a task decision."""
+		"""Maintenance warnings and a routine diagnostic leave the inbox for a task decision."""
 		plugin = load("notice_test_task_progress", ROOT / "examples/plugins/task_progress.py")
 		owner = {"lstart": "start", "fence_token": 1, "provider": "claude"}
-		sweep = "work sweep: removed 2 folder(s), 1 MB"
 		upkeep = "maintenance: WARNING: low disk space"
 		diagnostic = plugin.WARNING_PREFIX + "quota check failed"
 		action = "task loop: T7: all agents done -> close it"
-		modules = {"work_sweep": SimpleNamespace(loop_step=lambda: sweep),
-		           "maintenance": SimpleNamespace(loop_step=lambda: upkeep, master_model_step=lambda *args, **kwargs: None),
+		modules = {"maintenance": SimpleNamespace(loop_step=lambda: upkeep, master_model_step=lambda *args, **kwargs: None),
 		           "daily_check": SimpleNamespace(loop_step=lambda *args, **kwargs: None)}
 		with tempfile.TemporaryDirectory() as temp:
 			root = Path(temp)
@@ -112,7 +110,7 @@ class BackgroundNotices(unittest.TestCase):
 			     patch.object(plugin.time, "sleep"):
 				self.assertEqual(cmd(["run"]), 0)
 			self.assertEqual([json.loads(line)["text"] for line in inbox.read_text(encoding="utf-8").splitlines()], [action, due])
-			self.assertEqual([args[0] for args, _ in api.log.call_args_list], [diagnostic, "task loop: " + sweep, "task loop: " + upkeep])
+			self.assertEqual([args[0] for args, _ in api.log.call_args_list], [diagnostic, "task loop: " + upkeep])
 
 
 if __name__ == "__main__":

@@ -34,7 +34,7 @@ from smk.session import running
 
 USAGE = ("usage: master.py batch [--project KEY] | batch add JOB [--task N[,N]] [--patch FILE] [--urgent] [--release X.Y.Z] | batch add JOB JOB... --release X.Y.Z | "
          "batch start --now | batch delay MINUTES [REASON] | batch run N [--again] | batch test N [--all] | batch review N [--split] | "
-         "batch review N --done JOB=PLANTED/CAUGHT... [--accept \"JOB=fault | why\"]... | batch fault N JOB PLACE TEXT | batch fault N --file FILE | batch drop N FAULT REASON | batch repair N | batch fixed N FAULT... | batch passed N [--full CMD] | batch install N | "
+         "batch review N --done JOB=PLANTED/CAUGHT... [--accept \"JOB=fault | why\"]... | batch fault N [--grade GRADE] JOB PLACE TEXT | batch fault N --file FILE | batch drop N FAULT REASON | batch repair N | batch fixed N FAULT... | batch passed N [--full CMD] | batch install N | "
          "batch add JOB ... [--test CMD] | batch check JOB [--harmless ID REASON] | batch fit [PATCH...]")
 LOCK_WAIT = 10
 # a waiting batch with joint reviews on starts before its time when it holds this much
@@ -183,11 +183,21 @@ def start_due(told=True):
 	return _update(change)
 
 
-def task_states():
-	"""{task number: {"batch": N, "state": "waiting" | "running" | "repair" | "passed", "start": seconds}} of the newest batch of each task."""
+def blocking(fault):
+	"""Only an explicitly minor fault can stay open through a pass, including on older records."""
+	return fault["open"] and fault.get("grade", "major") != "minor"
+
+
+def task_states(batch_faults=None):
+	"""Newest joint review per task. The dashboard also requests the open review faults once per batch."""
 	data, out, procs = read(), {}, None
 	for number, batch in sorted(data["batches"].items(), key=lambda x: int(x[0])):
-		faulty = {f["job"] for f in batch.get("faults", ()) if f["open"]}
+		faulty = {f["job"] for f in batch.get("faults", ()) if blocking(f)}
+		if batch_faults is not None:
+			rows = [dict(id=f["id"], job=f["job"], place=f["place"], text=f["text"], grade=f.get("grade", "major"))
+			        for f in batch.get("faults", ()) if f["open"] and f["source"] == "review"]
+			if rows:
+				batch_faults[number] = rows
 		if batch["state"] == "waiting":
 			procs = running.read_procs() if procs is None else procs
 			start = start_time(batch, procs)[0]
@@ -312,7 +322,7 @@ def show(key=None):
 		print("batch %d [%s] %s" % (number, batch["project"], head))
 		for f in batch.get("faults", ()):
 			if f["open"]:
-				print("  fault %d [%s] %s: %s" % (f["id"], f["job"], f["place"], f["text"].splitlines()[0]))
+				print("  fault %d [%s] %s %s: %s" % (f["id"], f["job"], f.get("grade", "major"), f["place"], f["text"].splitlines()[0]))
 		for c in batch["changes"]:
 			print("  %s%s%s%s%s%s" % (c["job"], "".join(" T%d" % t for t in c["tasks"]), " patch " + c["patch"] if c["patch"] else " copy",
 			                        " urgent" if c["urgent"] else "", " (set aside: %s)" % c["note"] if c.get("note") else "",

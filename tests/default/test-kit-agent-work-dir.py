@@ -18,7 +18,7 @@ ROOT = os.path.join(T, "agents")
 ST = os.path.join(T, "state")
 for d in (os.path.join(P, "docs", "agent-status"), os.path.join(P, ".claude"), ROOT):
 	os.makedirs(d, exist_ok=True)
-json.dump({"tooling": {"agent_cache_dir": ROOT}, "work_sweep": {"enabled": False}}, open(os.path.join(P, ".claude", "session-master-config.json"), "w"))
+json.dump({"tooling": {"agent_cache_dir": ROOT}, "work_sweep": {"enabled": True}}, open(os.path.join(P, ".claude", "session-master-config.json"), "w"))
 ENV = tkit.clean_env(CLAUDE_PROJECT_DIR=P, CLAUDE_MASTER_DIR=ST, SESSION_MASTER_KIT_LEDGER_OK="1",
                      MASTER_NO_CAFFEINE="1", MASTER_NO_STATS="1", MASTER_TEST_LOAD="1", MASTER_NO_BUILD_CHECK="1",
                      AFTER_DEMO_BUSY="[]", PYTHONIOENCODING="utf-8")
@@ -72,7 +72,7 @@ ok(folders == ["delta", "t1-alpha"], "no folder for refused names or --no-work-d
 # agent-done keeps
 open(os.path.join(wd, "deliver.patch"), "w").write("x" * 2048)
 rc, out = run("agent-done", "t1-alpha")
-ok(rc == 0 and os.path.isdir(wd), "agent-done keeps the dir while work_sweep is switched off", out)
+ok(rc == 0 and os.path.isdir(wd), "agent-done keeps the dir even with the old removal setting enabled", out)
 # archive removes; --keep-dir keeps
 rc, out = run("archive", "t1-alpha", "--force")
 ok(not os.path.exists(wd) and "work dir removed" in out, "archive removes the work dir", out)

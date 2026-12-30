@@ -109,6 +109,11 @@ def cmd_agent_done(name, a):
 		sys.exit(2)
 	results.agent_done(a[0], **opts)
 	job_done.finish(a[0])
+	try:
+		for line in job_done.purge_waiting():
+			print(line)
+	except OSError as ex:
+		print("waiting folders skipped: %s" % ex, file=sys.stderr)
 
 
 def cmd_finish(name, a):
@@ -255,11 +260,6 @@ def cmd_archive(name, args):
 def cmd_archive_state(name, args):
 	"""archive-state [--older-than DAYS] [--dry-run] [--only PARTS]: move old closed records into archive/."""
 	_submod("archiver").cli(args)
-
-
-def cmd_sweep_work(name, args):
-	"""sweep-work [--dry-run] [--grace-hours H]: remove work folders and copies of finished agents."""
-	sys.exit(_submod("work_sweep").cli(args))
 
 
 def cmd_results(name, args):

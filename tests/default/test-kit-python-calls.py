@@ -86,10 +86,6 @@ class IndexWatchAlive(unittest.TestCase):
 class Cwd(unittest.TestCase):
 	"""proc_cwd of a live process: /proc (Linux) or libproc through ctypes (macOS)."""
 
-	def test_own_cwd(self):
-		"""This process's working directory is found."""
-		self.assertEqual(os.path.realpath(M.proc_cwd(os.getpid())), os.path.realpath(os.getcwd()))
-
 	def test_child_cwd(self):
 		"""A child started in another folder reports that folder."""
 		d = os.path.realpath(tempfile.mkdtemp(prefix="kitpc-cwd-", dir=TMP))

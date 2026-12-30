@@ -197,7 +197,7 @@ class Ends(Fixture):
 
 	def test_start_optimisation_line(self):
 		"""The line of the opt-in system optimisations is for the session, not for a sub-agent."""
-		items = ["cache-tag", "time-machine", "no-index", "fast-copies", "disk", "sweep"]
+		items = ["cache-tag", "time-machine", "no-index", "fast-copies", "disk"]
 		with open(os.path.join(self.kit, "session-master.json"), "w", encoding="utf-8") as f:
 			json.dump({"system_optimisations": {"enabled": True, "disabled": items, "disk_warn_pct": 0, "disk_warn_gb": 0}}, f)
 		with open(os.path.join(self.p.state, "system-optimisations.json"), "w", encoding="utf-8") as f:

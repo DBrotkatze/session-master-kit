@@ -603,11 +603,12 @@ def plan(state, rows, cfg, now=None, history=None):
 				reason = next((t for t in texts for m in old if t.startswith(m["label"] + ": ")), None)
 				out["moved"][number] = "moved from %s to %s, %s" % (", ".join(m["label"] for m in old) or ", ".join(liked), best["label"],
 				                                                    reason or "it ends first there")
-			if in_order and number not in out["moved"]:	# why each earlier machine of the list was passed over
+			if in_order:	# why each earlier machine of the list was passed over
 				skipped = ["%s: %s" % (m["label"], why_never(declared(job), m) or next((t.partition(": ")[2] for t in texts if t.startswith(m["label"] + ": ")), "not preferred"))
 				           for m in rows[:rows.index(best)] if not (m["last_resort"] and m not in usable)]
 				if skipped:
-					out["moved"][number] = "in order, started on %s; skipped %s" % (best["label"], "; ".join(skipped))
+					start = out["moved"].get(number, "in order, started on %s" % best["label"])
+					out["moved"][number] = start + "; skipped " + "; ".join(skipped)
 			out["start"].append((number, best["name"]))
 			taken.add(best["name"])
 			for name in [n for n, first in claims.items() if first is job]:	# it runs now: it keeps no machine

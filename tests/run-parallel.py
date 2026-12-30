@@ -79,7 +79,6 @@ NOT_PORTABLE = {
 	"test-kit-aborted-suite-summary.py": "starts bash or a shell script",
 	"test-kit-task-loop.py": "starts bash or a shell script",
 	"test-kit-windows.py": "mock Windows paths, covered natively by the Windows smoke and integration checks",
-	"test-kit-work-sweep.py": "relies on Unix file modes, `sleep` or fcntl",
 	"test-task-loop-check.py": "starts bash or a shell script",
 }
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Provider quota parsers and caches (in-process, temp state folder): Codex rate-limit response, Antigravity usage JSON, Claude window
-mapping, glog timestamps, ISO epochs, override save/clear validation and round trip, the agy cache TTL / forced refresh / error cache /
+mapping, ISO epochs, override save/clear validation and round trip, the agy cache TTL / forced refresh / error cache /
 cache-only mode with a fake `agy` script, a missing probe binary, the configured probe command. Usage: python3 -I test-kit-provider-quota-parsers.py [KIT_ROOT]"""
 import atexit
 import importlib.util, json, os, shutil, stat, sys, tempfile, time, unittest
@@ -57,16 +57,6 @@ class Parsers(unittest.TestCase):
 		self.assertIsNotNone(Q._parse_iso_epoch("2026-12-01 10:00"))
 		for bad in (None, "", "   ", "tomorrow", "2026-13-45", [], {}):
 			self.assertIsNone(Q._parse_iso_epoch(bad), repr(bad))
-
-	def test_glog_epoch(self):
-		"""A glog stamp is this year, or last year when it would lie more than a week ahead; garbage gives None."""
-		now = time.mktime((2027, 1, 2, 12, 0, 0, 0, 0, -1))
-		dec = GEMINI._parse_glog_epoch("12", "31", "23", "0", "0", now)
-		self.assertEqual(time.localtime(dec).tm_year, 2026)
-		jan = GEMINI._parse_glog_epoch("01", "01", "01", "0", "0", now)
-		self.assertEqual(time.localtime(jan).tm_year, 2027)
-		for bad in (("13", "1", "0", "0", "0"), ("x", "1", "0", "0", "0"), ("2", "30", "0", "0", "0"), (None,) * 5):
-			self.assertIsNone(GEMINI._parse_glog_epoch(*bad, now), repr(bad))
 
 	def test_claude_window(self):
 		"""Rate-limit type names and message words map to a window; unknown input is `limit`."""

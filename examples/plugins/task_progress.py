@@ -1409,7 +1409,7 @@ def _loop_progress(rec, now, config):
 	out = {}
 	if (tick and start and beat <= tick <= start <= now and phase in (
 	        "owner check", "snapshot", "quota", "agents", "tasks", "verification", "reminders", "inbox",
-	        "work sweep", "maintenance", "recurring reminders", "model check", "update check")):
+	        "maintenance", "recurring reminders", "model check", "update check")):
 		out.update(phase=phase, phase_age=now - start, tick_age=now - tick)
 		if now - tick >= SLOW_TICK_SECONDS:
 			out["delay"] = "slow tick (%.0f s), %s for %.0f s" % (now - tick, phase, now - start)
@@ -2850,15 +2850,6 @@ def register(api):
 						error = "inbox post failed (%s)" % _short_error(ex)
 						continue
 			_notify_mark([_key(line)] + started + _finished_keys([line]), at)
-		phase("work sweep")
-		try:
-			sweep = M._submod("work_sweep").loop_step()
-			if sweep:
-				api.log("task loop: " + sweep)
-		except Exception as ex:
-			failure = "work sweep failed (%s)" % _short_error(ex)
-			api.log("task loop: " + failure)
-			error = error or failure
 		phase("maintenance")
 		try:
 			upkeep = M._submod("maintenance").loop_step()

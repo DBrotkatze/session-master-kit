@@ -77,9 +77,13 @@ configuration (PLUGINS.md).
 22. Report in the brief template's 6-line format (DONE/CHECKS/JUDGEMENT CALLS/RULES/QUESTIONS/COST); numbers before pictures; details in
    the status file named in your brief. Check: session-master-kit/smk/agents/results.py (missing sections stop the closing).
 23. A REVIEWER WRITES EVERY FAULT DOWN AT ONCE: a reviewing agent appends each fault to `faults.md` in its work folder as soon as it finds
-   it, before it reads on: file:line, what goes wrong and when, how serious, proven or only read. It never collects faults in its context
+   it, before it reads on: file:line, what goes wrong and when, the grade, proven or only read. It never collects faults in its context
    for the end; after a compaction or a restart it reads `faults.md` first.
    Check: session-master-kit/smk/agents/review_run.py (a report which names faults beside an empty `faults.md` is not accepted).
+23a. FAULTS HAVE A GRADE: critical (data lost or damaged, a secret leaked, the program unusable), major (a function gives a wrong result or
+   fails in normal use), minor (everything else: wording, looks, rare cases with an easy way round, a missing test). Critical and major faults
+   block a release or an install until they are repaired. Minor faults NEVER block: they go on a list for later. A fault without a grade counts as major.
+   Check: session-master-kit/smk/upkeep/batch_run.py (batch fault, repair and passed), session-master-kit/smk/upkeep/batch.py (blocking).
 24. Review items for the user only in one review folder of the project; done items are moved out. Check: none, the folder is a project's own.
 
 ## Docs

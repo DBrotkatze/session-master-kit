@@ -3,7 +3,7 @@ import os
 import re
 import sys
 
-from smk.base.choices import BEFORE
+from smk.base.choices import BEFORE, BUTTON
 from smk.base.errors import KitError
 from smk.base.flat import submod as _submod
 
@@ -26,8 +26,6 @@ def q_options(text):
 	return {letter: words[:70] for letter, words in out.items()} if len(out) >= 2 else {}
 
 
-# Every label which the dashboard turns into an answer button: any letter, small or capital, also with its words on the next line.
-_CHOICE = re.compile(BEFORE + r"\(([a-z])\)\s*((?!\([a-z]\)).+?)(?=" + BEFORE + r"\([a-z]\)|$)", re.M | re.I)
 _CODE = re.compile(r"(?ms)^[ \t]*(`{3,}|~{3,}).*?(?:^[ \t]*\1[ \t]*$|\Z)|(`+)(?:(?!\n[ \t]*\n).)+?\2")
 # An apostrophe inside a word opens and closes no quotation. Marks which differ at start and end also quote over several lines of a paragraph.
 _QUOTED = re.compile(r'"[^"\n]*"|\u201c(?:(?!\n[ \t]*\n)[^\u201d])*\u201d|\u00ab(?:(?!\n[ \t]*\n)[^\u00bb])*\u00bb|(?<!\w)[\u2018\'](?!\s)[^\n]*?(?<!\s)[\u2019\'](?!\w)')
@@ -44,12 +42,12 @@ def _own_words(text):
 
 
 def labelled_options(text):
-	"""{letter: whole option text} of the answers of TEXT that can be clicked, outside code and quotations."""
+	"""{letter: button text} of the answers of TEXT that can be clicked, outside code and quotations."""
 	out = {}
-	for m in _CHOICE.finditer(_own_words(text)):
-		words = m[2].strip().rstrip(";,.!?")
-		if words.split(";")[0].strip(" ?!.,"):	# the button ends at a ";" and drops marks: words which it would not show are no answer
-			out.setdefault(m[1].lower(), words)
+	for m in BUTTON.finditer(_own_words(text)):
+		words = m[0][3:].strip().rstrip(";,.!? \t\r\n")
+		if words:	# the dashboard drops trailing marks and stops at a bracket or semicolon
+			out.setdefault(m[0][1].lower(), words)
 	return out
 
 

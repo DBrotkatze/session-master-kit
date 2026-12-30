@@ -464,7 +464,7 @@ class CompletionRuns(unittest.TestCase):
 	"""Exercise same-name replacements at deterministic points during completion."""
 
 	def setUp(self):
-		"""Isolate the registries and replace process lookups, plugin dispatch and work cleanup."""
+		"""Isolate the registries and replace process lookups and plugin dispatch."""
 		from smk.agents import registry, results
 		from smk.session import file_locks, running
 		self.stack = contextlib.ExitStack()
@@ -480,7 +480,6 @@ class CompletionRuns(unittest.TestCase):
 		enter(patch.object(results._submod("index_use"), "done"))
 		self.ledger = results._submod("ledger")
 		self.emit = enter(patch.object(results.signals, "emit"))
-		self.cleanup = enter(patch.object(results.signals, "complete"))
 		self.job = "repeat-worker"
 		self.status = PROJECT / "docs/agent-status/repeat-worker.md"
 		self.status.parent.mkdir(parents=True, exist_ok=True)
@@ -511,7 +510,6 @@ class CompletionRuns(unittest.TestCase):
 		self.assertEqual(M.read_procs(), [self.new])
 		self.assertEqual(file_locks.read_file_locks(False), claims)
 		self.emit.assert_not_called()
-		self.cleanup.assert_not_called()
 
 	def test_retry_claims_after_takeover(self):
 		"""A status sweep must recheck a done snapshot before retrying claim release."""
@@ -614,14 +612,12 @@ class CompletionRuns(unittest.TestCase):
 		self.assertFalse(M.read_procs()[0].get("done"))
 		self.assertEqual(file_locks.read_file_locks(False), claims)
 		self.emit.assert_not_called()
-		self.cleanup.assert_not_called()
 		M.write_procs([dict(self.new, external=False)])
 		self.status.write_text("STATUS: DONE\n")
 		results.agent_done(self.job, tokens=19, stats=False)
 		self.assertEqual(file_locks.read_file_locks(False), {})
 		self.assertTrue(M.read_procs()[0]["done"])
 		self.assertEqual([r["tokens"] for r in registry.agent_runs()], [11, 19])
-		self.cleanup.assert_called_once_with(self.job)
 
 
 	def test_ordinary_completion_replaced(self):

@@ -46,7 +46,8 @@ For isolated edits, add `--copy [SOURCE]`. Keep the copy path, source and merge 
    (or "BLOCKED: ..."), then go on with the work that does not depend on the answer (JOB = your job name, below).
 
    COMMON REVIEW FAULTS (jobs that write code; check each before you report):
-   - Plant a fault in each new line and guard; a test must fail.
+   - Keep to the approved test scope. Ask the master to get the user's approval before expanding it.
+   - Plant faults only in code that can lose data. Add no test for a minor fault.
    - Try odd input: letter case, links, spaces, empty, huge, other encodings.
    - Try an unreadable, damaged, full or locked file; the rest must go on.
    - Check each sentence of docs, messages and change log against a run.

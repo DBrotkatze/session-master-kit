@@ -80,7 +80,7 @@ class Projects(unittest.TestCase):
 		shutil.copytree(KIT, cls.kit, ignore=SKIP)
 		write(cls.home / "docs" / "hard-rules.md", "# Rules\n\n1. HOME RULE.\n")
 		write(cls.beta / "handbook" / "hard-rules.md", "# Rules\n\n1. BETA RULE.\n")
-		cls.config = {"project_name": "Home", "work_sweep": {"enabled": True}, "task_loop": {"wake_batch_seconds": 0}, "providers": {"codex": {"sandbox": "off"}}, "projects": {
+		cls.config = {"project_name": "Home", "task_loop": {"wake_batch_seconds": 0}, "providers": {"codex": {"sandbox": "off"}}, "projects": {
 			"alpha": {"folder": str(cls.alpha)},
 			"beta": {"folder": str(cls.beta), "docs": "handbook", "hard_rules": "handbook/hard-rules.md", "folders": {"briefs": "work/briefs"}}}}
 		write(cls.kit / "session-master-config.json", json.dumps(cls.config))
@@ -521,7 +521,6 @@ class Projects(unittest.TestCase):
 		self.assertIn("t2-old", out)
 		self.assertEqual(err.count("WARNING: project alpha"), 1, err)
 		self.assertIn("t2-copy status left in the copy", err)
-		self.assertIn("status left in the copy (project alpha", self.m._submod("work_sweep")._status_reason([self.registered("t2-copy")]))
 		self.hook("T1 nat", REL + "t1-nat.md")
 		self.assertEqual(self.registered("t1-nat")["status"], REL + "t1-nat.md")
 		with mock.patch.dict(sys.modules):
@@ -581,7 +580,7 @@ class Projects(unittest.TestCase):
 			self.assertEqual(err.count("WARNING: project beta: no folder"), 1, err)
 			for name in ("t9-home UNREGISTERED", "[alpha] t9-alpha UNREGISTERED", "t9-beta"):
 				self.assertIn(name, out)
-			for args in (("keep-list",), ("procs",), ("close-status", "--all", "over", "--dry"), ("results",), ("sweep-work", "--dry-run"),
+			for args in (("keep-list",), ("procs",), ("close-status", "--all", "over", "--dry"), ("results",),
 			             ("archive-state", "--dry-run"), ("claim", "fixture")):
 				rc, _, err = self.in_process(args, "")
 				self.assertEqual(rc, 0, (args, err))
@@ -1103,29 +1102,23 @@ class Projects(unittest.TestCase):
 		self.assertEqual(old.read_text(encoding="utf-8"), "STATUS: DONE\n")
 
 	def test_report_never_lost(self):
-		"""A report in a folder of the copy that an earlier kit used is collected; one that nothing names keeps the work folder and is told."""
+		"""A report in a folder of the copy that an earlier kit used is collected; an unregistered report is flagged."""
 		from smk.agents import results
-		sweep, root = self.m._submod("work_sweep"), self.folder("copy")
+		root = self.folder("copy")
 		report = write(root / REL / "t3-cp.md", "- found it\nSTATUS: DONE\n")
 		entry = row("t3-cp", "beta", str(report), status_root=str(root), tasks=[3])
-		self.assertEqual(sweep._status_reason([entry]), "status not copied to project")
 		self.procs(entry)
 		results.finish_agent("t3-cp", "agent-done")
 		self.assertEqual((self.places["beta"] / "t3-cp.md").read_text(encoding="utf-8"), "- found it\nSTATUS: DONE\n")
-		self.assertIsNone(sweep._status_reason([entry]))
 		(self.places["beta"] / "t3-cp.md").unlink()
 		for status in (str(root / "handbook" / "agent-status" / "t3-cp.md"), str(self.places["beta"] / "t3-cp.md")):
 			lost = dict(entry, status=status, final="STATUS: DONE")
-			self.assertIn("status left in the copy (%s is not the registered status file" % report, sweep._status_reason([lost]) or "", status)
 			self.procs(lost)
 			with mock.patch.object(self.sf, "status_final", side_effect=lambda p, *a, **kw: "STATUS: DONE"):
 				_, err = self.quietly(results.finish_agent, "t3-cp", "agent-done")
 			self.assertIn("t3-cp status left in the copy", err)
 		write(report, "- half\n")
 		self.assertFalse(self.sf.collect_status("t3-cp", str(root), str(self.places["beta"] / "t3-cp.md"), key="beta"), "a report that is not finished holds nothing")
-		write(report, "STATUS: DONE\n")
-		write(self.places["beta"] / "t3-cp.md", "STATUS: DONE\n")
-		self.assertIsNone(sweep._status_reason([lost]), "its registered file is in the project")
 		far = write(self.places["home"] / "t2-far.md", "STATUS: DONE\n")
 		for top in (root, self.home):
 			self.assertFalse(self.sf.collect_status("t2-far", str(top), str(far), key="alpha"), "no report of a copy")
@@ -1136,7 +1129,6 @@ class Projects(unittest.TestCase):
 		self.procs(moved)
 		results.finish_agent("t9-job", "agent-done")
 		self.assertTrue((self.places["alpha"] / "t9-job.md").is_file(), "recorded for the home before the project was added")
-		self.assertIsNone(sweep._status_reason([moved]))
 
 	def test_copy_leaves_out(self):
 		"""A copy leaves out the status folder of its own project only, not a folder of that name somewhere else."""
@@ -1377,24 +1369,15 @@ class Projects(unittest.TestCase):
 		self.assertEqual(self.sf.registered_copy_status(str(report)), None)
 		self.procs(copied)
 		self.assertEqual(self.sf.registered_copy_status(str(report)), str(report))
-		sweep = self.m._submod("work_sweep")
-		self.assertEqual(sweep._status_reason([copied]), "status not copied to project")
 		self.assertIsNone(self.sf.registered_copy_status(str(path)))
 		results.finish_agent("t9-job", "agent-done")
 		self.assertEqual(path.read_text(encoding="utf-8"), "from the copy\nSTATUS: DONE\n")
-		self.assertIsNone(sweep._status_reason([copied]))
 
 	def test_upkeep(self):
-		"""The sweep, the completion check, the registry archive and the orphan report look at the job's own file."""
+		"""The completion check, the registry archive and the orphan report look at the job's own file."""
 		from smk.upkeep import agent_completion
-		sweep, archiver, orphans, now = (*(self.m._submod(name) for name in ("work_sweep", "archiver", "maintenance_files")), time.time())
+		archiver, orphans, now = (*(self.m._submod(name) for name in ("archiver", "maintenance_files")), time.time())
 		entry, path = self.decoy("t9-job", "- half\nSTATUS: HANDOFF\n", age=7200)
-		self.assertAlmostEqual(sweep._ended([entry]), path.stat().st_mtime, delta=1)
-		self.assertIn("last status is not DONE (STATUS: HANDOFF", sweep._status_reason([entry]))
-		held = dict(entry, held="failed", held_status="STATUS: HANDOFF", archived=entry["added"])
-		ctx = types.SimpleNamespace(agents={}, closed_tasks=set(), commands="")
-		self.assertEqual(sweep._reference_reason(ctx, held, set()), "held for review")
-		self.assertEqual(sweep._reference_reason(ctx, dict(held, held_status="STATUS: FAILED"), set()), "held status changed")
 		self.assertTrue(agent_completion.active(entry, "python3 tool.py %s" % path))
 		self.assertFalse(agent_completion.active(entry, "python3 tool.py %s" % (self.places["alpha"] / "t9-job.md")))
 		path.write_text("STATUS: DONE\n", encoding="utf-8")
@@ -1789,21 +1772,17 @@ class Projects(unittest.TestCase):
 					self.assertEqual((theirs.read_text(encoding="utf-8"), "STATUS: DONE" in mine.read_text(encoding="utf-8")), ("- runs\n", True))
 
 	def test_successor_of_an_archived_job(self):
-		"""The work folder of an ended job stays while its successor runs, also after its status file was archived."""
+		"""An archived status file still identifies the predecessor of a running job."""
 		from smk.upkeep import agent_completion
 		at = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time() - 30 * 86400))
 		for key, project in (("home", "home"), ("alpha", "alpha"), ("alpha", "home")):
 			with self.subTest(key, project=project), self.tooling(agent_cache_dir=str(self.state / "agents")):
 				write(self.places[key] / "archive" / "2026-11" / "t9-first.md", "STATUS: DONE\n", age=30 * 86400)
 				write(self.places[key] / "t9-second.md")
-				data = write(self.state / "agents" / "t9-first" / "data.bin", "input of the successor", age=30 * 86400)
 				tasks = [1 if key == "home" else 2]
-				first = row("t9-first", project, tasks=tasks, done=True, done_at=at, ended=at, added=at, work_dir=str(data.parent), result="good", outcome="DONE")
+				first = row("t9-first", project, tasks=tasks, done=True, done_at=at, ended=at, added=at, result="good", outcome="DONE")
 				second = row("t9-second", project, tasks=tasks, continues=[REL + "t9-first.md"], pid=os.getpid())
 				self.assertEqual(agent_completion.successors(first, [first, second]), [second])
-				self.procs(first, second)
-				self.run_kit("sweep-work", "--grace-hours", 0)
-				self.assertTrue(data.is_file(), "the successor still runs")
 
 	def test_helper_of_an_archived_job(self):
 		"""A helper file stays a helper file when the report of its job is archived: no agent of its own, never closed."""
@@ -1826,14 +1805,14 @@ class Projects(unittest.TestCase):
 			self.assertEqual(archived.read_text(encoding="utf-8"), "STATUS: FAILED\n")
 
 	def test_report_for_a_missing_project(self):
-		"""The report of a copy waits in the copy while the folder of its project is missing, and the sweep keeps the copy."""
+		"""The report of a copy waits in the copy while the folder of its project is missing."""
 		report = write(self.state / "agents" / "t2-copy" / "copy" / REL / "t2-copy.md", "STATUS: DONE\n", age=30 * 86400)
 		root = report.parents[2]
 		entry = row("t2-copy", "alpha", report.as_posix(), status_root=str(root), work_dir=str(root.parent), tasks=[2])
 		copies, reg = self.m._submod("copies"), {"t2-copy": dict(path=str(root), source=str(self.alpha))}
 		with self.tooling(agent_cache_dir=str(self.state / "agents")), self.away(self.alpha):
-			for args in (("status-all",), ("agent-done", "t2-copy"), ("sweep-work", "--grace-hours", 0)):
-				self.procs(dict(entry, done=args[0] == "sweep-work", ended=entry["added"] if args[0] == "sweep-work" else None))
+			for args in (("status-all",), ("agent-done", "t2-copy")):
+				self.procs(dict(entry, done=False, ended=None))
 				rc, out, err = self.in_process(args, "")
 				self.assertEqual((rc, report.is_file(), self.alpha.exists()), (0, True, False), (args, out, err))
 			out, run = [], copies.merge_copies
@@ -1970,15 +1949,13 @@ class Projects(unittest.TestCase):
 		self.assertEqual(sorted(keep), sorted("t9-%s-%s" % (what, key) for what in ("asked", "ready") for key in self.places))
 
 	def test_full_path_after_archive(self):
-		"""An entry with a full path finds its archived file as one with a relative path does: the sweep keeps the folder of a job that is not done."""
-		sweep = sys.modules.get("smk.upkeep.work_sweep") or importlib.import_module("smk.upkeep.work_sweep")
+		"""An entry with a full path finds its archived file as one with a relative path does."""
 		for key, folder in self.places.items():
 			live, old = folder / "t9-moved.md", write(folder / "archive" / "2026-12" / "t9-moved.md", "STATUS: HANDOFF\n")
 			write(folder / "archive" / "2026-11" / "t9-moved.md", "STATUS: DONE\n")
 			entry = row("t9-moved", key, live.as_posix(), done=True)
 			with self.subTest(key):
 				self.assertEqual(Path(self.sf.status_abspath(entry)), old)
-				self.assertIn("not DONE", sweep._status_reason([entry]) or "")
 				self.assertEqual([Path(p) for p in (self.sf.status_abspath(entry, strict=True), self.sf._norm_status(entry), self.sf.status_abspath(dict(entry, done=False)),
 				                                    self.sf.status_abspath(live.as_posix()))], [live] * 4)
 				write(live, "STATUS: DONE\n")

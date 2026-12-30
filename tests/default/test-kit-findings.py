@@ -262,7 +262,23 @@ class Findings(BatchCase):
 		self.assertIn("repaired in batch 1", out)
 		self.assertIn("2 rejected missing-test", out)
 		self.assertIn("not reproduced", out)
+		self.ok("batch", "fault", "1", "--file", self.file("b | missing-test | other.py | grade=minor | no example\n"))
+		self.assertEqual(self.state(), "joined")
+		for options, grade in (([], "major"), (["--grade", "critical"], "critical"), (["--grade", "major"], "major")):
+			self.ok("batch", "fault", "1", *options, "a", "calc.py", "wrong result")
+			minor, blocker = self.open_faults()
+			self.assertEqual((minor["grade"], blocker["grade"]), ("minor", grade))
+			with self.assertRaisesRegex(findings.KitError, "in repair"):
+				batch_run.passed("1")
+			if grade == "critical":
+				batch_run.repair("1")
+				brief = tkit.read(os.path.join(STATE, "batch-1", "faults.md"))
+				self.assertIn(grade, brief)
+				self.assertNotIn("no example", brief)
+			batch_run.fixed("1", [str(blocker["id"])])
 		self.ok("batch", "passed", "1")
+		self.assertIn("minor", self.ok("batch"))
+		self.assertIn("minor", self.ok("finding", "list", "--without-verdict"))
 
 	def test_upkeep_line(self):
 		"""A closed review with findings without a verdict is one line of the maintenance output."""

@@ -134,7 +134,8 @@ def short_of_memory():
 			if other == run or os.path.exists(os.path.join(other, "exit.json")) or os.path.getmtime(os.path.join(other, "spec.json")) <= mine:
 				continue
 			with open(os.path.join(other, "spec.json"), encoding="utf-8") as f:
-				younger = json.load(f).get("background")
+				spec = json.load(f)
+				younger = spec.get("background") if isinstance(spec, dict) else None
 				if isinstance(younger, dict) and not younger.get("hold"):
 					return None	# a younger one goes first
 		except (OSError, ValueError):

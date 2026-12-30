@@ -66,8 +66,8 @@ def check_help(proj):
 	_, ref = run(master, "help", "task-loop-check", cwd=proj)
 	ok(code == 0 and out == ref and out.count("task-loop-check [--pause") == 1 and "task_loop.stall_seconds" in out and "5-minute" not in out,
 	   "plugin command: same text as help, once, no fixed 5 minutes")
-	code, out = run(master, "bogus-cmd", "--help", cwd=proj)
-	ok(code != 0 and "unknown command 'bogus-cmd'" in out, "an unknown command keeps its error")
+	code, out = run(master, "sweep-work", "--help", cwd=proj)
+	ok(code != 0 and "unknown command 'sweep-work'" in out, "an unknown command keeps its error")
 	code, out = run(master, "post", "--help", cwd=proj)
 	ok("t-release" not in out and code != 0, "post keeps its own handling (usage error, no help text)")
 

@@ -242,14 +242,14 @@ def _busy(number):
 		_change(number, lambda record: record.pop("busy", None))
 
 
-def _open(record):
-	"""Return the open faults of a batch."""
-	return [f for f in record.get("faults", []) if f["open"]]
+def _blockers(record):
+	"""Open faults that need a repair before this batch can pass."""
+	return [f for f in record.get("faults", []) if batch.blocking(f)]
 
 
-def _known(faults, job, place, text):
+def _known(faults, job, place, text, grade):
 	"""True when this fault is open already."""
-	return any(f["open"] and (f["job"], f["place"]) == (job, place) and f["text"] == text for f in faults)
+	return any(f["open"] and (f["job"], f["place"], f["text"], f.get("grade", "major")) == (job, place, text, grade) for f in faults)
 
 
 def _next_fault(record):
@@ -258,14 +258,14 @@ def _next_fault(record):
 	return record["last_fault"]
 
 
-def _fault(record, job, place, text, source, finding=None):
+def _fault(record, job, place, text, source, finding=None, grade="major"):
 	"""Add a fault; `again` says that the same place of the same change failed before."""
 	faults = record.setdefault("faults", [])
-	if _known(faults, job, place, text):
+	if _known(faults, job, place, text, grade):
 		return
-	again = any((f["job"], f["place"]) == (job, place) and f.get("round", 0) < record.get("round", 0) for f in faults)
+	again = any(f.get("grade") != "minor" and (f["job"], f["place"]) == (job, place) and f.get("round", 0) < record.get("round", 0) for f in faults)
 	faults.append({"id": _next_fault(record), "job": job, "place": place, "text": text, "source": source, "open": True,
-	               "again": again, "round": record.get("round", 0)})
+	               "grade": grade, "again": again, "round": record.get("round", 0)})
 	if finding:
 		faults[-1]["finding"] = finding
 
@@ -340,7 +340,7 @@ def _join(source, joint, record, rels):
 
 
 def _settle(number):
-	"""Open conflict markers in a changed file are a fault; the state follows the open faults."""
+	"""Open conflict markers in a changed file are a fault; the state follows the blockers."""
 	record = batch.read()["batches"][number]
 	source, job, C = source_of(record["project"]), "batch-" + number, _copies()
 	joint = _folder(job)
@@ -359,7 +359,7 @@ def _settle(number):
 		for rel in marked:
 			if not any(f["open"] and f["place"] == rel and f["source"] == "markers" for f in record.get("faults", [])):
 				_fault(record, "?", rel, "open conflict markers", "markers")
-		record["state"] = "repair" if _open(record) else "joined"
+		record["state"] = "repair" if _blockers(record) else "joined"
 	_change(number, put)
 
 
@@ -439,7 +439,7 @@ def run(number, again=False):
 		print("no test command: set copies.test or give --test with `batch add`")
 	_change(number, lambda r: r.update(changes=record["changes"], faults=found["faults"], tests=results, round=0, reviewed=False, counts={}, split=None, ordered=None))
 	_settle(number)
-	print("batch %s joined in %s: %d fault(s)" % (number, joint, len(_open(batch.read()["batches"][number]))))
+	print("batch %s joined in %s: %d fault(s)" % (number, joint, len(_blockers(batch.read()["batches"][number]))))
 
 
 def test(number, every=False):
@@ -475,26 +475,32 @@ def _write(number, name, lines):
 
 
 def fault(number, found):
-	"""Handle `batch fault`: record the review findings FOUND [(change, kind, place, text)] as findings and as faults to repair."""
+	"""Handle `batch fault`: record each finding with its grade. An omitted grade means major."""
 	record = _batch(number, ("joined", "repair", "passed"))
 	changes = {c["job"]: c["tasks"] for c in record["changes"]}
-	for job, _, _, _ in found:
+	found = [(*row, "major") if len(row) == 4 else row for row in found]
+	for job, _, _, _, grade in found:
+		if grade not in findings.GRADES:
+			raise KitError("batch fault: --grade needs critical, major or minor")
 		if job != "?" and job not in changes:
 			raise KitError("batch fault: %s is not a change of batch %s" % (job, number))
 
 	def put(r):
 		"""Record the new faults as findings and add them, both while no other command can write the batch list."""
-		new = []
-		for job, kind, place, text in found:
-			if not _known(r.get("faults", []), job, place, text) and not any((job, place, text) == (n["change"], n["place"], n["claim"]) for n in new):
-				new.append({"tasks": changes.get(job, []), "change": job, "place": place, "claim": text, "kind": kind})
+		new, seen = [], set()
+		for job, kind, place, text, grade in found:
+			key = (job, place, text, grade)
+			if key not in seen and not _known(r.get("faults", []), *key):
+				new.append({"tasks": changes.get(job, []), "change": job, "place": place, "claim": text, "kind": kind, "grade": grade})
+				seen.add(key)
 		if not new:
 			return []
 		# reuse: a run that stopped after this write and before the batch list was saved left its findings behind
 		ids = findings.add("batch-" + number, new, "batch-" + number, reuse=True)
 		for row, ident in zip(new, ids):
-			_fault(r, row["change"], row["place"], row["claim"], "review", ident)
-		r["state"] = "repair"
+			_fault(r, row["change"], row["place"], row["claim"], "review", ident, row["grade"])
+		if _blockers(r):	# a minor finding also leaves an existing pass in force
+			r["state"] = "repair"
 		return ids
 	ids = _change(number, put)
 	if ids:
@@ -537,7 +543,7 @@ def repair(number):
 	record = _batch(number, ("repair",))
 	key = record["project"]
 	source, joint = source_of(key), _folder("batch-" + number)
-	out = [c for c in record["changes"] if c.get("repairs", 0) >= 2 and any(f["job"] == c["job"] for f in _open(record))]
+	out = [c for c in record["changes"] if c.get("repairs", 0) >= 2 and any(f["job"] == c["job"] for f in _blockers(record))]
 	lost = []
 	for change in out:
 		if change.get("applied"):
@@ -554,30 +560,30 @@ def repair(number):
 		"""Remove the set aside changes and their faults from the batch."""
 		r["last_fault"] = max([r.get("last_fault", 0)] + [f["id"] for f in r.get("faults", [])])	# their numbers are not given again
 		r["changes"] = [c for c in r["changes"] if c["job"] not in gone]
-		r["faults"] = [f for f in r.get("faults", []) if f["job"] not in gone]
+		r["faults"] = [f for f in r.get("faults", []) if f["job"] not in gone or f.get("grade") == "minor"]
 		for job, problem in lost:
 			if job not in gone:
 				next(c for c in r["changes"] if c["job"] == job)["applied"] = False
 				_fault(r, job, "merge", problem, "merge")
 	_change(number, take)
 	_settle(number)
-	if not _open(batch.read()["batches"][number]):
-		print("batch %s: no fault left; run `batch test %s`" % (number, number))
+	if not _blockers(batch.read()["batches"][number]):
+		print("batch %s: no blocking fault left; run `batch test %s`" % (number, number))
 		return
 
 	def count(r):
-		"""Count one repair round for each change with an open fault."""
+		"""Count one repair round for each change with an open blocker."""
 		for change in r["changes"]:
-			if any(f["job"] == change["job"] for f in _open(r)):
+			if any(f["job"] == change["job"] for f in _blockers(r)):
 				change["repairs"] = change.get("repairs", 0) + 1
 		r["round"] = r.get("round", 0) + 1
-		return _open(r)
+		return _blockers(r)
 	faults = _change(number, count)
 	lines = ["# Faults of batch %s" % number, "", "Work on the joint copy only: %s. Repair every fault below, change nothing else." % joint,
 	         "A change that did not fit is not in the copy: put it in by hand. Then `master.py batch fixed %s FAULT...` for each repaired one." % number,
 	         "A test fault without a change (?) has to be traced first."]
 	for f in faults:
-		lines += ["", "## Fault %d: %s, %s (%s)" % (f["id"], f["job"], f["place"], f["source"])]
+		lines += ["", "## Fault %d: %s, %s (%s, %s)" % (f["id"], f["job"], f["place"], f["source"], f.get("grade", "major"))]
 		if f.get("again"):
 			lines.append("Second failure of this place: simplify it or take it out, do not patch it again.")
 		lines.append(f["text"])
@@ -586,7 +592,7 @@ def repair(number):
 
 def fixed(number, ids):
 	"""Handle `batch fixed`: close the named faults."""
-	record = _batch(number, ("repair",))
+	record = _batch(number, ("repair", "joined", "passed", "installed"))
 	known = {str(f["id"]): f for f in record.get("faults", [])}
 	if not ids or any(i not in known for i in ids):
 		raise KitError("batch fixed: faults of batch %s: %s" % (number, ", ".join(known) or "none"))
@@ -606,12 +612,13 @@ def fixed(number, ids):
 				if change["job"] == known[i]["job"] and known[i]["source"] == "merge":
 					change["applied"] = True
 	_change(number, put)
-	_settle(number)
+	if record["state"] == "repair":
+		_settle(number)
 
 
 def drop(number, ident, reason):
 	"""Handle `batch drop`: close a review fault that the check did not confirm; its finding is rejected for REASON."""
-	record = _batch(number, ("repair",))
+	record = _batch(number, ("repair", "joined", "passed", "installed"))
 	found = next((f for f in record.get("faults", []) if str(f["id"]) == ident and f["source"] == "review" and f["open"]), None)
 	if found is None:
 		raise KitError("batch drop: %s is not an open review fault of batch %s" % (ident, number))
@@ -624,18 +631,19 @@ def drop(number, ident, reason):
 			if str(f["id"]) == ident:
 				f.update(open=False, dropped=True)
 	_change(number, put)
-	_settle(number)
+	if record["state"] == "repair":
+		_settle(number)
 
 
 def passed(number, full=None):
-	"""Handle `batch passed`: mark the batch as ready to install when nothing is open."""
+	"""Handle `batch passed`: mark the batch as ready to install when no blocker is open."""
 	from smk.upkeep import batch_review
 	_batch(number, ("joined", "repair"))
 	_settle(number)
 	record = _batch(number, ("joined", "repair"))
 	source, job = source_of(record["project"]), "batch-" + number
 	sha = _sha(job)
-	if _open(record):
+	if _blockers(record):
 		raise KitError("batch passed: batch %s is in repair, faults are open (`batch`)" % number)
 	failed = [c for c in _commands(record, source) if record.get("tests", {}).get(c) != [True, sha]]
 	if failed:
@@ -665,7 +673,7 @@ def passed(number, full=None):
 
 	def done(r):
 		"""Mark the batch passed unless a fault or a change came in meanwhile."""
-		if _open(r) or _sha(job) != sha:
+		if _blockers(r) or _sha(job) != sha:
 			raise KitError("batch passed: a fault or a change came in meanwhile")
 		r.update(state="passed", passed_sha=sha)
 	_change(number, done)
@@ -737,8 +745,11 @@ def cli(verb, args):
 		return batch_review.done(number, _batch(number, ("joined", "repair")), rest[1:])
 	if verb == "fault" and len(rest) == 2 and rest[0] == "--file":
 		return fault(number, findings.parse(rest[1]))
-	if verb == "fault" and len(rest) >= 3:
-		return fault(number, [(rest[0], "fault", rest[1], " ".join(rest[2:]))])
+	if verb == "fault":
+		grade = batch._take(rest, "--grade")
+		if len(rest) < 3 or "--grade" in rest or rest[0] == "--file":
+			raise KitError(batch.USAGE)
+		return fault(number, [(rest[0], "fault", rest[1], " ".join(rest[2:]), "major" if grade is None else grade)])
 	if verb == "drop" and len(rest) >= 2:
 		with _busy_known(number):
 			return drop(number, rest[0], " ".join(rest[1:]))

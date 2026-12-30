@@ -566,7 +566,7 @@ class Lookups(unittest.TestCase):
 
 	def ran(self, ts, **more):
 		with open(self.rows, "a", encoding="utf-8") as f:
-			f.write(json.dumps(dict({"ts": ts, "tool": "doc-search", "op": "q", "ok": True, "project_id": "home"}, **more)) + "\n")
+			f.write(json.dumps(dict({"ts": ts, "tool": "doc-search", "op": "q", "ok": True, "project_id": "home", "agent": "mine"}, **more)) + "\n")
 
 	def test_which_rows_count(self):
 		for name, rows, counts in (("its own", [(1, {})], True), ("an older row saved last", [(1, {}), (-2, {})], True),

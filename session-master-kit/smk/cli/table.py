@@ -199,7 +199,6 @@ COMMANDS = (
 	Command('query', "smk.upkeep.query:cli", 'query "SELECT ..." [--json | --csv] | query --views [--json]', ('query',), report_plugins=False),
 	Command('batch', "smk.upkeep.batch:cli", 'batch [add JOB [--task N[,N]] [--patch FILE] [--urgent] | start --now | delay MINUTES [REASON]]', ('batch',), report_plugins=False, project_option=True),
 	Command('optimize', "smk.cli.kit_commands:cmd_optimize", 'optimize [--list|--dry-run|--apply|--undo]', ('optimize',)),
-	Command('sweep-work', "smk.cli.agent_commands:cmd_sweep_work", 'sweep-work [--dry-run] [--grace-hours H] [--audit | --disposable | --dedupe]', ('sweep-work',)),
 	Command('results', "smk.cli.agent_commands:cmd_results", 'results [JOB] [--run N]', ('results',)),
 	Command('recurring', "smk.cli.kit_commands:cmd_recurring", 'recurring [list]', ('recurring',)),
 	Command('maintenance', "smk.cli.kit_commands:cmd_maintenance", 'maintenance [--dry-run] [--part NAME[,NAME]]', ('maintenance',)),

@@ -23,4 +23,6 @@ You change nothing in the real code or tests.
 7. SECOND PASS: go through the changes from the last to the first, run what you accepted without a run, and write down what you
    found ("nothing" needs the list of what you ran). Say what you did not check; a change with a changed function you did not open or
    attack cannot PASS.
-8. Write every fault into faults.md in your work folder as soon as you find it.
+8. Write every fault into faults.md in your work folder as soon as you find it. Grade it critical for data loss or damage, a leaked
+   secret or an unusable program, major for wrong results or failure in normal use, minor for everything else including a missing test.
+   An ungraded fault counts as major. Critical and major faults block the pass. List minor faults for later, never fail a review for them.

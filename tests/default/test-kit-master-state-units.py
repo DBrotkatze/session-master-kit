@@ -373,8 +373,8 @@ class LoopSubscriptions(unittest.TestCase):
 			self.assertEqual(read.call_count, 6)
 
 
-class WorkSweep(unittest.TestCase):
-	"""Exercise sweep decisions and deletion with real registry entries in the temp project."""
+class AgentCompletion(unittest.TestCase):
+	"""Exercise registration and completion with real registry entries in the temp project."""
 
 	def setUp(self):
 		"""Create one completed job with a closed linked task and a work folder."""
@@ -382,13 +382,11 @@ class WorkSweep(unittest.TestCase):
 		self.root = Path(tempfile.mkdtemp(dir=TMP)).resolve()
 		self.work = self.root / "follow-up"
 		self.work.mkdir()
-		self.sweep = M._submod("work_sweep")
 		mocks = ExitStack()
 		self.addCleanup(mocks.close)
 		mocks.enter_context(patch.dict(M.TOOLING, {"agent_cache_dir": str(self.root)}))
-		mocks.enter_context(patch.dict(M.CONFIG, work_sweep={"enabled": True}))
 		mocks.enter_context(patch.object(M, "t_load", return_value=("", [], ["### T1 | closed"])))
-		self.status = Path(status("sweep-follow-up", ""))
+		self.status = Path(status("follow-up", ""))
 		self.add()
 		self.prior_report = b"previous report\r\nSTATUS: DONE\r\n"
 		self.status.write_bytes(self.prior_report)
@@ -488,7 +486,7 @@ class WorkSweep(unittest.TestCase):
 						state.assert_called_once_with(dict(pid=123, lstart="job-start"))
 
 	def test_handoff_chain(self):
-		"""An explicit successor protects the archived predecessor until its last branch finishes."""
+		"""A handoff with an explicit successor is archived and held."""
 		self.status.write_text("STATUS: HANDOFF\n")
 		os.utime(self.status, (1, 1))
 		child = dict(kind="agent", agent="child", status=status("child", ""), continues=[str(self.status)])
@@ -497,144 +495,9 @@ class WorkSweep(unittest.TestCase):
 		with patch.object(M.PC, "list_processes", return_value=[dict(cmd="unrelated")]):
 			M._submod("maintenance").part_agents({}, False, time.time())
 			self.assertEqual(M.read_procs()[0]["held"], "handoff")
-			self.sweep.run(out=lambda line: None)
-			self.assertTrue(self.work.exists())
-			Path(child["status"]).write_text("STATUS: DONE\n")
-			self.sweep.run(out=lambda line: None)
-			self.assertFalse(self.work.exists())
-			self.assertNotIn("held", M.read_procs()[0])
 
-	def test_completion_scope(self):
-		"""Check only matching copies and work folders at completion, including dated aliases."""
-		other = self.root / "other"
-		other.mkdir()
-		ctx = self.sweep.Context()
-		ctx.agents["other"] = [dict(agent="other", work_dir=str(other))]
-		ctx.copies = {"follow-up-20250101": dict(path=str(self.work)), "other": dict(path=str(other))}
-		with patch.object(self.sweep, "Context", return_value=ctx), patch.object(self.sweep, "decide", return_value=(False, "kept")) as decide:
-			self.sweep.complete("follow-up", out=lambda line: None)
-			self.assertEqual([c.args[1:3] for c in decide.call_args_list], [("copy", "follow-up-20250101"), ("work", "follow-up")])
-			decide.reset_mock()
-			self.sweep.collect(ctx)
-			self.assertEqual(decide.call_count, 4)
-
-	def test_artifacts(self):
-		"""A content match can release unique work. Cache cleanup is explicit and scoped."""
-		source = Path(PROJ, "sources")
-		source.mkdir()
-		tool = self.work / "one.py"
-		tool.write_bytes(b"unique")
-		(source / "other.py").write_bytes(b"missed")
-		cache = self.work / "nested" / "build"
-		cache.mkdir(parents=True)
-		(cache / "x").write_bytes(b"data")
-		lines = []
-		cfg = dict(source_roots=["sources"], disposable=["nested/build"])
-		with patch.dict(M.CONFIG, work_sweep=cfg):
-			self.assertEqual(self.sweep.cli(["--audit"], out=lines.append), 0)
-			self.assertIn("UNARCHIVED follow-up/one.py", lines)
-			self.sweep.run(out=lines.append)
-			self.assertTrue(tool.exists())
-			self.assertEqual(self.sweep.cli(["--disposable", "--dry-run"], out=lines.append), 0)
-			self.assertTrue(cache.exists())
-			self.assertEqual(self.sweep.cli(["--disposable"], out=lines.append), 0)
-			self.assertFalse(cache.exists())
-			self.assertTrue(tool.exists())
-			cfg["disposable"] = ["../outside"]
-			self.assertEqual(self.sweep.cli(["--disposable"], out=lines.append), 1)
-			(source / "other.py").write_bytes(tool.read_bytes())
-			self.sweep.cli(["--audit"], out=lines.append)
-			self.assertTrue(any("MATCH follow-up/one.py" in line for line in lines), lines)
-			self.sweep.run(out=lines.append)
-			self.assertFalse(self.work.exists(), lines)
-
-	def test_dedupe(self):
-		"""Dry measurement writes nothing and an unavailable clone never removes a duplicate."""
-		for name in ("alpha", "beta"):
-			(self.work / name).write_bytes(b"same")
-		lines = []
-		with patch.object(M.PC, "clone_file", return_value=False) as clone:
-			self.sweep.cli(["--dedupe", "--dry-run"], out=lines.append)
-			clone.assert_not_called()
-			self.assertIn("1 duplicate file(s), 4 logical bytes", lines[-1])
-			self.sweep.cli(["--dedupe"], out=lines.append)
-			clone.assert_called_once()
-			self.assertEqual(sorted(p.name for p in self.work.iterdir()), ["alpha", "beta"])
-
-	def test_sweep_rechecks_question_references(self):
-		"""A new question protects its job without a boundary search for every unrelated name."""
-		from smk.agents import workdirs
-		ctx = self.sweep.Context()
-		items, _ = self.sweep.collect(ctx)
-		self.assertTrue(items[0]["ok"])
-		ledger = M._submod("ledger")
-		block = "### Q1 | Check /follow-up/, build.v2-job and longer-name-here\n"
-		unrelated = ["unrelated-job-%d" % n for n in range(64)]
-		with patch.object(ledger, "q_load", return_value=("", [block], [])), \
-		     patch.object(workdirs.re, "search", wraps=workdirs.re.search) as search:
-			keep = M.keep_jobs(known_jobs=unrelated + ["build.v2-job", "longer-name"], strict=True)
-			self.assertIn("open Q1", keep["build.v2-job"])
-			self.assertNotIn("longer-name", keep)
-			self.assertLess(sum(c.args[1] == block for c in search.call_args_list), len(unrelated))
-			self.assertEqual(self.sweep.apply(ctx, items)[:3], (0, 0, 0))
-		self.assertTrue(self.work.is_dir())
-
-	def test_sweep_probes_new_process_once(self):
-		"""A process registered after collection still protects the folder at the final check."""
-		ctx = self.sweep.Context()
-		items, _ = self.sweep.collect(ctx)
-		self.assertTrue(items[0]["ok"])
-		proc = dict(kind="proc", pid=HOLDER.pid, log=str(self.work / "run.log"))
-		M.write_procs(M.read_procs() + [proc])
-		with patch.object(M, "proc_alive", return_value=True) as alive:
-			self.assertEqual(self.sweep.apply(ctx, items)[:3], (0, 0, 0))
-			alive.assert_called_once_with(proc)
-		self.assertTrue(self.work.is_dir())
-
-	def test_many_finished_agents(self):
-		"""Remember finished runs between sweeps, including agent-done, and retry retained work only when due."""
-		now = 100000
-		rows = M.read_procs() + [dict(kind="agent", agent="old-%d" % i, done=True) for i in range(500)]
-		M.write_procs(rows)
-		with patch.object(M, "t_load", return_value=("", ["### T1 | open"], [])):
-			self.assertIsNone(self.sweep.loop_step(now=now))
-			self.assertTrue(self.work.is_dir())
-		with patch.object(self.sweep, "collect", wraps=self.sweep.collect) as collect:
-			self.assertIsNone(self.sweep.loop_step(now=now + 1))
-			collect.assert_not_called()
-			rows.append(dict(kind="agent", agent="explicit", done=True))
-			M.write_procs(rows)
-			self.sweep.complete("explicit", out=lambda line: None)
-			collect.reset_mock()
-			self.assertIsNone(self.sweep.loop_step(now=now + 2))
-			collect.assert_not_called()
-		new = self.root / "new"
-		rows.append(dict(kind="agent", agent="new", done=True))
-		for tick, run in enumerate(("first", "second"), 3):
-			rows[-1]["run_id"] = run
-			M.write_procs(rows)
-			new.mkdir()
-			self.assertIn("removed 1 folder(s)", self.sweep.loop_step(now=now + tick))
-			self.assertFalse(new.exists())
-			self.assertTrue(self.work.is_dir())
-		self.assertIn("removed 1 folder(s)", self.sweep.loop_step(now=now + 86400))
-		self.assertFalse(self.work.exists())
-
-	def test_name_only_sweep_state(self):
-		"""Adopt old notices without sweeping early or hiding the next run under the same name."""
-		self.sweep._write_state({"last": 100000, "noticed": ["follow-up"]})
-		self.assertIsNone(self.sweep.loop_step(now=100001))
-		self.assertTrue(self.work.is_dir())
-		self.add()
-		self.status.write_bytes(b"another report\nSTATUS: DONE\n")
-		self.assertIn("removed 1 folder(s)", self.sweep.loop_step(now=100002))
-		self.assertFalse(self.work.exists())
-
-	def test_reregistration_protects_finished_jobs_folder(self):
-		"""Re-registering with the old report survives both a previously collected sweep and the next loop sweep."""
-		ctx = self.sweep.Context()
-		items, _ = self.sweep.collect(ctx)
-		self.assertTrue(items[0]["ok"])
+	def test_reregistration_with_old_report(self):
+		"""A new run keeps the old report without adopting its final status."""
 		old_run = M.read_procs()[0]["run_id"]
 		self.add()
 		entry, = M.read_procs()
@@ -642,21 +505,13 @@ class WorkSweep(unittest.TestCase):
 		self.assertEqual(M.agent_state(entry), "UNKNOWN")
 		self.assertEqual(quiet(M.sync_status_done)[0], [])
 		self.assertTrue(self.status.read_bytes().startswith(self.prior_report))
-		self.assertEqual(self.sweep.apply(ctx, items)[:3], (0, 0, 0))
-		self.assertIsNone(self.sweep.loop_step())
-		self.assertTrue(self.work.is_dir())
-		self.status.write_bytes(b"new report\r\nSTATUS: DONE\r\n")
-		self.assertIn("removed 1 folder(s)", self.sweep.loop_step())
-		self.assertFalse(self.work.exists())
 
-	def test_live_worker_protects_finished_jobs_folder(self):
-		"""A worker that outlives its final report still protects the work folder."""
+	def test_live_worker_is_finishing(self):
+		"""A worker still running after its final report is finishing."""
 		entry, = M.read_procs()
 		entry.update(worker_pid=HOLDER.pid, worker_lstart=M.proc_start_time(HOLDER.pid))
 		M.write_procs([entry])
 		self.assertEqual(M.agent_state(entry), "FINISHING")
-		self.assertIsNone(self.sweep.loop_step())
-		self.assertTrue(self.work.is_dir())
 
 
 if __name__ == "__main__":

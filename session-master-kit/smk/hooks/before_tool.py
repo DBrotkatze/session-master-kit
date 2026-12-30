@@ -41,16 +41,15 @@ from smk.base.flat import submod as _submod
 def hook():
 	"""PreToolUse hook: read the payload from stdin and print a deny decision when the master lock, a file lock or a plugin blocks the call; fails open."""
 	try:
-		raw = json.load(sys.stdin)
+		raw = json.loads(edit_paths.call_text())
 	except Exception:
 		return 0
 	if not isinstance(raw, dict):
 		return 0
 	proto, data = P.normalize_hook_payload(raw)
-	# not left to the path functions: which of them fail on half a character differs between the systems. pre_tool_hook blocks the call
+	if edit_paths.invalid_text(data):
+		return 2
 	command = (data.get("tool_input") or {}).get("command")
-	for text in [path for path, _ in edit_paths.targets(data, home.REPO)] + [command if isinstance(command, str) else ""]:
-		text.encode("utf-8")
 	if home.PROJECTS:
 		data["project_id"] = home.PROJECTS.on_disk(common._hook_cwd(data)) or "home"
 		paths = common._edit_paths(data)
@@ -734,7 +733,7 @@ def pre_tool_hook():
 	A call whose text is not valid is blocked,
 	and so is an agent's call when the checks fail while no install is pending."""
 	import io
-	payload = sys.stdin.read()	# kept, so that a retry during an install sees the same payload
+	payload = edit_paths.call_text()	# kept, so that a retry during an install sees the same payload
 	for attempt in range(10):
 		sys.stdin = io.StringIO(payload)
 		try:

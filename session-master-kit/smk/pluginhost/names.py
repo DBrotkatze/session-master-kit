@@ -269,7 +269,6 @@ OWNER = {
 	"cmd_status": "smk.cli.session_commands",
 	"cmd_status_all": "smk.cli.agent_commands",
 	"cmd_stop_hook": "smk.cli.session_commands",
-	"cmd_sweep_work": "smk.cli.agent_commands",
 	"cmd_t_add": "smk.cli.item_commands",
 	"cmd_t_amend": "smk.cli.item_commands",
 	"cmd_t_block": "smk.cli.item_commands",

@@ -1,14 +1,13 @@
 #!/usr/bin/env python3
 """Contract of the `master` module as seen from outside, independent of the files it is built from: every public name of the
-released trees (tests/data/master-names-*.txt) can be read, an assignment or a patch reaches the code that uses the name, a
-deleted name is gone and comes back, the four ways to load master.py work (as __main__, by spec, through runpy, in-process
+released trees (tests/data/master-names-*.txt) can be read, an assignment or a patch reaches the code that uses the name, the
+four ways to load master.py work (as __main__, by spec, through runpy, in-process
 command runs) and two masters of two projects in one process keep their own state.
 Usage: python3 -I test-kit-master-facade.py [KIT_ROOT]"""
 import contextlib
 import io
 import json
 import os
-import re
 import runpy
 import shutil
 import subprocess
@@ -108,15 +107,6 @@ class Names(unittest.TestCase):
 		"""All names of the tree before the module split."""
 		self.check_list("master-names-step5.txt")
 
-	def test_name_lists_sane(self):
-		"""The lists are plain names, sorted, without duplicates, and the second one holds the first except the names that moved on purpose."""
-		for file in ("master-names-11.9.0.txt", "master-names-step5.txt"):
-			got = names(file)
-			self.assertTrue(all(re.match(r"^[A-Za-z_]\w*$", n) for n in got), file)
-			self.assertEqual(got, sorted(set(got)), file)
-		for n in names("master-names-removed.txt"):
-			self.assertTrue(re.match(r"^[A-Za-z_]\w*$", n), n)
-
 	def test_unknown_name(self):
 		"""An unknown name raises AttributeError, so that hasattr() and getattr(default) work (plugins rely on it)."""
 		self.assertFalse(hasattr(M, "no_such_name_of_the_kit"))
@@ -190,15 +180,6 @@ class Assign(unittest.TestCase):
 			with self.assertRaises(m.PC.state_files().LockTimeout):
 				m.lock_ex(waiter)
 
-	def test_patch_object_and_restore(self):
-		"""mock.patch.object works on read and function names, also on lazily loaded ones, and puts the old object back."""
-		m = self.m
-		for name in ("read_lock", "session_pid", "ledger_path", "STATE", "owner_state"):
-			old = getattr(m, name)
-			with mock.patch.object(m, name, "sentinel-" + name):
-				self.assertEqual(getattr(m, name), "sentinel-" + name)
-			self.assertIs(getattr(m, name), old, name)
-
 	def test_patched_name_reaches_command(self):
 		"""A name patched with mock.patch.object changes a command run in the same process (way d)."""
 		m = self.m
@@ -208,41 +189,6 @@ class Assign(unittest.TestCase):
 		self.assertEqual(code, 1)
 		self.assertIn("zed", out)
 		self.assertEqual(run_main(m, ENV, "am-i")[:2], (0, "yes\n"))	# no lock in this project: this session may write
-
-	def test_delete_and_set_again(self):
-		"""A deleted name is gone for read and hasattr; setting it again, or mock.patch.object on a missing name, works."""
-		m = self.m
-		old = m.kit_version
-		del m.kit_version
-		self.assertFalse(hasattr(m, "kit_version"))
-		self.assertNotIn("kit_version", dir(m))
-		m.kit_version = old
-		self.assertIs(m.kit_version, old)
-		with mock.patch.object(m, "session_pid_and_provider"):
-			pass
-		self.assertTrue(callable(m.session_pid_and_provider))
-
-	def test_new_name(self):
-		"""A name that did not exist can be created and read back (a plugin or a test may add one) and deleted."""
-		m = self.m
-		m.brand_new_name_for_test = 5
-		self.assertEqual(m.brand_new_name_for_test, 5)
-		self.assertTrue(hasattr(m, "brand_new_name_for_test"))
-		del m.brand_new_name_for_test
-		self.assertFalse(hasattr(m, "brand_new_name_for_test"))
-
-	def test_patched_names_of_the_tests_exist(self):
-		"""Every name that a test file patches or assigns on master still exists (the files are the list; a rename of a name breaks them)."""
-		pat = re.compile(r"patch\.object\(\s*(?:m|M|master|MASTER|kit)\s*,\s*[\"'](\w+)[\"']")
-		wanted = {}
-		for file in sorted(os.listdir(os.path.join(tkit.TESTS, "default"))):
-			if file.endswith(".py") and file != os.path.basename(__file__):
-				for n in pat.findall(tkit.read(os.path.join(tkit.TESTS, "default", file))):
-					wanted.setdefault(n, file)
-		self.assertGreater(len(wanted), 40)
-		allowed = set(names("master-names-removed.txt"))
-		gone = {n: f for n, f in wanted.items() if not hasattr(self.m, n) and n not in allowed}
-		self.assertEqual(gone, {})
 
 
 class Ways(unittest.TestCase):

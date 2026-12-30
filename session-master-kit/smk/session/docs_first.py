@@ -121,21 +121,29 @@ def _pend(marker, key):
 def _completed(marker, key):
 	"""True when a search noted as started for KEY ("all": every project) has completed since: the search tools record each query
 	that ran, with its end and the agent job that ran it, in sqlite-metrics.jsonl of the state folder. Parallel searches can save their
-	rows in another order than they ended."""
-	job = os.environ.get("SMK_AGENT_JOB")
+	rows in another order than they ended. Native children share a job label, so a completed row can be used only once."""
+	job = (os.environ.get("SMK_AGENT_JOB") or "")[:120] or None	# same field as the search tools
 	try:
 		since = os.stat(_note(marker, key) + PENDING).st_mtime - ROUNDING
 		with open(os.path.join(home.STATE, METRICS), encoding="utf-8", errors="replace") as stream:
 			lines = stream.readlines()
 	except OSError:
 		return False
+	seen = {}
 	for line in reversed(lines):
 		try:
 			row = json.loads(line)
 			if row["ts"] < since - DISORDER:
 				return False
-			if row["ts"] >= since and row.get("agent") in (None, job) and row["ok"] is True and row["op"] in QUERIES and row["tool"] + ".py" in SEARCH_TOOLS \
+			if row["ts"] >= since and row.get("agent") == job and row["ok"] is True and row["op"] in QUERIES and row["tool"] + ".py" in SEARCH_TOOLS \
 			   and (key == "all" or row.get("project_id", "home") == key):
+				# Identical rows can occur in the same millisecond. Claim each occurrence atomically, even across hook processes.
+				seen[line] = seen.get(line, 0) + 1
+				receipt = hashlib.sha1(line.encode("utf-8")).hexdigest()
+				try:
+					_create(os.path.join(home.STATE, FOLDER, "used-%s-%d" % (receipt, seen[line])))
+				except FileExistsError:
+					continue
 				return True
 		except (ValueError, KeyError, TypeError):
 			continue

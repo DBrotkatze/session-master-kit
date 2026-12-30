@@ -172,7 +172,8 @@ def review(number, record):
 		         "JOINT REVIEW: batch %s; changes: %s" % (number, " ".join(c["job"] for c in part)),
 		         "CHANGE SIZES: " + json.dumps(_sizes(part, source, joint), sort_keys=True), "", strict, "",
 		         "One row per change. Plant your own faults in every change and report for each the number planted and caught.",
-		         "Write all findings into one file, one line each: `JOB | fault or missing-test | PLACE | what and where`.",
+		         "Write each finding in faults.md as `JOB | fault or missing-test | PLACE | grade=GRADE | what goes wrong and when, proven or only read`.",
+		         "Use critical, major or minor for GRADE. Mark a withdrawn line with ~~ at the start and give the reason.",
 		         "When the review is done, faults or none, give the master the file and the counts `%s`." % done,
 		         "A pass needs planted faults in every change, each caught. Name every miss that cannot matter, with the reason: "
 		         '`--accept "JOB=the missed fault | why it is accepted"`; the reason names the file or test that shows it.',

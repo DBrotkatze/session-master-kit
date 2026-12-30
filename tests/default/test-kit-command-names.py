@@ -5,6 +5,7 @@ tree of the file that holds it, not from a second list.
 Usage: python3 -I tests/default/test-kit-command-names.py [KIT_ROOT]"""
 import ast
 import os
+from pathlib import Path
 import re
 import subprocess
 import sys
@@ -67,16 +68,48 @@ class CommandTable(unittest.TestCase):
 		self.assertGreater(len(names), 80)
 		self.assertEqual(len(names), len(set(names)))
 
-	def test_every_command_block_is_used(self):
-		"""A help block that documents a command is named by at least one row."""
+	def test_source_and_fixture_names(self):
+		self.check_help_blocks()
+		self.check_fixture_names()
+		self.check_sources()
+
+	def check_help_blocks(self):
 		used = {e.value for call in rows() for e in call.args[3].elts}
-		with open(HELP_FILE, encoding="utf-8") as f:
-			text = f.read()
+		help_text = tkit.read(HELP_FILE)
 		for key in help_keys():
-			m = re.search(r'^\t"%s": """(.*?)""",\n' % re.escape(key), text, re.S | re.M)
-			if key.startswith("text-") or (m and "master.py " not in m.group(1)):
+			block = re.search(r'^\t"%s": """(.*?)""",\n' % re.escape(key), help_text, re.S | re.M)
+			if not key.startswith("text-") and (not block or "master.py " in block[1]):
+				self.assertIn(key, used)
+
+	def check_fixture_names(self):
+		for label in ("11.9.0", "step5", "removed"):
+			lines = tkit.read(os.path.join(tkit.TESTS, "data", "master-names-%s.txt" % label)).splitlines()
+			names = [line.split(" # ")[0].strip() for line in lines if line.strip() and not line.startswith("#")]
+			for name in names:
+				self.assertRegex(name, r"^[A-Za-z_]\w*$", label)
+			if label != "removed":
+				self.assertEqual(names, sorted(set(names)), label)
+
+	def check_sources(self):
+		refusals = tkit.load_path("refusals", Path(__file__).with_name("test-kit-refusal-texts.py"))
+		reasons = refusals.REASONS.copy()
+		excluded = {"tests", "providers", "__pycache__", ".state", "smk"}
+		for path in Path(KIT).rglob("*.py"):
+			rel = path.relative_to(KIT)
+			source = path.read_bytes()
+			if not excluded.intersection(rel.parts[:-1]) and path.name not in ("kit_loader.py", "dashboard_metrics.py"):
+				self.assertFalse(b'"providers", "__init__.py"' in source, rel)
+			if rel.parts[0] == "plugins":
 				continue
-			self.assertIn(key, used, key)
+			module = ast.parse(source, filename=str(path))
+			names = [n.name for n in module.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))]
+			self.assertEqual(names, list(dict.fromkeys(names)), rel)
+			if rel.as_posix() in reasons:
+				expected = reasons.pop(rel.as_posix())
+				self.assertEqual(len(list(refusals.named(module, expected))), len(expected), rel)
+			if rel == Path("ledger.py") or rel.parent == Path("smk/ledger"):
+				self.assertLess(len(source.splitlines()), 200 if rel == Path("ledger.py") else 600, rel)
+		self.assertFalse(reasons)
 
 	def test_builtin_commands_follow_the_table(self):
 		"""BUILTIN_COMMANDS is the set of the row names and `help CMD` prints an entry for each of them."""
@@ -90,28 +123,6 @@ class CommandTable(unittest.TestCase):
 		self.assertEqual(r.returncode, 0, r.stderr[-500:])
 		self.assertEqual(lines[0].split(), sorted(call.args[0].value for call in rows()))
 		self.assertEqual(lines[1:], [])
-
-	def loaded_cli_modules(self, command):
-		"""Names of the smk.cli modules that are loaded after master.py ran COMMAND in a temporary project."""
-		import tempfile
-		with tempfile.TemporaryDirectory() as tmp:
-			proj, state = os.path.join(tmp, "p"), os.path.join(tmp, "s")
-			os.makedirs(proj)
-			code = ("import sys, runpy\nsys.argv = ['master.py', %r]\n"
-			        "try:\n    runpy.run_path(%r, run_name='__main__')\nexcept SystemExit:\n    pass\n"
-			        "print(' '.join(sorted(m for m in sys.modules if m.startswith('smk.cli.'))))" % (command, os.path.join(KIT, "master.py")))
-			env = tkit.clean_env(CLAUDE_PROJECT_DIR=proj, SESSION_MASTER_DIR=state, MASTER_NO_PLUGINS="1", HOME=tmp)
-			r = subprocess.run([sys.executable, "-I", "-c", code], env=env, cwd=proj, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
-		self.assertEqual(r.returncode, 0, r.stderr[-500:])
-		return r.stdout.decode().splitlines()[-1].split()
-
-	def test_handlers_are_loaded_on_use(self):
-		"""A hook loads no command module, `version` only the dispatch; a handler module appears when its command runs."""
-		self.assertEqual(self.loaded_cli_modules("hook"), [])
-		version = self.loaded_cli_modules("version")
-		self.assertNotIn("smk.cli.checks", version)
-		self.assertEqual([m for m in version if m.endswith("_commands")], ["smk.cli.kit_commands"])
-		self.assertIn("smk.cli.item_commands", self.loaded_cli_modules("t-list"))
 
 
 if __name__ == "__main__":

@@ -46,12 +46,17 @@ def _digest(text):
 	return hashlib.sha256(os.fsencode(text)).hexdigest()[:16]
 
 
+def top():
+	"""The folder that holds the query databases, one folder per ledger."""
+	return os.path.join(home.STATE, "query")
+
+
 def _folder(ledger):
 	"""The folder of the query databases of the ledger file LEDGER, made for the user only."""
-	top = os.path.join(home.STATE, "query")
-	folder = os.path.join(top, _digest(os.path.abspath(ledger)))
+	above = top()
+	folder = os.path.join(above, _digest(os.path.abspath(ledger)))
 	os.makedirs(folder, mode=0o700, exist_ok=True)
-	for name in (top, folder):
+	for name in (above, folder):
 		os.chmod(name, 0o700)
 	return folder
 

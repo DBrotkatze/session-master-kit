@@ -453,6 +453,8 @@ change, else once a minute. `usage:<range>:*` answers every provider at once: `{
 
 The `tasks` panel has `joint_review` (`{task: {batch, state, start}}`, state `waiting`, `running`, `repair` or `passed`) when the batch list of
 joint reviews has tasks. The page shows it as a tag and filters by it with **Joined review only**.
+The tag opens the tasks of that batch and its open review faults. When present, `batch_faults` maps batch numbers to lists
+of `{id, job, place, text, grade}`. The grades `critical` and `major` block the batch. A `minor` fault stays on the list for later.
 
 The page loads Tabler (Bootstrap 5), Alpine.js, ECharts, SortableJS and marked from `cdn.jsdelivr.net`, each pinned to an exact version
 with a `sha384` integrity hash. When a library does not load, the page shows a notice and nothing else; without marked alone, question texts show as plain text. Question messages and previews are Markdown

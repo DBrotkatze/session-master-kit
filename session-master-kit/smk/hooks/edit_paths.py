@@ -1,6 +1,7 @@
 """The files that an edit call names: one reading of them for the safety checks and for the syntax check."""
 import os
 import re
+import sys
 
 from smk.base import platform_compat as PC
 
@@ -9,6 +10,35 @@ def _input(data):
 	"""The tool input of the call DATA; an empty dict when the host sent something else (a list, a text)."""
 	inp = data.get("tool_input")
 	return inp if isinstance(inp, dict) else {}
+
+
+def call_text():
+	"""Keep undecodable bytes visible to the path checks, including when the hook server replaces them on text reads."""
+	raw = getattr(sys.stdin, "buffer", sys.stdin).read()
+	return raw.decode("utf-8", "surrogateescape") if isinstance(raw, bytes) else raw
+
+
+def invalid_text(data):
+	"""Check the original fields before path resolution can remove a component or replace a character."""
+	inp = _input(data)
+	tool = data.get("tool_name")
+	fields = ["cwd", "workdir", "file_path", "path", "notebook_path", "command", "patch"]
+	if tool in ("apply_patch", "Edit", "Write", "MultiEdit"):
+		fields.append("input")
+	for name, value in [("cwd", data.get("cwd"))] + [(key, inp.get(key)) for key in fields]:
+		if value is None:
+			continue
+		if not isinstance(value, str) and not isinstance(tool, str):
+			continue
+		words = value if name == "command" and isinstance(value, list) else (value,)
+		try:
+			for word in words:
+				word.encode("utf-8")
+			continue
+		except (AttributeError, UnicodeError):
+			print("BLOCKED: %s is not valid UTF-8 text. Send the text again as valid UTF-8." % name, file=sys.stderr)
+			return True
+	return False
 
 
 def cwd(data, repo):

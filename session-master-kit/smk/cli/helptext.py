@@ -205,7 +205,8 @@ python3 -I session-master-kit/master.py self-compaction --safety-net --session I
                                                # the next version: agent-done joins each finished patch; reset after an install""",
 	"batch": """python3 -I session-master-kit/master.py batch [--project KEY] | batch add JOB [--task N[,N]] [--patch FILE] [--test CMD] [--urgent]
                                                # batch start --now | batch delay MINUTES [REASON] | batch run N [--again] | batch test N [--all]
-                                               # batch review N | batch review N --done JOB=PLANTED/CAUGHT... [--accept "JOB=fault | why"]... | batch fault N JOB PLACE TEXT | batch fault N --file FILE
+                                               # batch review N | batch review N --done JOB=PLANTED/CAUGHT... [--accept "JOB=fault | why"]... | batch fault N [--grade GRADE] JOB PLACE TEXT | batch fault N --file FILE
+                                               # GRADE: critical, major (default) or minor. Minor faults stay listed without holding a pass.
                                                # batch repair N | batch fixed N FAULT... | batch drop N FAULT REASON (not confirmed)
                                                # batch passed N [--full CMD] | batch install N | batch check JOB [--harmless ID REASON]
                                                # batch fit [PATCH...]: do the patch files (else the listed changes) fit the project and each
@@ -214,7 +215,7 @@ python3 -I session-master-kit/master.py self-compaction --safety-net --session I
                                                # batch.quiet_minutes (10) after the last change while no coding agent works, at the
                                                # latest after batch.max_minutes (60). All but `batch`, `batch fit` and `batch check`: master only""",
 	"finding": """python3 -I session-master-kit/master.py finding add FILE --job REVIEW_JOB [--change JOB] [--task N[,N]] [--by NAME] | finding verdict ID[,ID] accepted|rejected "REASON"
-                                               # finding list [--task N] [--job JOB] [--without-verdict]; FILE: `CHANGE | fault or missing-test | PLACE | what is wrong` per line
+                                               # finding list [--task N] [--job JOB] [--without-verdict]; FILE: `CHANGE | fault or missing-test | PLACE | grade=GRADE | what is wrong` per line
                                                # (`-` = the job of --change). verdict: master only; every verdict is kept""",
 	"gate": """python3 -I session-master-kit/master.py person-add NAME --role reader --project KEY[,KEY] --key-file FILE [--since YYYY-MM-DD] | person-list | person-off NAME
                                                # master only: read-only access for another person through ssh (off until a person is added)
@@ -223,10 +224,6 @@ python3 -I session-master-kit/master.py gate --person NAME         # started by 
 	"query": """python3 -I session-master-kit/master.py query "SELECT ..." [--json | --csv] | query --views [--json]   # read-only SQL on a copy of the records
                                                # (views v_*, made at most once a minute); 5 s, 10,000 rows, 5 MB, one query per person""",
 	"optimize": """python3 -I session-master-kit/master.py optimize [--list|--dry-run|--apply|--undo]  # system optimisations (config "system_optimisations", opt-in; applied at session start)""",
-	"sweep-work": """python3 -I session-master-kit/master.py sweep-work [--dry-run] [--grace-hours H] [--audit | --disposable | --dedupe]
-                                               # removes work folders and project copies of finished agents (also at agent-done and once per
-                                               # interval by the master's task loop); --dry-run lists every folder with size and reason;
-                                               # config "work_sweep": enabled (default false), interval_hours (24), grace_hours (24), per_round (25); master-only unless --dry-run""",
 	"results": """python3 -I session-master-kit/master.py results [JOB] [--run N]     # list saved job results and dated runs, or show one run""",
 	"recurring": """python3 -I session-master-kit/master.py recurring [list] | recurring dry-run [ID] | recurring run ID
                                                # opt-in recurring tasks of the task loop (config task_loop.recurring: id, every_hours (at least 0.0833 = 5 minutes,

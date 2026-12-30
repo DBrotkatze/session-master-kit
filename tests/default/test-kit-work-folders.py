@@ -23,7 +23,7 @@ ST, OLD = os.path.join(T, "state"), os.path.join(T, "old-agents")
 for d in (os.path.join(P, "docs", "agent-status"), os.path.join(P, ".claude"), OLD):
 	os.makedirs(d, exist_ok=True)
 CONFIG = os.path.join(P, "session-master-kit", "session-master-config.json")
-json.dump({"tooling": {"old_agent_dirs": [OLD]}, "work_sweep": {"enabled": False}}, open(CONFIG, "w"))
+json.dump({"tooling": {"old_agent_dirs": [OLD]}}, open(CONFIG, "w"))
 ENV = tkit.clean_env(CLAUDE_PROJECT_DIR=P, CLAUDE_MASTER_DIR=ST, SESSION_MASTER_KIT_LEDGER_OK="1", MASTER_NO_CAFFEINE="1", MASTER_NO_STATS="1",
                      MASTER_TEST_LOAD="1", MASTER_NO_BUILD_CHECK="1", AFTER_DEMO_BUSY="[]", PYTHONIOENCODING="utf-8")
 ENV.pop("SESSION_MASTER_WORK_ZONE", None)

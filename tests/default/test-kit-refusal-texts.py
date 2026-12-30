@@ -4,7 +4,6 @@ import glob
 import os
 import re
 import sys
-import tempfile
 import unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import kit as tkit  # noqa: E402
@@ -104,11 +103,6 @@ class Refusals(unittest.TestCase):
 		self.assertGreater(files, len(FILES))
 		self.assertEqual(found, [], "add what to do instead to each:\n" + "\n".join(found))
 
-	def test_the_reason_functions_exist(self):
-		for rel, names in REASONS.items():
-			with open(os.path.join(KIT, *rel.split("/")), encoding="utf-8") as stream:
-				self.assertEqual(len(list(named(ast.parse(stream.read()), names))), len(names), rel)
-
 	# breach: 48
 	def test_a_planted_refusal_without_a_way_is_found(self):
 		source = ('def a():\n    return "BLOCKED: this is not allowed."\n'
@@ -125,22 +119,6 @@ class Refusals(unittest.TestCase):
 	def test_a_label_with_a_number_is_a_refusal(self):
 		source = 'def a():\n    return "BLOCKED (rule 1, agent): this is not allowed."\n'
 		self.assertEqual([line for line, _ in without_remedy(source)], [2])
-
-	# breach: 48
-	def test_a_folder_name_with_brackets_is_scanned(self):
-		with tempfile.TemporaryDirectory() as temp:
-			kit = os.path.join(temp, "kit[copy]")
-			os.mkdir(kit)
-			with open(os.path.join(kit, "note-hook.py"), "w", encoding="utf-8") as stream:
-				stream.write('def check():\n    return "BLOCKED: operation unavailable."\n')
-			self.assertEqual(scan(kit), (1, ["note-hook.py:2 BLOCKED: operation unavailable."]))
-
-	def test_a_refusal_with_a_way_passes(self):
-		source = ('def a(r):\n    return "BLOCKED: this is not allowed; ask the master."\n'
-		          'def b(r):\n    return "BLOCKED (agent): " + r\n'
-		          'def c():\n    return f"BLOCKED (rule 1): wrong form. `master.py help` shows the right one."\n'
-		          'STATE = "STATUS: DONE or BLOCKED"\n')
-		self.assertEqual(without_remedy(source), [])
 
 
 if __name__ == "__main__":

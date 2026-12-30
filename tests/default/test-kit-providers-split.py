@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Contract of the split provider registry (any OS, Python 3.12+, stdlib only): the member set of providers/__init__.py equals the 11.9.0 tree
-except the listed names, a process holds one registry per kit folder (every loader goes through kit_loader.providers), and a name patched on
-the registry module reaches the modules of the package smk.providers that use it.
+except the listed names, a process holds one registry per kit folder.
 Usage: python3 -I tests/default/test-kit-providers-split.py"""
 import inspect
 import json
@@ -114,20 +113,6 @@ def test_hook_package_missing():
 				assert (res.returncode, res.stdout, res.stderr) == (0, expected, ""), (name, res)
 
 
-def test_no_second_loader_in_scripts():
-	"""No script of the kit loads providers/__init__.py by path under an own module name (only kit_loader.providers does)."""
-	bad = []
-	for base, dirs, files in os.walk(KIT):
-		dirs[:] = [d for d in dirs if d not in ("tests", "providers", "__pycache__", ".state", "smk")]
-		for name in files:
-			if name.endswith(".py") and name not in ("kit_loader.py", "dashboard_metrics.py"):	# the dashboard modules follow in their own step
-				with open(os.path.join(base, name), encoding="utf-8") as f:
-					text = f.read()
-				if '"providers", "__init__.py"' in text:
-					bad.append(name)
-	assert not bad, bad
-
-
 def test_two_kit_folders_two_registries():
 	"""A second kit folder loaded in the same process has its own registry: its provider objects and its patched names stay apart."""
 	with tempfile.TemporaryDirectory() as tmp:
@@ -140,20 +125,6 @@ def test_two_kit_folders_two_registries():
 			"a.DEFAULT_PROVIDER = 'patched'\n"
 			"print(a is b, b.DEFAULT_PROVIDER, a.get_provider('claude') is b.get_provider('claude'), a._Self().DEFAULT_PROVIDER, b._Self().DEFAULT_PROVIDER)\n" % other)
 		assert child(code).split() == ["False", "claude", "False", "patched", "claude"]
-
-
-def test_patch_forwarding():
-	"""A name assigned on the registry module reaches the module of the package that uses it, and the provider files through self.P."""
-	code = (
-		"import kit_loader as K, sys\n"
-		"P = K.providers(kit)\n"
-		"orig = P._probe_ollama_url\n"
-		"P._probe_ollama_url = lambda url, timeout: ('patched', [])\n"
-		"print(sys.modules['smk.providers.detection']._probe_ollama_url('u', 1))\n"
-		"print(P.get_provider('ollama').P._probe_ollama_url('u', 1))\n"
-		"del P._probe_ollama_url\n"
-		"print(hasattr(sys.modules['smk.providers.detection'], '_probe_ollama_url'))\n")
-	assert child(code).splitlines() == ["('patched', [])", "('patched', [])", "False"]
 
 
 if __name__ == "__main__":

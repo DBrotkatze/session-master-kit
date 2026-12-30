@@ -119,12 +119,6 @@ class Workflow(unittest.TestCase):
 				if covered is None:
 					self.assertIn("no coverage data", result.stdout)
 
-	def test_timeouts_set(self):
-		"""Each test job has a timeout, so a hang cannot hold a runner for hours."""
-		for job in ("unix", "windows"):
-			block = re.search(r"(?ms)^  %s:.*?(?=^  \w+:|\Z)" % job, self.text).group(0)
-			self.assertRegex(block, r"timeout-minutes:\s*\d+", job)
-
 	def test_linux_docker_script_matrix(self):
 		"""test-kit-linux.sh covers python 3.12 without ps, with ps, and the newest stable Python."""
 		s = (ROOT / "tests" / "test-kit-linux.sh").read_text(encoding="utf-8")

@@ -143,8 +143,7 @@ def _collect_hourly_tokens_24h(stats_rows, now=None, window_days=1, agent_rows=N
 	pricing = getattr(shared.bound("M"), "CONFIG", {}).get("pricing")
 	if roles is None:
 		roles = _roles(stats_rows)
-	inputs_key = (len(stats_rows or ()), sum(float(r.get("fresh") or 0) for r in stats_rows or ()), repr((stats_rows or [None])[-1]),
-	              repr(sorted(stats_rows or [], key=lambda r: -float(r.get("fresh") or 0))[:1]), hash(usage_events), hash(tuple((owners or {}).items())),
+	inputs_key = (tuple(hash(repr(row)) for row in stats_rows or ()), hash(usage_events), hash(tuple((owners or {}).items())),
 	              request_windows is not None, rolling_series is not None, repr(pricing),
 	              hash(frozenset(roles["masters"])), hash(frozenset(roles["agents"])))
 	cache = metrics_usage_rows._HOURLY_CACHE.get(cache_key)

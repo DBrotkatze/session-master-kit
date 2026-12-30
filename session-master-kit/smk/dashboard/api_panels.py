@@ -342,10 +342,11 @@ def _done_times(rows):
 	return {**_done_epochs(), **(_done_epochs(shared.ledger.archived_task_events(archived)) if archived else {})}
 
 
-def _joint_review():
+def _joint_review(batch_faults=None):
 	"""{task: {"batch", "state", "start"}} from the batch list of the joint reviews; {} without the batch module or its file."""
 	try:
-		return importlib.import_module("smk.upkeep.batch").task_states()
+		states = importlib.import_module("smk.upkeep.batch").task_states
+		return states() if batch_faults is None else states(batch_faults)
 	except (ImportError, OSError, ValueError, KeyError, TypeError, AttributeError):
 		return {}
 
@@ -360,9 +361,14 @@ def _panel_tasks(snap, _args):
 	panel = {"open": open_, "recent_done": done, "projects": projects,
 	         "in_review": sum(t.get("state") == "review" for t in open_)}
 	panel["ready_to_merge"] = sum(t.get("state") == "review" and not t["outstanding"] for t in open_)	# review rows with no open question, worker, pause or wait
-	joint = _joint_review()
+	faults = {}
+	joint = _joint_review(faults)
 	if joint:
 		panel["joint_review"] = joint
+		if faults:
+			# Expose fault details only for batches reachable from this project view.
+			visible = {str(joint[t["id"]]["batch"]) for t in open_ + done if t.get("id") in joint}
+			panel["batch_faults"] = {n: rows for n, rows in faults.items() if n in visible}
 	if task_list.list_incomplete():
 		panel["incomplete"] = True
 	if "verification" in snap:

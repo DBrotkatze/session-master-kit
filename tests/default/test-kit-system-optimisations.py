@@ -256,38 +256,6 @@ S.M._submod = lambda name: types.SimpleNamespace(copies_dir=lambda: COPIES)
 open(os.path.join(WORK, "blob"), "wb").write(b"x" * 1000)
 check(S._dir_size(WORK) >= 1000 and S._dir_size(os.path.join(T, "missing")) == 0, "_dir_size counts bytes and survives a missing folder")
 
-# sweep
-class FakeSweep:
-	"""Stand-in for work_sweep."""
-	def __init__(self):
-		"""Start with an empty list of sweep times."""
-		self.ran = []
-
-	def settings(self):
-		"""Enable hourly sweeps for this test."""
-		return {"enabled": True, "interval_hours": 1}
-
-	def _state_path(self):
-		"""Return the sweep state file in the temporary project."""
-		return os.path.join(STATE, "sweep.json")
-
-	def loop_step(self, now):
-		"""Record the simulated sweep time and return its result."""
-		self.ran.append(now)
-		return "sweep ran"
-sw = FakeSweep()
-S.M._submod = lambda name: sw if name == "work_sweep" else types.SimpleNamespace(copies_dir=lambda: COPIES)
-S.M._read_state_json = lambda path, kind: {"last": 0}
-ctx = S.Ctx(FakeBackend("linux"), 100000.0, None)
-check(S._sweep_due(ctx) and S.run_sweep(ctx) == "sweep ran", "a due sweep runs")
-S.M._read_state_json = lambda path, kind: {"last": 100000.0}
-check(not S._sweep_due(ctx) and S.run_sweep(ctx) is None, "a sweep that ran lately does not run")
-S.M._read_state_json = lambda path, kind: {"last": 0}
-S.M.master_blocks = lambda pid: "other master"
-check(S.run_sweep(ctx) is None, "no sweep when another master holds the lock")
-S.M._submod = lambda name: (_ for _ in ()).throw(RuntimeError("x"))
-check(not S._sweep_due(ctx), "a failing sweep probe means not due")
-S.M._submod = lambda name: types.SimpleNamespace(copies_dir=lambda: COPIES)
 check(S.targets() and all(os.path.isdir(t) for t in S.targets()), "targets are existing folders")
 
 # refuse_reason: volume root, outside the kit folders, folder holding protected files

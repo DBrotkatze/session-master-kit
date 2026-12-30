@@ -12,4 +12,5 @@ cmd_handover_age # handover-age is removed; claim and procs print the handover l
 cmd_q_export # q-export is removed; the dashboard writes decision exports
 cmd_q_review # q-review is removed; picture approvals are answered in the dashboard
 cmd_q_topic # q-topic is removed; the dashboard sets topics
+cmd_sweep_work # work folders are kept until explicit archive
 _context_tune_start_load # context-tune no longer prints the start-load estimate

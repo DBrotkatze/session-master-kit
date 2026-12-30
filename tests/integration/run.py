@@ -125,7 +125,7 @@ class Worker:
 				fn.process_timeout = timeout
 			return evaluate(fn)
 		if timeout is None:
-			timeout = getattr(fn, "time_limit", 60)
+			timeout = getattr(fn, "time_limit", {"gate": 240, "project_lists": 120, "script-runs": 90}.get(name, 60))
 		if self.proc is None:
 			tmp = tempfile.mkdtemp(dir=itlib.TMP)
 			home = os.path.join(tmp, "home")

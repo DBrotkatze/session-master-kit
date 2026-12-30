@@ -162,7 +162,7 @@ class Sandbox(unittest.TestCase):
 				db = os.path.join(live, ".smk", "db", "logs.sqlite")
 				os.makedirs(os.path.dirname(db))
 				tkit.write(db, "live")
-				env = {k: v for k, v in os.environ.items() if not k.startswith("KIT_TEST_")}
+				env = {k: v for k, v in os.environ.items() if not k.startswith("KIT_TEST_") and k != "SMK_TEST_SANDBOX"}
 				env.update(TMPDIR=folder, TEMP=folder, TMP=folder, **({"KIT_TEST_SANDBOX": folder} if runner_mark else {}))
 				script = os.path.join(folder, "test-probe.py")
 				tkit.write(script, SIBLING)

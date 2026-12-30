@@ -1,4 +1,4 @@
-"""Conservative maintenance of inactive agent records. Folder removal belongs to work_sweep."""
+"""Conservative maintenance of inactive agent records."""
 import os
 import re
 
@@ -66,12 +66,89 @@ def reason(entry, rows, closed, now):
 	return "quiet" if age >= 86400 else None
 
 
+def _agents(master):
+	"""Return {name: [registry entries]} of the agent registry (empty when unreadable)."""
+	out = {}
+	try:
+		for e in master.read_procs():
+			if e.get("kind") == "agent" and e.get("agent"):
+				out.setdefault(e["agent"], []).append(e)
+	except Exception:
+		pass
+	return out
+
+
+class _Context:
+	"""Read the registries once for the completion check."""
+
+	def __init__(self, master):
+		self.master = master
+		self.agents = _agents(master)
+		self.keep, self.keep_error = None, None
+		try:
+			self.keep = master.keep_jobs(known_jobs=self.agents, strict=True)
+			for job in policy(master.CONFIG).get("keep", []):
+				self.keep.setdefault(job, []).append("maintenance.agents.keep")
+		except Exception as ex:
+			self.keep_error = str(ex) or type(ex).__name__
+		self.open_tasks, self.closed_tasks, self.task_error = set(), set(), None
+		try:
+			_, opened, closed = master.t_load()
+			self.open_tasks = {master.t_num(e) for e in opened}
+			self.closed_tasks = {master.t_num(e) for e in closed}
+		except Exception as ex:
+			self.task_error = str(ex) or type(ex).__name__
+		self.procs = []
+		try:
+			with master.proc_table_snapshot():
+				self.procs = [e for e in master.read_procs() if e.get("kind") != "agent" and e.get("pid") is not None and master.proc_alive(e)]
+		except Exception:
+			pass
+		from_copies = master._submod("copies")
+		self.copies_mod = from_copies
+		state, copies, error = master.PC.state_files().load_json(from_copies.registry_path(), dict)
+		self.copy_error = None if state in ("ok", "missing") else error or state
+		self.copies = copies or {}
+
+
+def keep_reason(ctx, job, entries):
+	"""Respect both the registry name and any differently named status file."""
+	if ctx.keep_error is not None:
+		return "keep-list cannot be computed (%s)" % ctx.keep_error
+	names = {job} | {os.path.splitext(os.path.basename(e["status"]))[0] for e in entries if e.get("status")}
+	why = [r for name in sorted(names) for r in ctx.master.keep_match(name, ctx.keep)]
+	if why:
+		return "on the keep-list (%s)" % "; ".join(why)
+
+
+def _copy_reason(ctx, job, entry, path):
+	"""Return a reason to keep the copy at PATH (unmerged changes, unresolved conflict, unreadable base), or None."""
+	cm = ctx.copies_mod
+	merge = entry.get("merge") or {}
+	first = merge.get("state") != "applied"	# only an applied merge needs the whole list, to compare it with what was merged
+	try:
+		info = cm.copy_info(job, ctx.copies)
+		changes = cm.scan_changes(info, first=first)
+	except cm.MergeStop as ex:
+		return "copy cannot be checked (%s)" % ex
+	except Exception as ex:
+		return "copy cannot be checked (%s)" % (str(ex) or type(ex).__name__)
+	if not changes:
+		return None
+	if merge.get("state") in ("conflict", "tests-failed"):
+		return "merge has an unresolved conflict or failed tests (%s)" % merge.get("state")
+	if merge.get("state") == "applied" and merge.get("sha") == cm.changes_sha(changes):
+		return None
+	if first:
+		return "changed path(s) not merged (%s)" % changes[0]["path"]
+	return "%d changed path(s) not merged" % len(changes)
+
+
 def run(master, dry, now):
 	"""Plan under the registry guard, then release claims and notify once per retired job."""
 	from smk.agents import registry, results, status_files
 	from smk.session import inbox, locking
-	sweep = master._submod("work_sweep")
-	ctx = sweep.Context(now=now)
+	ctx = _Context(master)
 	if ctx.keep_error or ctx.task_error or ctx.copy_error:
 		return [], ["agent completion skipped: " + (ctx.keep_error or ctx.task_error or ctx.copy_error)]
 	actions, pending = [], []
@@ -102,8 +179,8 @@ def run(master, dry, now):
 				commands, fresh = listing(), True
 				if not commands or active(e, commands):
 					continue
-			if sweep.keep_reason(ctx, job, [e]) or any(
-				sweep._copy_reason(ctx, name, copy, copy["path"]) for name, copy in ctx.copies.items()
+			if keep_reason(ctx, job, [e]) or any(
+				_copy_reason(ctx, name, copy, copy["path"]) for name, copy in ctx.copies.items()
 				if master._job_key(name) == master._job_key(job) and copy.get("path") and os.path.lexists(copy["path"])):
 				continue
 			if why != "done":

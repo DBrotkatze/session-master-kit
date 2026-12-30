@@ -58,7 +58,7 @@ class JobResults(unittest.TestCase):
 	def config(self, **settings):
 		"""Write result settings and fixture cleanup paths to the kit configuration."""
 		self.config_path.write_text(json.dumps({"tooling": {"agent_cache_dir": str(self.work), "status_dir": str(self.status)},
-		                                       "work_sweep": {"enabled": True, "grace_hours": 0}, "results": settings}), encoding="utf-8")
+		                                       "results": settings}), encoding="utf-8")
 
 	def call(self, *args, code=0, write_error=None):
 		"""Run a fixture CLI command, optionally inject a write error and check its exit status."""
@@ -97,44 +97,34 @@ class JobResults(unittest.TestCase):
 		"""Force archival of a fixture job with the supplied options."""
 		return self.call("archive", job, "--force", *args, **opts)
 
-	def test_agent_done_saves_default_and_explicit_files_before_removal(self):
-		"""Check that completion saves default and explicitly listed artifacts byte for byte before removing the work folder."""
+	def test_archive_saves_default_and_explicit_files_before_removal(self):
+		"""Check that archival saves default and explicitly listed artifacts byte for byte before removing the work folder."""
 		files = {"report.md": b"Done\r\n", "brief.md": b"Brief", "change.patch": b"patch", "second.diff": b"diff",
 		         "summary.txt": b"summary", "nested/output.bin": b"\0data"}
 		work = self.agent("closed-job", dict(files, RESULTS=b"nested/output.bin\nnested/output.bin\n",
 		                                    **{"unlisted.bin": b"\0skip", "nested/ignored.txt": b"skip"}))
-		output = self.call("agent-done", "closed-job")
+		output = self.close("closed-job")
 		self.assertIn(f"saved 6 file(s) to {self.saved / 'closed-job'}", output)
 		self.assertEqual(sum(p.is_file() for p in (self.saved / "closed-job").rglob("*") if p.name != ".smk-results"), 6)
 		for name, data in files.items():
 			self.assertEqual((self.saved / "closed-job" / name).read_bytes(), data)
 		self.assertFalse(work.exists())
 
-	def test_archive_uses_job_id_and_sweep_uses_same_save(self):
-		"""Check that archival saves by job ID and that sweeping saves artifacts before removing work."""
+	def test_archive_uses_job_id(self):
+		"""Check that archival saves by job ID."""
 		work = self.agent("archived-job", {"report.md": b"first"}, self.work / "renamed")
 		self.close("archived-job")
 		self.assertEqual((self.saved / "archived-job" / "report.md").read_bytes(), b"first")
 		self.assertFalse(work.exists())
-		work = self.agent("sweep-job", {"report.md": b"second"})
-		status = self.status / "sweep-job.md"
-		status.write_text("STATUS: DONE\n", encoding="utf-8")
-		self.assertIn("REMOVE", self.call("sweep-work", "--dry-run"))
-		self.assertFalse((self.saved / "sweep-job").exists())
-		self.assertIn("saved 1 file(s)", self.call("sweep-work"))
-		self.assertEqual((self.saved / "sweep-job" / "report.md").read_bytes(), b"second")
-		self.assertFalse(work.exists())
 
 	def test_save_failure_keeps_folder(self):
-		"""Check that a result write failure preserves the work folder for a later successful sweep."""
+		"""Check that a result write failure preserves the work folder and the original report."""
 		work = self.agent("full-job", {"brief.md": b"Brief", "report.md": b"result"})
-		output = self.call("agent-done", "full-job", write_error=OSError(errno.ENOSPC, "fixture disk full"))
+		output = self.close("full-job", write_error=OSError(errno.ENOSPC, "fixture disk full"))
 		self.assertIn("results save failed", output)
 		self.assertIn("fixture disk full", output)
 		self.assertEqual((work / "report.md").read_bytes(), b"result")
 		self.assertFalse((self.saved / "full-job").exists())
-		self.assertIn("saved 2 file(s)", self.call("sweep-work"))
-		self.assertFalse(work.exists())
 
 	def test_configured_directory_patterns_and_limits(self):
 		"""Check that the configured directory, patterns and byte limits govern result saves."""

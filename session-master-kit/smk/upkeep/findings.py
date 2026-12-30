@@ -16,7 +16,8 @@ USAGE = ('usage: master.py finding add FILE --job REVIEW_JOB [--change JOB] [--t
          'finding verdict ID[,ID] accepted|rejected "REASON" | finding list [--task N] [--job JOB] [--without-verdict]')
 KINDS = ("fault", "missing-test")
 VERDICTS = ("accepted", "rejected")
-LINE = "CHANGE | fault or missing-test | PLACE | what is wrong"
+GRADES = ("critical", "major", "minor")
+LINE = "CHANGE | fault or missing-test | PLACE | grade=GRADE | what is wrong"
 
 
 def _ledger():
@@ -73,18 +74,23 @@ def _write(make):
 
 
 def parse(path):
-	"""[(change, kind, place, claim)] of a findings file; one bad line refuses the whole file."""
+	"""[(change, kind, place, claim, grade)] of a findings file; one bad line refuses the whole file."""
 	try:
 		text = Path(path).read_text(encoding="utf-8-sig")
 	except (OSError, UnicodeError) as ex:
 		raise KitError("finding: cannot read %s (%s)" % (path, ex)) from ex
 	out, bad = [], []
 	for number, line in enumerate(text.splitlines(), 1):
-		if not line.strip() or line.lstrip().startswith("#"):
+		if not line.strip() or line.lstrip().startswith(("#", "~~")) or re.match(r"(?i)^\s*no fault so far\b", line):
 			continue
 		cells = [c.strip() for c in line.split("|", 3)]
-		if len(cells) == 4 and all(cells) and cells[1] in KINDS:
-			out.append(tuple(cells))
+		grade = "major"
+		if len(cells) == 4 and cells[3].startswith("grade=") and "|" in cells[3]:
+			# Only the marked field is a grade. Older claims can contain pipes.
+			field, _, claim = cells[3].partition("|")
+			grade, cells[3] = field[6:].strip(), claim.strip()
+		if len(cells) == 4 and all(cells) and cells[1] in KINDS and grade in GRADES:
+			out.append((*cells, grade))
 		else:
 			bad.append(str(number))
 	if bad or not out:
@@ -94,15 +100,15 @@ def parse(path):
 
 def add(review, found, by, reuse=False):
 	"""Record the findings FOUND [{tasks, change, place, claim, kind}] of the review job REVIEW in one write -> their ids. REUSE: a
-	finding of this review with the same change, place and claim and no verdict yet is taken instead of a new one."""
+	finding of this review with the same change, place, claim and grade and no verdict yet is taken instead of a new one."""
 	places, _, store = _ledger()
 
 	def make(rows, project):
 		"""Give each finding the next free id; one without a task names the project, which else its tasks give."""
-		known = {(r["review"], r["change"], r["place"], r["claim"]): n for n, r in rows.items() if reuse and r["state"] == "candidate"}
+		known = {(r["review"], r["change"], r["place"], r["claim"], r.get("grade", "major")): n for n, r in rows.items() if reuse and r["state"] == "candidate"}
 		number, put, ids = max(rows, default=0), {}, []
 		for row in found:
-			old = known.get((review, row["change"], row["place"], row["claim"]))
+			old = known.get((review, row["change"], row["place"], row["claim"], row.get("grade", "major")))
 			if old is None:
 				number += 1
 				own = {} if row["tasks"] else {"project_id": project}
@@ -194,9 +200,9 @@ def _add_command(args):
 		raise KitError(USAGE)
 	from smk.agents import registry
 	found = []
-	for job, kind, place, claim in parse(args[0]):
+	for job, kind, place, claim, grade in parse(args[0]):
 		job = (change or "?") if job == "-" else job
-		found.append({"tasks": _ids(tasks, "T") if tasks else registry.infer_tasks(job)[0], "change": job, "place": place, "claim": claim, "kind": kind})
+		found.append({"tasks": _ids(tasks, "T") if tasks else registry.infer_tasks(job)[0], "change": job, "place": place, "claim": claim, "kind": kind, "grade": grade})
 	ids = add(review, found, by or review)
 	print("recorded %d finding(s): %s" % (len(ids), ",".join(map(str, ids))))
 
@@ -227,7 +233,8 @@ def cli(_name, args):
 		if without and r["state"] != "candidate":
 			continue
 		last = r["verdicts"][-1] if r["verdicts"] else None
-		print("%d %s %s | %s %s | %s | %s: %s%s" % (r["id"], r["state"], r["kind"], r["review"], r["change"],
+		grade = "[%s] " % r.get("grade", "major") if r["review"].startswith("batch-") or r.get("grade", "major") != "major" else ""
+		print("%s%d %s %s | %s %s | %s | %s: %s%s" % (grade, r["id"], r["state"], r["kind"], r["review"], r["change"],
 		      " ".join("T%d" % t for t in r["tasks"]) or "-", r["place"], r["claim"],
 		      " | %s, %s: %s" % (last["by"], last["ts"][:16], last["reason"]) if last else ""))
 	print(counts(rows))

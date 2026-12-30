@@ -1,6 +1,6 @@
 """What the kit deletes of a closed job, after agent-done and by `outside --apply`: its temporary folder and its copy, each only when it is
 certainly the job's own, holds nothing new and no process uses it. Nothing is deleted at once: the folder is renamed into the waiting place
-of its project (.smk/waiting), and the regular clean-up deletes it 24 hours later at the earliest, after the same checks. In every doubt it
+of its project (.smk/waiting), and a later agent-done deletes it 24 hours later at the earliest, after the same checks. In every doubt it
 stays, and the line says why and where."""
 import hashlib
 import json
@@ -247,7 +247,7 @@ def _purge(record, now):
 
 
 def purge_waiting(now=None):
-	"""The regular clean-up of the waiting places of all projects; return its lines."""
+	"""Check waiting folders in all projects and return the result lines."""
 	now = time.time() if now is None else now
 	roots = [str(home.REPO)] + ([str(row["folder"]) for row in home.PROJECTS.rows.values()] if home.PROJECTS else [])
 	places = []

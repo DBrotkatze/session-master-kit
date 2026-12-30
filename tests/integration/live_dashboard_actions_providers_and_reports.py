@@ -126,7 +126,7 @@ class TestV1050Enhancements(base.TestV1050Enhancements):
 			self.assertNotIn("MASTER INBOX:", r_hook2.stdout)
 
 			# Add a question, then close both task and question via the POST endpoints
-			self.assertEqual(self.run_kit("master.py", "q-add", "--title", "Use TLS?", "--default", "Yes", "Enable TLS?").returncode, 0)
+			self.assertEqual(self.run_kit("master.py", "q-add", "--title", "Use TLS?", "--default", "a", "Enable TLS? (a) Yes (b) No").returncode, 0)
 			deadline = time.monotonic() + 10
 			while True:
 				ids = [q["id"] for q in v2_data(port, "/panels/questions")["open"]]

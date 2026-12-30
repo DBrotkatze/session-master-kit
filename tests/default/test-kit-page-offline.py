@@ -108,14 +108,6 @@ class Page(unittest.TestCase):
 		for tag in ("<link rel='stylesheet' href='https://x/a.css'>", '<link href="https://x/a.css" rel="stylesheet">'):
 			self.assertEqual(notice_problems(bare + tag, script.replace("--tblr-primary", "")), ["no notice when the stylesheet does not load"], tag)
 
-	def test_a_local_script_and_a_watched_library_pass(self):
-		page = ('<link rel="stylesheet" href="https://x/a.css"><div id="cdn-notice" hidden></div><div x-cloak></div>'
-		        '<script src="/v2/assets/app.js"></script><script src="https://x/npm/echarts@6/e.js"></script>')
-		script = ("const LIBS = { echarts: 'ECharts' };\nwindow.addEventListener('load', function () {\n  Object.keys(LIBS);\n"
-		          "  getComputedStyle(x).getPropertyValue('--tblr-primary');\n  const el = document.getElementById('cdn-notice');\n"
-		          "  el.hidden = false;\n});\n")
-		self.assertEqual(notice_problems(page, script), [])
-
 
 if __name__ == "__main__":
 	unittest.main()

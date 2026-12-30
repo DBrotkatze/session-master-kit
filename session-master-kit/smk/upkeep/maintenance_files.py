@@ -561,7 +561,7 @@ def _unknown_work_dirs(deadline):
 		return None
 	size, complete = _sum_until(unknown, deadline)
 	part = "" if complete else "more than "
-	return "%d folder(s) in the agents' work folder are in no registry (%s%s), they are never deleted: %s; list: master.py sweep-work --dry-run" % (
+	return "%d folder(s) in the agents' work folder are in no registry (%s%s), they are never deleted: %s" % (
 		len(unknown), part, _mb(size), ", ".join(roots))
 
 

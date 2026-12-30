@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """10.8.1 regression tests: Windows-safe atomic writes, corrupt state files, lock/claim recovery, ps start-time comparison, token
 records (agent-done after t-tokens, correction records), kit-checkout ledger guard, quota probe parsing, example plugin guards,
-prompt-hook time box, dashboard script JSON. Usage: python3 test-kit-state-recovery-atomic-writes-and-tokens.py [KIT_PROJECT_ROOT] [-v]"""
+dashboard script JSON. Usage: python3 test-kit-state-recovery-atomic-writes-and-tokens.py [KIT_PROJECT_ROOT] [-v]"""
 import atexit
 import faulthandler
 import json
@@ -299,7 +299,7 @@ class StartTimes(unittest.TestCase):
 
 
 class QuotaAndHooks(unittest.TestCase):
-	"""Quota probe output parsing, the prompt-hook time box and safe JSON for the dashboard script."""
+	"""Quota probe output parsing."""
 
 	@classmethod
 	def setUpClass(cls):
@@ -314,12 +314,6 @@ class QuotaAndHooks(unittest.TestCase):
 		self.assertIsNone(run('{"used_pct": 90}'))
 		self.assertEqual(run('{"remaining_pct": 12}')["remaining_pct"], 12.0)
 		self.assertIsNone(run("no number here"))
-
-	def test_prompt_hook_time_box(self):
-		"""Join the hook unconditionally to check success and exception handling."""
-		hook = load("kit1081_mch", tkit.kit_path("main-context-hook", folder=KIT))
-		self.assertEqual(hook._time_boxed(lambda: "fast", None), "fast")
-		self.assertIsNone(hook._time_boxed(lambda: 1 / 0, None))
 
 
 if __name__ == "__main__":

@@ -301,7 +301,7 @@ def _archive_stats_locked(cutoff_ep, dry_run=False):
 
 
 def _has_folder(e, copies, by_key=None):
-	"""True while the work folder or the project copy of agent entry E exists: the folder clean-up (work_sweep.py) needs the entry.
+	"""True while the work folder or the project copy of agent entry E exists.
 	BY_KEY (job key -> copy paths, built once from COPIES) replaces the scan of every copy per entry."""
 	job = e.get("agent")
 	if not job:

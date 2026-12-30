@@ -13,6 +13,7 @@ from smk.base import timefmt
 from smk.base.errors import KitError
 from smk.base.platform_compat import RAG_READ_WINDOW
 from smk.dashboard import shared
+from smk.dashboard.metrics_sqlite_paths import _own_databases, _sqlite_metrics_path
 from smk.ledger import store
 from smk.project import folders
 from smk.search import log_config
@@ -27,11 +28,6 @@ def _registry():
 _SQLITE_INSPECT_CACHE = {}
 _SQLITE_PROBE_HISTORY = {}
 _SQLITE_RECOUNT_S = 120.0
-
-
-def _sqlite_metrics_path():
-	"""Path of the SQLite query-metrics JSONL in the state folder."""
-	return os.path.join(shared.M.STATE, "sqlite-metrics.jsonl")
 
 
 def _percentile(vals, pct):
@@ -162,6 +158,8 @@ def _configured_sqlite_files():
 	if ledger:
 		name = paths.metric_name(ledger, m.STATE, "helper")
 		files[os.path.normcase(os.path.realpath(ledger))] = (name.replace("helper/", "ledger/", 1), ledger, None)
+	for path, _ in _own_databases():
+		files[os.path.normcase(os.path.realpath(path))] = (paths.metric_name(path, m.STATE, "own", ""), path, None)
 	return files
 
 
@@ -173,9 +171,9 @@ def _ledger_database():
 		return None
 
 
-def _describe(rel, full, used):
+def _describe(rel, full, used, own=()):
 	"""The plain name of the database file FULL (panel name REL), its path relative to the project it lies in, and whether it is a
-	leftover: a file the kit does not use (USED False) outside the .smk/db folder of every project."""
+	leftover: a file the kit does not use (USED False) outside the .smk/db folder of every project. OWN: {real path: label} of _own_databases()."""
 	m = shared.M
 	projects = getattr(m, "PROJECTS", None)
 	roots = [r["folder"] for r in projects.rows.values() if r.get("folder")] if projects else [m.PROJECT]
@@ -189,6 +187,7 @@ def _describe(rel, full, used):
 		label = "Embeddings"
 	elif used and rel.startswith("rag/logs/"):
 		label = "Session logs"
+	label = dict(own).get(real, label)
 	shown, inside_db = rel, False
 	for root in places:
 		top = os.path.normcase(os.path.realpath(root))
@@ -517,6 +516,7 @@ def _collect_sqlite_stats(project_id=None):
 	dbs = []
 	shown_ms = []	# query timings of the listed databases only, so the totals match the rows
 	configured = _configured_sqlite_files()
+	own = {os.path.normcase(os.path.realpath(path)): label for path, label in _own_databases()}
 	files = _discover_sqlite_dbs()
 	for rel, full in files:
 		if getattr(shared.M, "PROJECTS", None):
@@ -563,7 +563,7 @@ def _collect_sqlite_stats(project_id=None):
 			d["query_source"] = "probe"
 			d["recent_queries"] = []
 		d["status"], d["status_reasons"] = _sqlite_status(d)
-		d.update(_describe(rel, full, os.path.normcase(os.path.realpath(full)) in configured))
+		d.update(_describe(rel, full, os.path.normcase(os.path.realpath(full)) in configured, own))
 		if getattr(shared.M, "PROJECTS", None):
 			d["project_id"] = owner
 			d["shared"] = owner is None

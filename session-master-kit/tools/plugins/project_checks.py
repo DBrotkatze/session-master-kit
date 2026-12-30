@@ -528,16 +528,27 @@ def release_reason(words, folder):
 def release_review(args):
 	"""`master.py release-review VERSION BATCH [--project KEY]`: record the passed batch which reviewed the release."""
 	from smk.upkeep import batch
-	key = args[args.index("--project") + 1] if "--project" in args[:-1] else "home"
+	# A malformed project option must never record the review against the home project.
+	project = args[2:]
+	valid = not project or (len(project) == 2 and project[0] == "--project" and project[1].strip() and not project[1].startswith("--"))
+	if len(args) < 2 or not valid or not args[0].lstrip("v").strip() or args[0].startswith("--") or not args[1].isdigit():
+		print("usage: master.py release-review VERSION BATCH [--project KEY]")
+		return 1
+	key = project[1] if project else "home"
 	found = batch.read()["batches"].get(args[1])
 	if type(found) is not dict or found.get("project") != key or found.get("state") not in ("passed", "installed"):
 		print("release-review: batch %s is not a passed batch of project %s (`master.py batch`)" % (args[1], key))
+		return 1
+	version = args[0].lstrip("v")
+	releases = {change["release"] for change in found.get("changes", []) if change.get("release")}
+	if releases and version not in releases:
+		print("release-review: batch %s is tagged for %s, not %s" % (args[1], ", ".join(sorted(releases)), version))
 		return 1
 	with API.lock("reviews") as held:
 		if not held:
 			print("release-review: the review records are in use, nothing was recorded; repeat the command")
 			return 1
-		store("reviews.json", dict(stored("reviews.json", {}), **{"%s %s" % (key, args[0].lstrip("v")): args[1]}))
+		store("reviews.json", dict(stored("reviews.json", {}), **{"%s %s" % (key, version): args[1]}))
 	print("release %s of project %s: review recorded (batch %s)" % (args[0], key, args[1]))
 	return 0
 
@@ -654,4 +665,4 @@ def register(api):
 	api.hook_check(check)
 	api.on_claim(rule_lines)
 	api.on_status(rule_lines)
-	api.command("release-review", release_review, help="record the passed batch which reviewed a release", args="VERSION BATCH", min_args=2)
+	api.command("release-review", release_review, help="record the passed batch which reviewed a release", args="VERSION BATCH [--project KEY]", min_args=2)

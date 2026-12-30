@@ -307,13 +307,6 @@
 	// Example (all keys optional; without them the copy is made from the project into <state_dir>/copies/{job}/repo and no test runs):
 	// copies: { source: "../shared-lib", dir: "~/.cache/myproject/agents/{job}/repo", test: "python3 -m pytest -q", ignore: ["*.log", "node_modules"], keep_both: ["CHANGELOG*", "docs/commands.md"] },
 
-	// ---- Clean-up of finished agents' folders (`sweep-work`) -----------------------------------------------------------
-
-	// enabled: true switches on the removal at agent-done and the periodic sweep of the task loop (default false; the command always works).
-	// interval_hours: pause between two periodic sweeps (default 24). grace_hours: a folder changed after its agent finished
-	// stays that long (default 24). per_round: the most folders one round removes, the others wait (default 25).
-	work_sweep: { enabled: false,interval_hours: 24, grace_hours: 24, per_round: 25 },
-
 	// ---- System optimisations at the session start (`optimize --list`) ---------------------------------------------------
 
 	// Off unless enabled (or answered with yes in `setup`). Touches only the work and copies folders: cache tag file, Time Machine

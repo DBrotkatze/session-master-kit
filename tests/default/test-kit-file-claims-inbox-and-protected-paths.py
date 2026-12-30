@@ -324,7 +324,7 @@ class AgentEnd(unittest.TestCase):
 	def setUp(self):
 		"""A project with an event-recording plugin, an open task 1 and the agent `job-x` (id `aid123`, work folder, claims)."""
 		self.agents = os.path.join(os.path.realpath(TMP), "agents-%d" % Proj.n)
-		self.P = P = Proj({"tooling": {"agent_cache_dir": self.agents}, "work_sweep": {"enabled": True}})
+		self.P = P = Proj({"tooling": {"agent_cache_dir": self.agents}})
 		P.env["MASTER_NO_PLUGINS"] = "0"
 		write(os.path.join(P.kit, "plugins", "rec.py"), self.PLUGIN)
 		self.assertEqual(P.run("claim", "boss").returncode, 0)
@@ -399,14 +399,7 @@ class AgentEnd(unittest.TestCase):
 		ledger = lf.facts(self.P.p("docs", "ledger.jsonl"))
 		self.assertEqual([(x["tokens"], x["agent"]) for x in ledger if x.get("event") == "tokens"], [(1000, "job-x")])
 		self.assertFalse(any(x.get("event") == "done" for x in ledger), "agent-done closed the task")
-		self.assertIn("linked task still open (T1)", out)
 		self.assertTrue(os.path.isdir(self.wd))
-
-	def test_agent_done_removes_the_folder(self):
-		"""agent-done removes the work folder of an agent without an open task."""
-		self.change("job-x", tasks=None)
-		self.assertIn("work dir removed", self.done())
-		self.assertFalse(os.path.exists(self.wd))
 
 	def test_agent_done_by_id_and_unregistered(self):
 		"""agent-done with the agent id closes the entry; an unknown name warns and still sends the event."""

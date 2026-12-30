@@ -21,7 +21,7 @@ ENV = dict(os.environ, CLAUDE_PROJECT_DIR=PROJ, CLAUDE_MASTER_DIR=os.path.join(T
            MASTER_TASKS_FILE=os.path.join(TMP, "t.md"), WRITE_GATE_FLAG=os.path.join(TMP, "gate.on"))
 for k in ("MASTER_NO_PLUGINS",):
 	ENV.pop(k, None)
-DENIES = {("agent-brief-hook.py", "agent-no-prompt")}
+DENIES = {("agent-brief-hook.py", "agent-no-prompt"), ("codex-patch-hook.py", "non-utf8"), ("master.py hook", "non-utf8")}
 LIMIT = 8.0	# seconds; a hook runs on every tool call, so it must stay fast even for a 5 MB payload
 
 HOOKS = [("master.py hook", ["master.py", "hook"]), ("master.py prompt-hook", ["master.py", "prompt-hook"]),

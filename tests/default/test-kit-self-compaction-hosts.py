@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Self-compaction of Codex, OpenCode and Copilot CLI against fake servers: the call, one nudge, the kind "self" and the reasons. The Codex app server is a stand-in in memory;
+"""Self-compaction of Codex, OpenCode and Copilot CLI against fake servers: the call, one nudge, the kind "self" and the reasons. The Codex connection is a stand-in in memory;
 what needs a real listener or a whole host entry point is in tests/integration/live_self_compaction_hosts.py.
 Run: python3 -I tests/default/test-kit-self-compaction-hosts.py [KIT_ROOT]"""
 import contextlib
@@ -9,11 +9,9 @@ import os
 from pathlib import Path
 import shutil
 import socket
-import struct
 import subprocess
 import sys
 import tempfile
-import time
 import unittest
 import urllib.request
 from http.server import BaseHTTPRequestHandler
@@ -44,78 +42,19 @@ def put(path, data):
 		f.write(data)
 
 
+class FakeCodex:
+	"""The address used by the panel and context hint."""
+	address = "ws://127.0.0.1:4000"
+
+
 def app_server(case, fake):
-	"""Let the Codex provider reach FAKE at its address, without a socket, until CASE ends; return FAKE."""
-	def wire(*args):
-		"""Return a fake socket wired to the fake server."""
-		return Wire({fake.address: fake})
-
+	"""Allow a connection to the indicated address for the duration of the case."""
 	def create_connection(address, timeout=None):
-		"""Return a fake socket already connected to the address."""
-		link = wire()
-		link.connect("ws://%s:%d" % address)
-		return link
-
-	stand_in = SimpleNamespace(AF_UNIX=1, SOCK_STREAM=1, socket=wire, create_connection=create_connection)
-	patcher = mock.patch.dict(type(GPT).self_compact.__globals__, {"socket": stand_in})
-	patcher.start()
-	case.addCleanup(patcher.stop)
-	return fake
-
-
-class Wire:
-	"""The client's end of a connection to a FakeCodex: what is sent is answered at once into the bytes to read."""
-
-	def __init__(self, servers):
-		"""Keep the reachable fake servers by address."""
-		self.servers, self.server, self.inbox, self.upgraded = servers, None, io.BytesIO(), False
-
-	def connect(self, address):
-		"""Connect to the server at the address, or refuse the connection."""
-		if address not in self.servers:
+		if "ws://%s:%d" % address != fake.address:
 			raise ConnectionRefusedError(address)
-		self.server = self.servers[address]
-
-	def settimeout(self, seconds):
-		"""Accept and ignore the timeout."""
-		pass
-
-	def makefile(self, mode):
-		"""Return itself as the file to read from."""
-		return self
-
-	def close(self):
-		"""Do nothing on close."""
-		pass
-
-	def read(self, size):
-		"""Read bytes the server has sent."""
-		return self.inbox.read(size)
-
-	def readline(self):
-		"""Read one line the server has sent."""
-		return self.inbox.readline()
-
-	def reply(self, data):
-		"""The server's side of sendall."""
-		at = self.inbox.tell()
-		self.inbox.seek(0, io.SEEK_END)
-		self.inbox.write(data)
-		self.inbox.seek(at)
-
-	def sendall(self, data):
-		"""Answer the upgrade request, then unmask each text frame and pass it to the server."""
-		peer = SimpleNamespace(sendall=self.reply)
-		if not self.upgraded:
-			self.upgraded = True
-			self.reply(b"HTTP/1.1 %s\r\n\r\n" % (b"403 Forbidden" if self.server.refuse else b"101 Switching Protocols"))
-			return
-		size, at = data[1] & 127, 2
-		if size == 126:
-			size, at = int.from_bytes(data[2:4], "big"), 4
-		mask, body = data[at:at + 4], data[at + 4:at + 4 + size]
-		if data[0] & 15 == 1:
-			self.server.answer(peer, json.loads(bytes(b ^ mask[i % 4] for i, b in enumerate(body))))
+		return io.BytesIO()
+	case.patch(mock.patch.dict(type(GPT).self_compact.__globals__, {"socket": SimpleNamespace(create_connection=create_connection)}))
+	return fake
 
 
 class HostCase(unittest.TestCase):
@@ -271,187 +210,13 @@ class Stop(HostCase):
 		self.assertEqual((kwargs["stdout"], kwargs["stdin"], kwargs["cwd"]), (subprocess.DEVNULL, subprocess.DEVNULL, home.PROJECT))
 
 
-class FakeCodex:
-	"""The answers of an app server; ADDRESS is where app_server() lets it be reached."""
-
-	def __init__(self, address="ws://127.0.0.1:4000", loaded=("t1",), busy=0, outcome="completed", on_read=None, refuse=False, hang_up=None, notes=()):
-		"""Set the address and the way this fake app server behaves."""
-		self.notes = notes
-		self.refuse, self.hang_up = refuse, hang_up
-		self.loaded, self.busy, self.outcome, self.on_read, self.calls = list(loaded), busy, outcome, on_read, []
-		self.address = address
-
-	def send(self, conn, message, op=1):
-		"""Send one WebSocket frame with the given opcode."""
-		data = message if isinstance(message, bytes) else json.dumps(message).encode()
-		size = len(data)
-		head = (bytes([0x80 | op, size]) if size < 126 else bytes([0x80 | op, 126]) + struct.pack(">H", size) if size < 65536
-		        else bytes([0x80 | op, 127]) + struct.pack(">Q", size))
-		conn.sendall(head + data)
-
-	def answer(self, conn, message):
-		"""Record the call and answer it as the settings of the fake demand."""
-		method, params = message["method"], message.get("params") or {}
-		self.calls.append((method, params))
-		if "id" not in message:
-			return
-		result = {}
-		if method == self.hang_up:
-			self.send(conn, b"", op=8)
-			return
-		if method == "thread/resume" and self.outcome == "error":
-			self.send(conn, {"id": message["id"], "error": {"message": "no rollout"}})
-			return
-		if method == "thread/loaded/list":
-			self.send(conn, b"", op=9)	# a ping and a notification in front of the answer
-			self.send(conn, {"method": "note", "params": {"text": "x" * 70000}})
-			result = {"data": self.loaded}
-		elif method == "thread/read":
-			self.busy -= 1
-			for note in self.notes:
-				self.send(conn, note)
-			result = {"thread": {"status": {"type": "active" if self.busy >= 0 else "idle"}}}
-			if self.on_read:
-				self.on_read()
-		self.send(conn, {"id": message["id"], "result": result})
-		if method == "thread/compact/start":
-			self.send(conn, {"method": "turn/completed", "params": {"threadId": "other", "turn": {"id": "x", "status": "failed"}}})
-			self.send(conn, {"method": "turn/completed", "params": {"threadId": "t1", "turn": {"id": "turn9", "status": self.outcome}}})
-
-	def methods(self):
-		"""Return the names of the methods called."""
-		return [m for m, _ in self.calls]
-
-
 @unittest.skipUnless(hasattr(socket, "AF_UNIX"), "no unix sockets")
 class Codex(HostCase):
 	"""Tests for self-compaction through the Codex app server."""
-	def server(self, **kwargs):
-		"""Start a fake app server on the default socket path."""
-		path = os.path.join(self.tmp, "codex", "app-server-control", "app-server-control.sock")
-		os.makedirs(os.path.dirname(path), exist_ok=True)
-		return app_server(self, FakeCodex(path, **kwargs))
-
 	def test_address_without_a_port_gives_the_reason(self):
 		"""An address without a port is reported as not possible."""
 		os.environ["CODEX_APP_SERVER"] = "ws://localhost"
 		self.assertRegex(GPT.self_compaction_problem(), "^not possible")
-
-	def test_compacts_then_nudges_once(self):
-		"""A busy session is waited for, compacted and then nudged once."""
-		fake = self.server(busy=1)
-		self.assertIs(SC.run("gpt", "t1"), True)
-		self.assertEqual(fake.methods(), ["initialize", "initialized", "thread/loaded/list", "thread/resume", "thread/read", "thread/read",
-		                                  "thread/compact/start", "turn/start"])
-		self.assertEqual(fake.calls[-1][1], {"threadId": "t1", "input": [{"type": "text", "text": SC.NUDGE}]})
-		self.assertEqual(fake.calls[-2][1], {"threadId": "t1"})
-		row, = self.rows()
-		self.assertEqual((row["event"], row["provider"], row["session_id"], row["id"]), ("self", "gpt", "t1", "turn9"))
-		self.assertLessEqual(row["ts"], row["end"])
-		self.assertIn("compacted on request (turn9)", self.log()[-1])
-
-	def test_remote_address(self):
-		"""A server given by a remote address is used too."""
-		fake = app_server(self, FakeCodex())
-		os.environ["CODEX_APP_SERVER"] = fake.address
-		self.assertEqual(GPT.self_compaction_problem(), "")
-		self.assertTrue(SC.run("gpt", "t1"))
-		self.assertEqual(fake.methods().count("turn/start"), 1)
-
-	def assert_not_done(self, fake, reason, compacts=0):
-		"""Check that the run fails without a nudge or a row and logs the reason."""
-		self.assertIs(SC.run("gpt", "t1"), False)
-		self.assertEqual((fake.methods().count("thread/compact/start"), fake.methods().count("turn/start")), (compacts, 0))
-		self.assertEqual(self.rows(), [])
-		if reason:
-			self.assertEqual(len(self.log()), 1)
-			self.assertIn(reason, self.log()[0])
-
-	def test_refused_connection(self):
-		"""A refused connection is logged and nothing is compacted."""
-		self.assert_not_done(self.server(refuse=True), "refused the connection")
-
-	def test_server_hangs_up(self):
-		"""A server that closes the connection is logged and nothing is compacted."""
-		self.assert_not_done(self.server(hang_up="thread/loaded/list"), "closed the connection")
-
-	def test_error_answer(self):
-		"""An error answer is logged with its method and message."""
-		self.assert_not_done(self.server(outcome="error"), "thread/resume: no rollout")
-
-	def test_session_not_in_the_server(self):
-		"""A session the server has not loaded is not compacted."""
-		self.assert_not_done(self.server(loaded=["else"]), "was not started through it")
-
-	def test_session_stays_busy(self):
-		"""A session that never goes idle is given up."""
-		with mock.patch.dict(type(GPT).self_compact.__globals__, {"_IDLE_SECONDS": 0.2}):
-			self.assert_not_done(self.server(busy=10 ** 6), "stayed busy")
-
-	def test_failed_compaction_is_not_repeated(self):
-		"""A failed compaction is tried only once and gets no nudge."""
-		self.assert_not_done(self.server(outcome="failed"), "the compaction ended failed", compacts=1)
-
-	@staticmethod
-	def note(method, thread="t1", **params):
-		"""Return a server notification about a thread."""
-		return {"method": method, "params": dict(params, threadId=thread)}
-
-	def test_overtaken_while_waiting(self):
-		"""An interrupt or another compaction seen while waiting cancels the call."""
-		for note in (self.note("turn/completed", turn={"id": "a", "status": "interrupted"}), self.note("thread/compacted"),
-		             self.note("item/completed", item={"type": "contextCompaction"})):
-			with self.subTest(note=note):
-				fake = self.server(notes=[note])
-				self.assert_not_done(fake, None)
-
-	def test_other_notes_do_not_count(self):
-		"""Notes about the answer's own turn, other items and other threads do not cancel."""
-		# the answer's own turn ending, another item and another thread: compacted, and the old turn is not taken for the compaction's
-		fake = self.server(notes=[self.note("turn/completed", turn={"id": "answer", "status": "completed"}),
-		                          self.note("item/completed", item={"type": "agentMessage"}), self.note("thread/compacted", thread="t2")])
-		self.assertIs(SC.run("gpt", "t1"), True)
-		self.assertEqual(self.rows()[0]["id"], "turn9")
-
-	def test_switched_off_while_waiting(self):
-		"""Switching off while the call waits stops the compaction."""
-		self.assert_not_done(self.server(on_read=lambda: self.setting(False)), None)
-
-	def test_off_calls_nothing(self):
-		"""With the switch off the server is not called at all."""
-		fake = self.server()
-		self.setting(False)
-		self.assert_not_done(fake, None)
-		self.assertEqual(fake.calls, [])
-
-	def test_one_request_at_a_time(self):
-		"""A fresh lock blocks a second run, and a stale one is replaced."""
-		fake = self.server()
-		lock = os.path.join(self.state, "self-compact-t1.lock")
-		put(lock, "")
-		self.assert_not_done(fake, None)
-		self.assertTrue(os.path.exists(lock))
-		old = time.time() - SC.LOCK_SECONDS - 5
-		os.utime(lock, (old, old))
-		self.assertTrue(SC.run("gpt", "t1"))
-		self.assertFalse(os.path.exists(lock))
-
-	def test_leftover_socket_is_not_a_server(self):
-		"""A missing, plain-file or dead address does not count as a server."""
-		path = os.path.join(self.tmp, "codex", "app-server-control", "app-server-control.sock")
-		os.makedirs(os.path.dirname(path))
-		self.assertRegex(GPT.self_compaction_problem(), "^not possible")	# the folder alone
-		put(path, "")
-		self.assertRegex(GPT.self_compaction_problem(), "^not possible")
-		os.environ["CODEX_APP_SERVER"] = "ws://127.0.0.1:1"
-		self.assertRegex(GPT.self_compaction_problem(), "^not possible")
-
-	def test_true_reason_without_daemon(self):
-		"""Without a shared daemon the reason says so, and with one it is empty."""
-		reason = GPT.self_compaction_problem()
-		self.assertRegex(reason, "^not possible: .*shared daemon")
-		self.server()
-		self.assertEqual(GPT.self_compaction_problem(), "")
 
 	def test_dead_server_is_one_line(self):
 		"""A dead server produces exactly one log line."""

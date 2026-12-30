@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Clean-up safety and lock holds: a keep-list that cannot be computed protects everything, a repeated t-done acknowledges the
 notice an interrupted one left unread, archive-state takes GUARD only for targets with work due, a work folder is deleted after
-GUARD is released (leftovers are purged by the periodic sweep), agent completion confirms a missing process under GUARD, and read
+GUARD is released, agent completion confirms a missing process under GUARD, and read
 commands leave the shared ledger restore unchanged. Everything runs in a temporary project.
 Usage: python3 test-kit-cleanup-safety.py KIT_FOLDER"""
 import atexit
@@ -28,7 +28,7 @@ ST = os.path.join(T, "state")
 STATUS = os.path.join(P, "docs", "agent-status")
 for d in (STATUS, os.path.join(P, ".claude"), ROOT):
 	os.makedirs(d, exist_ok=True)
-json.dump({"tooling": {"agent_cache_dir": ROOT}, "work_sweep": {"enabled": True}}, open(os.path.join(P, ".claude", "session-master-config.json"), "w"))
+json.dump({"tooling": {"agent_cache_dir": ROOT}}, open(os.path.join(P, ".claude", "session-master-config.json"), "w"))
 D = os.path.join(P, "docs")
 ENV = dict(os.environ, CLAUDE_PROJECT_DIR=P, CLAUDE_MASTER_DIR=ST, SESSION_MASTER_DIR=ST, CLAUDE_SESSION_PID=str(os.getpid()),
            MASTER_NO_CAFFEINE="1", MASTER_NO_STATS="1", MASTER_TEST_LOAD="1", MASTER_NO_BUILD_CHECK="1", AFTER_DEMO_BUSY="[]",
@@ -158,7 +158,7 @@ snippet = ("import shutil\nfrom smk.base import platform_compat as PC\nfrom smk.
            "\t\tseen.append(free)\n"
            "\treturn real(path, *a, **k)\n"
            "shutil.rmtree = watch\n"
-           "print(m._submod('work_sweep')._remove_if_finished('delete-after-guard', %r))\nprint('free', seen)\n" % wd_del)
+           "from smk.agents import overview\noverview.archive(['delete-after-guard'], force=True)\nprint('free', seen)\n")
 rc, out = run(py=snippet)
 ok(rc == 0 and "work dir removed" in out and "free [True]" in out and not os.path.lexists(wd_del),
    "the folder is renamed under GUARD and deleted after the lock is released", out)
@@ -170,10 +170,6 @@ rc, out = run(py="from smk.agents import workdirs\nprint('purged', workdirs.purg
 ok(rc == 0 and "purged 1" in out and not os.path.lexists(dead) and os.path.isdir(live),
    "purge_removals deletes the leftover of an ended process and keeps one whose process lives", out)
 shutil.rmtree(live)
-os.makedirs(dead)
-json.dump({"last": 0}, open(os.path.join(ST, "work-sweep.json"), "w"))
-rc, out = run(py="print(m._submod('work_sweep').loop_step(now=%r))" % (NOW + 100 * DAY))
-ok(rc == 0 and not os.path.lexists(dead), "the periodic sweep purges leftovers", out)
 
 # --- agent completion: a process seen only by the read under GUARD keeps its job ---
 wd_live, sp_live = agent("late-process", final="STATUS: DONE", ended_days=2)

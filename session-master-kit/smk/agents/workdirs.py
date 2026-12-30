@@ -318,7 +318,7 @@ def keep_jobs(known_jobs=(), strict=False, all_folders=True):
 	for e in opn:
 		qn = "Q%d" % _submod("ledger").q_num(e)
 		names = set(_JOB_DATED.findall(e))
-		# The sweep repeats this check under the master guard. Only test boundaries for literal hits.
+		# Only test boundaries for literal hits.
 		names |= {k for k in known if k in e and re.search(r"(?<![\w-])" + re.escape(k) + r"(?![\w-])", e)}
 		for n in names:
 			r = keep.setdefault(n, [])

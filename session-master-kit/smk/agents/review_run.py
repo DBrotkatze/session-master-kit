@@ -12,10 +12,12 @@ from smk.project import settings
 from smk.session import home
 
 FAULTS = "faults.md"
-FAULTS_HEADER = ("# Faults, one line each, written as found: file:line | what goes wrong and when | how serious | proven or only read\n"
+FAULTS_HEADER = ("# Faults, one line each, written as found: file:line | what goes wrong and when | grade (critical, major or minor) | proven or only read\n"
+                 "# For a joint review use the format in the review order.\n"
                  "# Nothing yet: `no fault so far (what was read)`. A fault that proved wrong is struck with the reason.\n")
 BRIEF_LINE = ("REVIEW FAULTS: append every fault to faults.md in your work folder as soon as you find it, before you read on: file:line, "
-              "what goes wrong and when, how serious, proven or only read. Never collect faults in your context for the end. After a "
+              "what goes wrong and when, grade (critical, major or minor), proven or only read. For a joint review use the order's line format. "
+              "Never collect faults in your context for the end. After a "
               "compaction or a restart read faults.md first. Make the report from it; strike a fault that proved wrong, with the reason. "
               "Nothing found yet: add a line `no fault so far` with what you have read.")
 FAULTS_ENV, LIMIT_ENV = "SMK_REVIEW_FAULTS", "SMK_REVIEW_LIMIT"
