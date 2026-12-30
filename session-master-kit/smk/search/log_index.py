@@ -58,6 +58,11 @@ class Env:
 		except (ValueError, AttributeError, RecursionError):
 			known.update((ref.decode(), [UNKNOWN]) for ref in re.findall(rb'"([TQ][0-9]{1,9})"', raw))
 			return
+		self.learn_records(put)
+
+	def learn_records(self, put):
+		"""Apply the project and exclusion facts of these ledger records to this view."""
+		known = self.known
 		for k, v in put:
 			ref, agent, tasks, named = k.split(":")[-1], v.get("agent"), v.get("tasks"), v.get("project_id")
 			if re.fullmatch("Q[0-9]{1,9}", ref):  # a record without a project is one of the home

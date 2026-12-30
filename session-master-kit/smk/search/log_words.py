@@ -462,6 +462,16 @@ def related_words(c, word, project):
 	return out
 
 
+def task_topics(values, tasks):
+	"""Distinct topic words of the titles and bodies, with room for both in a bounded batch."""
+	words = []
+	for field in ("title", "text"):
+		text = " ".join(values.get(task, {}).get(field) or "" for task in tasks)
+		batch = re.findall(r"\b[^\W\d_]\w{2,}\b", text.lower())
+		words.extend([w for w in dict.fromkeys(batch) if w not in STOP and w not in words and not re.fullmatch("[tq][0-9]+", w)][:8])
+	return words
+
+
 def plain_words(query):
 	"""The words of a query which may be expanded: not quoted text, numbers, T123, Q123, file names or other names."""
 	out = []

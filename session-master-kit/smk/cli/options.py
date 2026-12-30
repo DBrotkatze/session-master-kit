@@ -3,7 +3,7 @@ import os
 import re
 import sys
 
-from smk.base.choices import BEFORE, BUTTON
+from smk.base.choices import BEFORE, labelled_options, own_words
 from smk.base.errors import KitError
 from smk.base.flat import submod as _submod
 
@@ -26,29 +26,10 @@ def q_options(text):
 	return {letter: words[:70] for letter, words in out.items()} if len(out) >= 2 else {}
 
 
-_CODE = re.compile(r"(?ms)^[ \t]*(`{3,}|~{3,}).*?(?:^[ \t]*\1[ \t]*$|\Z)|(`+)(?:(?!\n[ \t]*\n).)+?\2")
-# An apostrophe inside a word opens and closes no quotation. Marks which differ at start and end also quote over several lines of a paragraph.
-_QUOTED = re.compile(r'"[^"\n]*"|\u201c(?:(?!\n[ \t]*\n)[^\u201d])*\u201d|\u00ab(?:(?!\n[ \t]*\n)[^\u00bb])*\u00bb|(?<!\w)[\u2018\'](?!\s)[^\n]*?(?<!\s)[\u2019\'](?!\w)')
 # An option which only invites free text is no answer: the text field is always there.
 _FREE_TEXT = re.compile(r"(?i)^(something|anything) else\b|^other( (answer|option|choice))?\s*($|[:,(\u2013\u2014-])"
                         r"|\b(write|type|enter|put|say|describe|explain|note)\b[^.;]{0,60}?\b(here|below|(in|into) the (text |answer )?(field|box))\b"
                         r"|\b(in (my|your) own words|free[- ]text)\b|^(i('ll| will) )?(write|type|tell you|tell me)\b[^.;]*\b(what|my own|your own)\b")
-
-
-def _own_words(text):
-	"""TEXT without what it only cites: code, quoted words and quoted lines."""
-	text = _QUOTED.sub("x", _CODE.sub("x", text or ""))
-	return "\n".join(line for line in text.split("\n") if not line.lstrip().startswith(">"))
-
-
-def labelled_options(text):
-	"""{letter: button text} of the answers of TEXT that can be clicked, outside code and quotations."""
-	out = {}
-	for m in BUTTON.finditer(_own_words(text)):
-		words = m[0][3:].strip().rstrip(";,.!? \t\r\n")
-		if words:	# the dashboard drops trailing marks and stops at a bracket or semicolon
-			out.setdefault(m[0][1].lower(), words)
-	return out
 
 
 def answer_choices(text, default=None):
@@ -59,7 +40,7 @@ def answer_choices(text, default=None):
 
 def asks_question(text):
 	"""True when a line of TEXT (so also its last sentence) ends with a question mark, outside code and quotations."""
-	return any(line.rstrip(" \t*_)]").endswith(("?", "\uff1f")) for line in _own_words(text).split("\n"))
+	return any(line.rstrip(" \t*_)]").endswith(("?", "\uff1f")) for line in own_words(text).split("\n"))
 
 
 def q_default(e):

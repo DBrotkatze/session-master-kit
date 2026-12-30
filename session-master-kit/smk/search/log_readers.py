@@ -8,6 +8,8 @@ import re
 import sys
 import time
 
+from smk.base.choices import labelled_options
+from smk.ledger import revisions
 from smk.search import log_config
 from smk.search.log_config import SPLIT, subjects, workspace
 
@@ -77,6 +79,89 @@ def job_name(job):
 	"""The name JOB as it is stored: of one in another form only the task in it."""
 	task = re.match(r"[tT][0-9]{1,9}", job)
 	return strict(JOB, job) or (task[0] if task else "")
+
+
+def chosen(values, key, answer):
+	"""Return the resolved answer and its original prompt for exclusion checks, even after a reopen."""
+	text = (answer.get("text") or "").strip()
+	ref, number = key.split("/")
+	prompt = (answer.get("prompt") or "").partition("@")[0] or f"{ref}/{int(number) - 1}"
+	if not TURN.fullmatch(prompt) or not prompt.startswith(ref + "/"):
+		return text, {}
+	question = values.get(prompt, {})
+	# A reopen with no new text repeats the previous question.
+	while question.get("turn") == "reopen" and not question.get("text"):
+		prompt = f"{ref}/{int(prompt.split('/')[1]) - 2}"
+		question = values.get(prompt, {})
+	if answer.get("answer_type") == "default-ok" and question.get("default"):
+		text = question["default"]
+	letter = re.fullmatch(r"\(?([a-z])\)?[.!]?", text, re.I)
+	if letter and question.get("side") == "master":
+		label = letter[1].lower()
+		option = labelled_options(question.get("text"), original=True).get(label)
+		if option:
+			text = f"({label}) {option}"
+	return text, question
+
+
+def ledger_orders(env, values, originals, skip):
+	"""Author turns and user tasks from the current ledger view. Test the whole text before making it searchable."""
+	for key in values:
+		turn = TURN.fullmatch(key)
+		question = {}
+		if turn:
+			ref, row = turn[1], values[key]
+			if row.get("side") != "author" or row.get("turn") not in ("answer", "followup", "ask") or row.get("closure"):
+				continue
+			item = values.get(ref, {})
+			text = row.get("text")
+			if row.get("turn") == "answer":
+				text, question = chosen(values, key, row)
+				if not question and env.excludes():
+					continue
+		elif key in originals and key not in skip:
+			ref, item, row = key, values[key], originals[key]
+			if not row or row.get("source") not in ("user", "author", "dashboard") or row.get("text_set"):
+				continue
+			text = row.get("text")
+		else:
+			continue
+		title = (item if turn else row).get("title") or ""
+		project = item.get("project_id") or row.get("project_id") or "home"
+		body = f"{title} - {text}" if title and title != text else text
+		head = f"{ref} {row['turn']}: " if turn else f"{ref} "
+		if not text or not env.decide(env.known, None, "", item.get("title"), item.get("topic"), item.get("text"), row.get("topic"),
+		                              question.get("text"), question.get("default"), question.get("title"), question.get("topic"),
+		                              row.get("text"), title, text, body, head + (row.get("text") or ""), head + text,
+		                              f"{ref} {' '.join(body.split())}",
+		                              project=project, subject=ref if turn else ""):
+			continue
+		ts = moment(row.get("answered_at") or row.get("ts"))
+		if not ts and re.fullmatch(r"\d{4}-\d\d-\d\d", row.get("date") or row.get("added") or ""):
+			ts = row.get("date") or row.get("added")
+		if ts or not skip:
+			yield ref, body, project, ts
+
+
+def decision_view(c, env, skip):
+	"""One transient full-text table for all topics. Never save question titles or option texts in the log database."""
+	# The brief supplies its resolved ledger path. Keep the first task wording alongside the current project and task topics.
+	path = os.environ.get("MASTER_LEDGER_FILE") or env.ledger
+	state, originals = revisions.State(), {}
+	for revision in revisions.history(path):
+		state.apply(revision)
+		for key, value in revision["put"].items():
+			if log_config.TASK.fullmatch(key):
+				# Dashboard Edit and a master edit share the master session. Once the wording changes,
+				# neither the stale order nor its replacement can be attributed safely, even after a revert.
+				first = originals.setdefault(key, value)
+				if first and any(first.get(field) != value.get(field) for field in ("title", "text")):
+					originals[key] = None
+	values = state.values
+	env.learn_records((k, values[k]) for k in values if "/" not in k and isinstance(values[k], dict))
+	c.execute("create virtual table temp.orders using fts5(ref, text, project unindexed, ts unindexed, tokenize='porter unicode61')")
+	c.executemany("insert into orders values(?,?,?,?)", ledger_orders(env, values, originals, skip))
+	return values
 
 
 def new_state(env, path, kind):

@@ -2188,8 +2188,9 @@ Ordinary docs queries use BM25 alone, for speed. `--hybrid` combines BM25 and lo
 registered projects (Claude Code, Codex, Antigravity), in agent reports and in the answers kept in the ledger.
 
 - `said "A" "B" [--limit N] [--exact]`: your own words, oldest first, with the reply before and after. Several texts are several searches in one call; each message is printed once, those which match most of the texts first. `--all-who` adds the replies of the master.
-- `failed NAME`, `job NAME`, `show ID|FILE:LINE`: failed commands and tests, one agent job, one hit whole.
-- `words TEXT`, `words --add "WORD = other, other"`, `--remove`: related words. With fewer exact hits than `--limit`, related words are added and named in the first line (with `--project`: the groups of that project and those for all); names, numbers and quoted text are never expanded.
+- `decided "TOPIC" ["TOPIC" ...]` lists the author's orders and answers once each, newest first. Search by question title, selected option or the author's words. Orders include session messages and tasks from the user or dashboard. A task whose title or text was changed later is left out, because the ledger does not record whose change it was. Use `--project KEY`, `--since YYYY-MM-DD`, `--limit N` and `--exact` as for `said`.
+- `failed NAME`, `job NAME`, `show ID|FILE:LINE` show failed commands and tests, one agent job or one hit in full.
+- `words TEXT`, `words --add "WORD = other, other"` and `--remove` inspect or edit related words. `said`, `failed`, `job` and `decided` use related words only when the entire query has no exact hit (the phrase or all its significant words). The first line names the words used. `--exact` disables them. With `--project`, groups for that project and for all projects apply. Names, numbers and quoted text are never expanded.
 - `index [--background]`, `lists`, `stats`. A query never indexes: it starts a background step at most every 5 minutes and says how old the index is. A file which shrank or changed is read again.
 
 Use `grep` instead for one known file or a short list of logs, for an exact string with punctuation, and for tool output: of a failed command or test the error lines (at most six, else the last three) are stored, nothing else.
@@ -2199,6 +2200,7 @@ indexes, readable by the user only) keeps entries after the programs delete thei
 
 | Setting | Default | Meaning |
 |---|---|---|
+| `in_briefs` | `true` | With `log_search` configured, `master.py brief JOB --task N` searches the task project's earlier orders once using words from the title and text. Up to eight matches appear under **Earlier orders of the author**. The section is omitted when no dated match has a Q or T number. A missing or locked index or a two-second timeout gives one warning on stderr and the brief is still written. |
 | `exclude_projects` | `[]` | project keys or folders, with every project below such a folder: left out, also texts with a path into their folder |
 | `exclude_topics` | `[]` | regular expressions (case ignored) for texts, job names and folders which are left out; also per project (`projects.KEY.log_search`). The title and the topic of a question count as text of its answers |
 | `all_folders` | `false` | `true` also reads sessions of folders outside the registered projects |

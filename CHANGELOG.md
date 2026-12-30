@@ -8,6 +8,17 @@ All notable changes to Session Master Kit. The format follows [Keep a Changelog]
 
 Versions 1.0.0 to 9.0.0 are the numbers given retroactively to the releases before the `VERSION` file existed (9.1.0); they have no date.
 
+## 15.14.0 - 2026-12-30
+
+### Added
+
+- `log-search.py decided "TOPIC"` lists the user's orders and answers with the chosen option, newest first.
+- `master.py brief JOB --task N` adds up to eight earlier orders of the user on the same topic when `log_search` is configured. Set `log_search.in_briefs` to `false` to switch it off.
+
+### Changed
+
+- Log search tries related words only when the whole query has no exact hit.
+
 ## 15.13.0 - 2026-12-30
 
 ### Changed

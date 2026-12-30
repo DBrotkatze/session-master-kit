@@ -388,14 +388,25 @@ class Words(Base):
 			for words, project in groups:
 				f.write(json.dumps({"key": words[0], "words": words, "project": project, "source": "hand"}) + "\n")
 
-	def test_expansion_after_exact_hits(self):
-		self.groups((["barrel", "explosive"], "all"))
+	def test_expansion_only_without_exact_hits(self):
+		self.settings(exclude_topics=[r"\bQ5\b", r"\bT12\b", "privatebid"])
+		self.groups((["barrel", "explosive", "keg"], "all"))
+		with open(PROJECT + "/docs/ledger.jsonl", "w") as f:
+			put = {"T12": dict(source="dashboard", text="Storage", added="2026-12-20")}
+			for q, other in (("Q5", "Outside"), ("Q6", "Outside"), ("Q7", "`privatebid`")):
+				put[q], put[q + "/1"] = dict(title="Storage"), dict(side="master", turn="add", text=f"> (b) Remove\n(a) {other} (b) Use `Indoors`")
+				put[q + "/2"] = dict(side="author", turn="answer", text="(b)", answered_at=at(5))
+			f.write(json.dumps(dict(v=2, n=1, by="user", project="home", op="answer", ts=at(5), put=put)) + "\n")
+		self.session("m", [reply("roll the barrel away", at(6), self.cwd), user("barrel from elsewhere", at(7), self.beta)])
 		self.say("put a barrel there", "the explosive is wet", "nothing here")
-		out = self.said("barrel")
-		self.assertIn("added words: explosive (for barrel)", out.splitlines()[0])
+		out = self.run_tool("decided", "barrel", "indoors", "storage", "keg", "--project", "home").stdout
+		self.assertRegex(out, r"\A2026-12-20 Q6 Storage - \(b\) Use `Indoors`\n2026-12-20 #\d+ put a barrel there\n\Z")
+		self.assertNotIn("explosive", self.said("barrel"))
+		out = self.said("keg")
+		self.assertIn("added words:", out.splitlines()[0])
 		self.assertIn("[found by: explosive]", out)
 		self.assertLess(out.index("put a barrel there"), out.index("the explosive is wet"))
-		self.assertNotIn("explosive", self.said("barrel", "--exact"))
+		self.assertNotIn("explosive", self.said("keg", "--exact"))
 		for query in ('"barrel"', "barrel.py", "docs/barrel", "barrel123"):
 			self.assertNotIn("explosive is wet", self.said(query), query)
 
@@ -442,9 +453,9 @@ n = len(sent); log_words.build_embedded(c, embed, check=False); print(n == len(s
 """
 		r = subprocess.run([sys.executable, "-I", "-c", code, KIT], env=self.env(), cwd=PROJECT, capture_output=True, text=True, timeout=60)
 		self.assertEqual(r.stdout.strip(), "True", r.stderr)
-		self.assertIn("[found by: scoundrel]", self.said("rogue", "--limit", "10"))
+		self.assertIn("[found by: scoundrel]", self.said("rogue", "--since", at(5)))
 		self.settings(word_sources=["emb"])  # switched off: the saved list is not used
-		self.assertNotIn("scoundrel", self.said("rogue", "--limit", "10"))
+		self.assertNotIn("scoundrel", self.said("rogue", "--since", at(5)))
 
 
 if __name__ == "__main__":

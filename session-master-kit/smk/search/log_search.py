@@ -3,6 +3,7 @@
   log-search.py said "TEXT" [--all-who]   the author's messages, oldest first, with the reply before and after
   log-search.py said "A" "B" ...         several searches in one call (also failed): each message once, marked with the
 										  searches which found it, those found most often first, one --limit (10) for all
+  log-search.py decided TOPIC [TOPIC ...] author orders and answers with the chosen option, newest first
   log-search.py failed NAME               failed commands and tests with their error lines, newest first
   log-search.py job NAME                  one agent job: status, final report, last failures
   log-search.py show ID | FILE:LINE       one hit whole, read from its log
@@ -13,8 +14,8 @@
   log-search.py stats
   options of the queries: --project KEY  --since YYYY-MM-DD  --limit N (5)  --no-index  --exact (no other words)
 
-Other words: when said, failed or job have fewer exact hits (the phrase, else all words) than --limit, related words are
-added, the hits are marked with the word which found them and the first line names the words. Names of files, T123, Q123,
+The queries said, failed, job and decided try related words only if the entire batch has no exact hit (the phrase, else all
+significant words). The first line lists the words added. Each extra hit names the word that found it. Names of files, T123, Q123,
 numbers and quoted text are never expanded. Sources: word groups (one JSON line each, setting log_search.groups_file; with
 --project those of this project and those for all, else every group), the saved embedding list (only with log_search.embedding.enabled; a model on this machine,
 run by `lists` and at most daily by the background step, never by a query), words which stand together far more often than by
@@ -39,14 +40,14 @@ import subprocess
 import sys
 import time
 
-from smk.base import platform_compat as PC
+from smk.base import platform_compat as PC, timefmt
 from smk.base.errors import KitError
 from smk.search import log_config, paths
 from smk.search.log_config import OUT
 from smk.search.log_index import SCHEMA, Env, apply_exclusions, behind, catch_up, complete, connect, hidden_name, run_index, schema
-from smk.search.log_readers import SHOW_CAP, File, source_mark
+from smk.search.log_readers import SHOW_CAP, File, decision_view, source_mark
 from smk.search.log_words import (STOP, build_counted, build_embedded, change_groups, count_words, expansions, free_memory, meta, open_words,
-								  paused, related_words, same, sync_keywords, tables)
+								  paused, related_words, same, sync_keywords, tables, task_topics)
 
 _VIEWS = []  # the read-only connections of this call: main() closes them, an open one keeps removed text in the file
 FRESH = 300  # a background step is started when the last one is older (seconds)
@@ -86,23 +87,28 @@ def kick():
 	return True
 
 
-def reader(look=True):
+def reader(look=True, *, readonly=False):
 	"""Read only, one view of the database for the whole answer: everything in it was tested under the exclusions of today. When there is
 	none, it has an older layout, the exclusions changed, the ledger, a list of conversations or a log says now that something stored must
 	stay out (LOOK), or removed text is still in the file, that is done first."""
 	swept = False
 	for _ in range(5):
+		c = None
 		settings = log_config.current()
 		try:
-			c = sqlite3.connect(settings.uri(), uri=True, timeout=30, isolation_level=None)
+			c = sqlite3.connect(settings.uri(), uri=True, timeout=0 if readonly else 30, isolation_level=None)
+			c.execute("pragma temp_store=memory")
 			c.execute("begin")
 			if (schema(c) == SCHEMA and complete(c) and meta(c, "excluded") == settings.stamp and (swept or not meta(c, "sweep"))
 					and not (look and behind(c))):
 				_VIEWS.append(c)
 				return c
-			c.close()
 		except sqlite3.Error:
 			pass
+		if c is not None:
+			c.close()
+		if readonly:
+			raise KitError("log index unavailable or out of date")
 		c = connect()
 		apply_exclusions(c)
 		catch_up(c)
@@ -136,11 +142,11 @@ COLS = "e.id,e.ts,e.project,e.task,e.job,e.who,f.path,e.line,e.text,e.file,e.off
 
 
 def phrase(w):
-	return '"%s"' % w
+	return '"%s"' % w.replace('"', '""')
 
 
-def widen(c, a, filtered, whos, keys, exact, more):
-	"""The best rows beside `exact` by how many query words they match, also through another word; (rows, {id: words})."""
+def widen(c, a, filtered, whos, keys, more):
+	"""The best rows by how many query words they match, also through another word; (rows, {id: words})."""
 	total = c.execute("select max(id) from entry").fetchone()[0] or 1
 	score, found = collections.defaultdict(float), {}
 	wanted = {k: [k] for k in keys}
@@ -168,44 +174,45 @@ def widen(c, a, filtered, whos, keys, exact, more):
 			score[n] += v
 			if via[n]:
 				found.setdefault(n, []).append(via[n])
-	have = {r[0] for r in exact}
-	top = sorted((n for n in score if n not in have), key=lambda n: (-score[n], -n))[:200]
+	top = sorted(score, key=lambda n: (-score[n], -n))[:200]
 	rows = c.execute(f"select {COLS} from entry e join files f on f.id=e.file where e.id in ({','.join('?' * len(top))})", top).fetchall()
 	rows.sort(key=lambda r: (-score[r[0]] / (1 + len(r[8]) / 4000) ** 0.5, -r[0]))
-	rows = rows[:a.limit - len(have)]
+	rows = rows[:a.limit]
 	return rows, {r[0]: found[r[0]] for r in rows if r[0] in found}
 
 
-def find(c, a, query, whos, newest=False, marks=None):
-	"""Rows for `query`: the exact phrase if anything has it; else all words, filled up with any word. When the phrase, else
-	all words, give fewer than --limit hits, other words come in (`marks` is filled: {id: words}); exact hits stay first."""
+def terms(query):
+	"""Phrase and all significant words, in that order. Neither uses related words."""
 	words = re.findall(r"\w+", query)
-	if not words:
-		return []
 	keys = [w for w in words if w.lower() not in STOP] or words
+	exact = [phrase(" ".join(words))] if words else []
+	if len(words) > 1:
+		exact.append(" AND ".join(map(phrase, keys)))
+	return keys, exact
+
+
+def find(c, a, query, whos, newest=False, marks=None):
+	"""Look for exact hits first. Only a second pass (marks supplied) tries related words and partial matches."""
+	keys, exact = terms(query)
+	if not keys:
+		return []
 	extra, args = filters(a)
 	sql = (f"select {COLS} from fts join entry e on e.id=fts.rowid join files f on f.id=e.file "
 		   f"where fts match ? and e.who in ({','.join('?' * len(whos))}){extra} order by ")
-	order = "e.ts desc" if newest else "e.ts"
-	got = c.execute(sql + order + " limit ?", ['"%s"' % " ".join(words), *whos, *args, a.limit]).fetchall()
-	if len(got) < a.limit and not a.exact and marks is not None:
-		more = expansions(c, query, a.project)
+	if marks is not None:
+		more = {} if a.exact else expansions(c, query, a.project)
 		if more:
-			exact = got or c.execute(sql + "bm25(fts) limit ?", [" AND ".join(map(phrase, keys)), *whos, *args, a.limit]).fetchall()
-			if len(exact) < a.limit:
-				rows, found = widen(c, a, (extra, args), whos, [w.lower() for w in keys], exact, more)
-				if found:
-					marks.update(found)
-					when = lambda r: r[1]
-					return sorted(exact, key=when, reverse=newest) + sorted(rows, key=when, reverse=newest)
-	if not got:
-		seen = {}
-		for joiner in (" AND ", " OR "):
-			for r in c.execute(sql + "bm25(fts) limit ?", [joiner.join('"%s"' % w for w in keys), *whos, *args, a.limit]):
-				if len(seen) < a.limit:
-					seen.setdefault(r[0], r)
-		got = sorted(seen.values(), key=lambda r: r[1], reverse=newest)
-	return got
+			rows, found = widen(c, a, (extra, args), whos, [w.lower() for w in keys], more)
+			if found:
+				marks.update(found)
+				return sorted(rows, key=lambda r: r[1], reverse=newest)
+		exact = [" OR ".join(map(phrase, keys))] if len(keys) > 1 else []
+	for i, expr in enumerate(exact):
+		order = "bm25(fts)" if i or marks is not None else ("e.ts desc" if newest else "e.ts")
+		got = c.execute(sql + order + " limit ?", [expr, *whos, *args, a.limit]).fetchall()
+		if got:
+			return sorted(got, key=lambda r: r[1], reverse=newest)
+	return []
 
 
 def short(text, n, query=""):
@@ -246,13 +253,13 @@ def mark(r, marks):
 
 def search(c, a, whos, newest=False):
 	"""[(row, tail of its head line)] for all searches of the call; prints the lines above the hits."""
-	found = []
-	for text in a.texts:
-		one = argparse.Namespace(**dict(vars(a), text=text))
-		marks = {}
-		got = find(c, one, text, whos, newest=newest, marks=marks)
-		added(c, one, marks)
-		found.append([(r, marks.get(r[0], [])) for r in got])
+	found = [[(r, []) for r in find(c, a, text, whos, newest)] for text in a.texts]
+	if not any(found):
+		for i, text in enumerate(a.texts):
+			marks = {}
+			got = find(c, a, text, whos, newest, marks)
+			added(c, argparse.Namespace(**dict(vars(a), text=text)), marks)
+			found[i] = [(r, marks.get(r[0], [])) for r in got]
 	if len(a.texts) == 1:
 		return [(r, mark(r, {r[0]: words} if words else {})) for r, words in found[0]]
 	hits = {}
@@ -323,6 +330,79 @@ def shown(env, got):
 def sayable(env, job):
 	"""The name of the job JOB may be shown."""
 	return not (env.refuses(job) or OUT in env.owners(env.known, job))
+
+
+def cmd_decided(a):
+	"""One batch, two sources. Only author turns from sessions, never the raw option letters of the log index."""
+	if a.brief and not log_config.current().in_briefs:
+		return 0
+	c = reader(look=False, readonly=True) if a.brief else ready(a)
+	env = Env(c)
+	skip = a.texts if a.brief else ()
+	values = decision_view(c, env, skip)
+	topics = task_topics(values, skip) if a.brief else a.texts
+	hidden = set(env.left_out(c, tails=True)) if a.brief else set()
+	extra, args = filters(a)
+	logs = (f"select {COLS} from fts join entry e on e.id=fts.rowid join files f on f.id=e.file "
+	        f"where fts match ? and e.who='author' and f.kind<>'ledger'{extra} order by julianday(e.ts) desc, e.id desc")
+	orders = (f"select rowid,ts,ref,text from orders e where orders match ?{extra} "
+	          "order by julianday(ts) desc, rowid desc limit ?")
+	hits, matches = {}, collections.defaultdict(set)
+	# A brief ranks the whole batch. A per-word limit could discard the only order matching several words.
+	limit = -1 if a.brief else a.limit
+
+	def collect(topic, expr, via=""):
+		"""Keep each hit once across topics. Apply visibility before counting towards the limit."""
+		count = 0
+		for r in c.execute(logs, [expr, *args]):
+			number = re.search(r"\b[QT][0-9]+\b", r[8])
+			ref = r[3] or (number[0] if number else "")
+			if a.brief and not (ref and r[1]):
+				continue
+			if r[9] in hidden or not visible(env, r):
+				continue
+			hits.setdefault(r[0], (r[1], ref or f"#{r[0]}", r[8], via))
+			matches[r[0]].add(topic)
+			count += 1
+			if count >= limit >= 0:
+				break
+		for ident, ts, ref, body in c.execute(orders, [expr, *args, limit]):
+			hits.setdefault(-ident, (ts, ref, body, via))
+			matches[-ident].add(topic)
+			count += 1
+		return count
+
+	def ranked():
+		"""Count each topic once, including its alternatives. Break brief ties by rarity, then date."""
+		frequency = collections.Counter(word for words in matches.values() for word in words)
+
+		def rank(i):
+			date = timefmt.parse_utc(hits[i][0]) or 0
+			if not a.brief:
+				return date
+			return len(matches[i]), math.fsum(1 / frequency[w] for w in matches[i]), date
+
+		return [hits[i] for i in sorted(hits, key=rank, reverse=True)[:a.limit]]
+
+	for topic in topics:
+		for expr in terms(topic)[1]:
+			if collect(topic, expr):
+				break
+	rows = ranked()
+	if not rows and not a.exact:
+		for topic in topics:
+			for key, alts in expansions(c, topic, a.project).items():
+				for word, _ in alts:
+					collect(topic, phrase(word), f"{word} (for {key})")
+		rows = ranked()
+	used = list(dict.fromkeys(via for _, _, _, via in rows if via))
+	if used and not a.brief:
+		print("added words: " + ", ".join(used) + "   (--exact: without)")
+	for ts, ref, text, via in rows:
+		body = short(text, 160) if a.brief else " ".join(text.split())
+		tail = f"  [found by: {via}]" if via and not a.brief else ""
+		print(f"{ts[:10]} {ref} {body}{tail}")
+	return len(rows)
 
 
 def cmd_said(a):
@@ -580,9 +660,11 @@ def main():
 	par.add_argument("--limit", type=int)
 	par.add_argument("--no-index", action="store_true")
 	par.add_argument("--exact", action="store_true", help="no other words")
-	for name, fn in (("said", cmd_said), ("failed", cmd_failed), ("job", cmd_job), ("show", cmd_show)):
+	for name, fn in (("said", cmd_said), ("decided", cmd_decided), ("failed", cmd_failed), ("job", cmd_job), ("show", cmd_show)):
 		p = sp.add_parser(name, parents=[par])
 		p.set_defaults(f=fn)
+		if name == "decided":
+			p.add_argument("--brief", action="store_true", help=argparse.SUPPRESS)
 		if name == "said":
 			p.add_argument("--all-who", action="store_true", help="the master's replies too")
 	p = sp.add_parser("words")
@@ -604,7 +686,7 @@ def main():
 	p.set_defaults(f=cmd_index)
 	sp.add_parser("stats").set_defaults(f=cmd_stats)
 	a = ap.parse_args()
-	if a.cmd in ("said", "failed", "job", "show"):
+	if a.cmd in ("said", "decided", "failed", "job", "show"):
 		a.texts, a.text = list(a.text), a.text[0]
 		if len(a.texts) > 1 and a.cmd in ("job", "show"):
 			ap.error(a.cmd + " takes one name")
@@ -622,9 +704,9 @@ def main():
 	finally:
 		while _VIEWS:
 			_VIEWS.pop().close()
-		if a.cmd in ("said", "failed", "job", "show", "words"):
+		if a.cmd in ("said", "decided", "failed", "job", "show", "words") and not getattr(a, "brief", False):
 			record(a.cmd, (time.perf_counter() - t0) * 1000.0, ok, got or 0)
-	if not got:
+	if not got and not getattr(a, "brief", False):
 		print("no match")
 		raise KitError(code=1)
 

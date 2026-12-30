@@ -678,6 +678,24 @@ def _brief_decide(a):
 	a.compact, a.copy_paths, a.display, a.effort, a.job, a.kind, a.kinds, a.ledger, a.model, a.provider, a.tasks, a.template, a.wdir = compact, copy_paths, display, effort, job, kind, kinds, ledger, model, provider, tasks, template, wdir
 
 
+def _earlier_orders(key, tasks, ledger):
+	"""A single bounded, local lookup. A brief never waits for a refresh or starts one."""
+	cfg = home.CONFIG.get("log_search")
+	if not isinstance(cfg, dict) or cfg.get("in_briefs") is False:
+		return ""
+	cmd = [sys.executable, "-I", os.path.join(home.KIT_DIR, "log-search.py"), "decided", "--brief",
+	       "--project", key, "--limit", "8", *("T%d" % n for n in tasks)]
+	try:
+		env = dict(os.environ, MASTER_LEDGER_FILE=os.path.abspath(ledger.ledger_path()))
+		result = subprocess.run(cmd, cwd=home.REPO, env=env, capture_output=True, encoding="utf-8", timeout=2, check=True)
+	except (OSError, UnicodeError, subprocess.SubprocessError) as error:
+		reason = "2 second timeout" if isinstance(error, subprocess.TimeoutExpired) else "log index unavailable"
+		print(f"# master.py brief: omitted earlier orders ({reason})", file=sys.stderr)
+		return ""
+	lines = result.stdout.splitlines()[:8]
+	return "\n\nEarlier orders of the author\n" + "\n".join("- " + line for line in lines) if lines else ""
+
+
 def _brief_fill(a):
 	"""Fill the template with job, paths, rules, model, effort, context limit, earlier status files and pitfalls."""
 	board, compact, context, continues, copy_paths, display, effort, job, key, kind, kinds, label, ledger, manual, model, provider, repo, tasks, template, wdir = a.board, a.compact, a.context, a.continues, a.copy_paths, a.display, a.effort, a.job, a.key, a.kind, a.kinds, a.label, a.ledger, a.manual, a.model, a.provider, a.repo, a.tasks, a.template, a.wdir
@@ -752,6 +770,8 @@ def _brief_fill(a):
 		left.remove("<task details>")
 	if _submod("agent_context").is_review(kind):
 		b = review_run.with_line(b)
+	if a.search_tasks and not a.register_only:
+		b += _earlier_orders(key, tasks, ledger)
 	a.text, a.left, a.limit = b, left, limit
 
 
@@ -838,6 +858,7 @@ def brief(job, model=None, board=None, owner=None, register=True, continues=None
 	                        copy=copy, retry=retry, length=length, context_reason=context_reason)
 	if length:
 		_length(length, kind)	# refuse before anything is written
+	a.search_tasks = bool(tasks)
 	_brief_parse(a)
 	_brief_decide(a)
 	categories = registry.task_categories(a.tasks) if a.tasks and not kind else []

@@ -23,7 +23,7 @@ except ImportError:
 
 KIT_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 LOCAL_HOSTS = ("127.0.0.1", "localhost", "::1")
-SETTINGS = {"db", "groups_file", "all_folders", "max_load", "word_sources", "embedding", "exclude_projects", "exclude_topics"}
+SETTINGS = {"in_briefs", "db", "groups_file", "all_folders", "max_load", "word_sources", "embedding", "exclude_projects", "exclude_topics"}
 RULES = 4  # the version of the decision below: another number tests every stored entry again
 OUT = "!"  # stands for every excluded project where the project of a task is kept
 UNKNOWN = "?"  # the same for a project which the ledger names in no known form
@@ -285,6 +285,7 @@ class Settings:
 		self.db = database(self.project_dir, self.state, config)
 		self.ledger = places.configured_ledger(self.project_dir, config.get("tooling") or {})
 		self.groups = self._path(_typed(cfg, "groups_file", str, "log_search")) or os.path.join(os.path.dirname(self.ledger), "keywords.jsonl")
+		self.in_briefs = _typed(cfg, "in_briefs", bool, "log_search") is not False
 		self.all_folders = _typed(cfg, "all_folders", bool, "log_search") is True
 		self.max_load = _number(cfg.get("max_load"), max(8, 2 * (os.cpu_count() or 4)), "max_load")
 		self.sources = ["syn", "emb", "co"] if cfg.get("word_sources") is None else [

@@ -189,14 +189,27 @@ class BriefLaunch(unittest.TestCase):
 
 	def test_tasks_of_a_short_and_a_long_kind_make_a_long_job(self):
 		"""The order of the tasks does not matter, nor does a task without a kind."""
-		(self.kit / "session-master-config.json").write_text(json.dumps({"task_categories": ["text", "code"]}), encoding="utf-8")
+		config = {"task_categories": ["text", "code"], "log_search": {}, "tooling": {"ledger_file": "other.jsonl"}}
+		(self.kit / "session-master-config.json").write_text(json.dumps(config), encoding="utf-8")
+		self.env.update(HOME=str(self.root), USERPROFILE=str(self.root), LOG_SEARCH_LOAD_NOW="0")
 		for n, category in enumerate((["--category", "text"], ["--category", "code"], [], ["--category", "text"]), 1):
-			self.master("t-add", "--title", "Work %d" % n, *category, "Do part %d." % n)
+			self.master("t-add", "--title", "Fix %d" % n if n < 4 else "Payroll", *category, "Payroll" if n < 4 else "Payroll must round down")
+		self.master("t-set", "3", "--text", "Replacement")
 		for tasks, length in (("1,2", "long"), ("2,1", "long"), ("1,3", "long"), ("3,1", "long"), ("1,4", "short")):
 			with self.subTest(tasks):
 				job = "tasks-" + tasks.replace(",", "-")
 				made = self.master("brief", job, "--task", tasks, "--provider", "claude", "--write", self.root / (job + ".md"))
 				self.assertIn("%s job" % length, made.stderr)
+				text = self.root.joinpath(job + ".md").read_text(encoding="utf-8")
+				self.assertEqual("Earlier orders of the author" in text, tasks in ("2,1", "1,3"))
+				if tasks == "1,2":
+					self.assertIn("omitted earlier orders", made.stderr)
+					self.assertEqual(self.run_script("log-search.py", "index").returncode, 0)
+				elif tasks in ("2,1", "1,3"):
+					first = r"\n- \d{4}-\d\d-\d\d T2 Fix 2 - Payroll" if tasks == "1,3" else ""
+					self.assertRegex(text, "Earlier orders of the author" + first + r"\n- \d{4}-\d\d-\d\d T4 Payroll - Payroll must round down\s*\Z")
+				if tasks == "1,3":
+					(self.kit / "session-master-config.json").write_text(json.dumps(dict(config, log_search={"in_briefs": False})), encoding="utf-8")
 				rows = json.loads(self.state.joinpath("procs.json").read_text(encoding="utf-8"))
 				self.assertEqual([r["length"] for r in rows if str(r.get("agent") or r.get("name")).endswith(job)], [length])
 
